@@ -13,19 +13,20 @@ using Lingran.TunnelCore;
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// One explicit T1 client exit binding for a configured node. It opens one real TCP connection, then delegates the
-/// TLS 1.3 handshake (ALPN ts1-tls-tcp/1, strict certificate validation through the injected stream factory), TS1Q
+/// One explicit TLS-TCP client exit binding for a configured node. It opens one real TCP connection, then delegates the
+/// TLS 1.3 handshake (standard HTTPS ALPN h2, strict certificate validation through the injected stream factory), StreamCore admission
 /// admission inside TLS, flow multiplexing and TcpExit open to the shared <see cref="TunnelClientSession"/> over a
 /// <see cref="StreamTunnelByteTransport"/>. This class owns only DNS/address iteration, TCP connection timeouts,
-/// client state/binding and entry error mapping. It never falls back to QUIC, plaintext, TLS 1.2 or DIRECT, and
-/// carries no UDP exit.
+/// client state/binding and entry error mapping. It never falls back to QUIC, plaintext, TLS 1.2 or DIRECT.
+/// TCP, UDP and ICMP/ICMPv6 echo flows all share the single TLS-TCP session; UDP and ICMP are carried as
+/// bounded, length-prefixed message streams so they remain usable on carriers that cannot pass native datagrams.
 /// </summary>
-public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint
+public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDirectUdpExit, IClientHostDirectIcmpExit, IClientHostDirectExitEndpoint
 {
     private readonly string _nodeId;
     private readonly Uri _endpoint;
     private readonly string _serverName;
-    private readonly Ts1Credential _credential;
+    private readonly LingranCredential _credential;
     private readonly TlsTcpClientOptions _options;
     private readonly int _flowReceiveWindowBytes;
     private readonly int _maxConcurrentFlows;
@@ -39,7 +40,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
     private int _disposed;
     private int _closing;
 
-    public TlsTcpExitSession(string nodeId, Uri endpoint, string serverName, Ts1Credential credential, TlsTcpClientOptions options)
+    public TlsTcpExitSession(string nodeId, Uri endpoint, string serverName, LingranCredential credential, TlsTcpClientOptions options)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         ArgumentNullException.ThrowIfNull(endpoint);
@@ -68,16 +69,23 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
     public IPEndPoint? ConnectedRemoteEndPoint => Volatile.Read(ref _connectedRemoteEndPoint);
     public ClientCarrierKind CarrierKind => ClientCarrierKind.TlsTcp;
     public ClientRuntimeState State => (ClientRuntimeState)Volatile.Read(ref _state);
+    /// <summary>UDP is offered whenever the shared TLS-TCP session is connected; datagrams use in-session message streams.</summary>
+    public bool IsUdpEnabled => State == ClientRuntimeState.Connected;
+    /// <summary>ICMP/ICMPv6 echo is offered whenever the shared TLS-TCP session is connected.</summary>
+    public bool IsIcmpEnabled => State == ClientRuntimeState.Connected;
 
     /// <summary>Test-only explicit carrier count; production paths read the bounded environment tuning.</summary>
     internal int? CarrierCountOverride { get; init; }
 
-    /// <summary>Establishes the TCP, TLS 1.3 and TS1Q-admitted session. A single session carries all flows.</summary>
+    /// <summary>Test-only access to the shared tunnel session for malformed-flow coverage.</summary>
+    internal TunnelClientSession? SharedSessionForTests => Volatile.Read(ref _session);
+
+    /// <summary>Establishes the TCP, TLS 1.3 and authenticated session. A single session carries all flows.</summary>
     public async ValueTask StartAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (Interlocked.Exchange(ref _started, 1) != 0)
-            throw new InvalidOperationException("The T1 session can only be started once.");
+            throw new InvalidOperationException("The TLS-TCP session can only be started once.");
         StateSet(ClientRuntimeState.Connecting);
         if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
         {
@@ -208,7 +216,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
     /// <summary>
     /// Completes one standard TLS 1.3 handshake per carrier (same endpoint, server name, trust roots and ALPN),
     /// writes the in-TLS bundle preamble on each carrier and returns one ordered striped stream over all of them.
-    /// The TS1Q admission then runs once over the aggregated stream, so authentication still covers the session.
+    /// The StreamCore admission then runs once over the aggregated stream, so authentication still covers the session.
     /// </summary>
     private async ValueTask<Stream> AuthenticateCarriersAsync(Stream primaryRaw, IPAddress address, CancellationToken handshakeToken)
     {
@@ -221,7 +229,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         int count = CarrierCountOverride ?? TlsTcpCarrierTuning.Carriers();
         if (count < TlsTcpCarrierTuning.MinCarriers || count > TlsTcpCarrierTuning.MaxCarriers)
             throw new ArgumentOutOfRangeException(nameof(CarrierCountOverride));
-        Console.Error.WriteLine("t1-carrier-tuning: carriers=" + count.ToString(CultureInfo.InvariantCulture));
+        Console.Error.WriteLine("tls-tcp-carrier-tuning: carriers=" + count.ToString(CultureInfo.InvariantCulture));
         byte[] bundleId = RandomNumberGenerator.GetBytes(16);
         var established = new List<(Stream Tls, Action? Release)>(count);
         try
@@ -302,18 +310,18 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         }
     }
 
-    /// <summary>Opens one multiplexed TCP exit flow over the established T1 session.</summary>
+    /// <summary>Opens one multiplexed TCP exit flow over the established TLS-TCP session.</summary>
     public async ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         if (State != ClientRuntimeState.Connected)
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 session is not connected.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP session is not connected.");
         if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
         {
             StateSet(ClientRuntimeState.Faulted);
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 session credential is no longer valid.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP session credential is no longer valid.");
         }
         byte[] open;
         try { open = TcpExitProtocol.EncodeRequest(request); }
@@ -322,7 +330,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
             throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a supported numeric unicast endpoint.", exception);
         }
         TunnelClientSession? session = Volatile.Read(ref _session);
-        if (session is null) throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 session has no established transport.");
+        if (session is null) throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP session has no established transport.");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
         try
         {
@@ -335,7 +343,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         }
         catch (TimeoutException exception)
         {
-            throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The T1 exit timed out opening the TCP flow.", exception);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The TLS-TCP exit timed out opening the TCP flow.", exception);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -343,26 +351,161 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         }
         catch (OperationCanceledException exception)
         {
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 session closed before the TCP flow was established.", exception);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP session closed before the TCP flow was established.", exception);
         }
         catch (IOException exception)
         {
             TunnelFlowMuxConnection? mux = session.Mux;
             if (mux is not null && mux.Completion.IsCompleted && Volatile.Read(ref _closing) == 0) StateSet(ClientRuntimeState.Unavailable);
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 exit could not establish a TCP flow.", exception);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP exit could not establish a TCP flow.", exception);
         }
     }
 
+    /// <summary>Opens one bounded UDP association multiplexed over the shared TLS-TCP session.</summary>
+    public async ValueTask<IEntryUdpFlow> OpenUdpExitAsync(UdpExitRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        EnsureDatagramOpenAllowed(cancellationToken);
+        byte[] open;
+        try { open = TunnelFlowOpenEnvelope.Encode(TunnelFlowKind.Udp, UdpExitProtocol.EncodeOpen(request)); }
+        catch (ArgumentException exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination is not a supported numeric unicast endpoint.", exception);
+        }
+        TunnelFlow flow = await OpenEnvelopeFlowAsync(open, icmp: false, "UDP", cancellationToken).ConfigureAwait(false);
+        return new TlsTcpUdpFlow(flow, _options.UdpSendQueueCapacity, _options.UdpReceiveQueueCapacity);
+    }
+
+    /// <summary>Opens one ICMP/ICMPv6 echo flow multiplexed over the shared TLS-TCP session.</summary>
+    public async ValueTask<IEntryIcmpFlow> OpenIcmpExitAsync(IcmpExitRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        EnsureDatagramOpenAllowed(cancellationToken);
+        byte[] open;
+        try { open = TunnelFlowOpenEnvelope.Encode(TunnelFlowKind.Icmp, IcmpExitProtocol.EncodeOpen(request)); }
+        catch (ArgumentException exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The ICMP destination is not a supported numeric unicast endpoint.", exception);
+        }
+        TunnelFlow flow = await OpenEnvelopeFlowAsync(open, icmp: true, "ICMP", cancellationToken).ConfigureAwait(false);
+        return new TlsTcpIcmpFlow(flow, _options.IcmpEchoTimeout);
+    }
+
+    private void EnsureDatagramOpenAllowed(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (State != ClientRuntimeState.Connected)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP session is not connected.");
+        if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
+        {
+            StateSet(ClientRuntimeState.Faulted);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP session credential is no longer valid.");
+        }
+    }
+
+    private async ValueTask<TunnelFlow> OpenEnvelopeFlowAsync(byte[] open, bool icmp, string service, CancellationToken cancellationToken)
+    {
+        TunnelClientSession? session = Volatile.Read(ref _session);
+        if (session is null) throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP session has no established transport.");
+        TunnelFlow? flow = null;
+        using var openCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
+        openCts.CancelAfter(_options.FlowOpenTimeout);
+        try
+        {
+            flow = await session.OpenFlowAsync(open, openCts.Token).ConfigureAwait(false);
+            (TunnelMessageReadStatus readStatus, byte[]? message) = await TunnelMessageFraming.ReadMessageAsync(flow, openCts.Token).ConfigureAwait(false);
+            UdpExitStatus? status = null;
+            if (readStatus is TunnelMessageReadStatus.Message && message is not null)
+            {
+                if (icmp)
+                {
+                    if (IcmpExitProtocol.TryDecodeServerMessage(message, out IcmpExitServerMessage? decoded, out _)
+                        && decoded is IcmpExitServerMessage.StatusMessage statusMessage)
+                        status = statusMessage.Status;
+                }
+                else
+                {
+                    if (UdpExitProtocol.TryDecodeServerMessage(message, out UdpExitServerMessage? decoded, out _)
+                        && decoded is UdpExitServerMessage.StatusMessage statusMessage)
+                        status = statusMessage.Status;
+                }
+            }
+            if (status is null)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The TLS-TCP exit returned an invalid {service} flow status.");
+            if (status.Value != UdpExitStatus.Success)
+                throw MapDatagramStatus(status.Value, service);
+            TunnelFlow opened = flow;
+            flow = null;
+            return opened;
+        }
+        catch (TunnelOpenRejectedException exception)
+        {
+            throw MapExitStatus(exception.Status, new TlsTcpOpenRejectedException(exception.Status));
+        }
+        catch (TimeoutException exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, $"The TLS-TCP exit timed out opening the {service} flow.", exception);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException exception)
+        {
+            bool closed = _lifetimeToken.IsCancellationRequested;
+            throw new EntryFlowDispatchException(closed ? EntryFlowFailure.Unavailable : EntryFlowFailure.Timeout,
+                closed ? $"The TLS-TCP session closed before the {service} flow was established." : $"The TLS-TCP exit timed out opening the {service} flow.", exception);
+        }
+        catch (EntryFlowDispatchException)
+        {
+            throw;
+        }
+        catch (IOException exception)
+        {
+            TunnelFlowMuxConnection? mux = session.Mux;
+            if (mux is not null && mux.Completion.IsCompleted && Volatile.Read(ref _closing) == 0) StateSet(ClientRuntimeState.Unavailable);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The TLS-TCP exit could not establish a {service} flow.", exception);
+        }
+        finally
+        {
+            if (flow is not null) await AbandonFlowAsync(flow).ConfigureAwait(false);
+        }
+    }
+
+    private static async ValueTask AbandonFlowAsync(TunnelFlow flow)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            await flow.CompleteWritesAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception) { }
+        try { await flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+    }
+
+    private static EntryFlowDispatchException MapDatagramStatus(UdpExitStatus status, string service, Exception? inner = null) => status switch
+    {
+        UdpExitStatus.Denied => new EntryFlowDispatchException(EntryFlowFailure.Denied, $"The selected TLS-TCP exit denied this {service} destination.", inner),
+        UdpExitStatus.ConnectFailed => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The TLS-TCP exit could not connect to the {service} target.", inner),
+        UdpExitStatus.Timeout => new EntryFlowDispatchException(EntryFlowFailure.Timeout, $"The TLS-TCP exit timed out opening the {service} flow.", inner),
+        UdpExitStatus.LimitExceeded => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The TLS-TCP exit cannot admit another {service} flow right now.", inner),
+        UdpExitStatus.InvalidRequest => new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, $"The TLS-TCP exit rejected this {service} destination as invalid.", inner),
+        UdpExitStatus.Unreachable => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The {service} target is unreachable through the TLS-TCP exit.", inner),
+        UdpExitStatus.SocketFailed => new EntryFlowDispatchException(EntryFlowFailure.Failed, $"The TLS-TCP exit could not open the {service} socket.", inner),
+        _ => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The TLS-TCP exit returned an unsupported {service} status.", inner),
+    };
+
     private static EntryFlowDispatchException MapExitStatus(TcpExitStatus status, Exception? inner = null) => status switch
     {
-        TcpExitStatus.Denied => new EntryFlowDispatchException(EntryFlowFailure.Denied, "The selected T1 exit denied this TCP destination.", inner),
-        TcpExitStatus.ConnectionRefused => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 exit could not connect because the target refused the connection.", inner),
-        TcpExitStatus.Timeout => new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The T1 exit timed out connecting to the TCP target.", inner),
-        TcpExitStatus.ConnectFailed => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 exit could not connect to the TCP target.", inner),
-        TcpExitStatus.LimitExceeded => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 exit cannot admit another TCP flow right now.", inner),
-        TcpExitStatus.InvalidRequest => new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The T1 exit rejected this TCP destination as invalid.", inner),
-        TcpExitStatus.Unavailable => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 exit is not available for this TCP flow.", inner),
-        _ => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 exit returned an unsupported status.", inner),
+        TcpExitStatus.Denied => new EntryFlowDispatchException(EntryFlowFailure.Denied, "The selected TLS-TCP exit denied this TCP destination.", inner),
+        TcpExitStatus.ConnectionRefused => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP exit could not connect because the target refused the connection.", inner),
+        TcpExitStatus.Timeout => new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The TLS-TCP exit timed out connecting to the TCP target.", inner),
+        TcpExitStatus.ConnectFailed => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP exit could not connect to the TCP target.", inner),
+        TcpExitStatus.LimitExceeded => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP exit cannot admit another TCP flow right now.", inner),
+        TcpExitStatus.InvalidRequest => new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TLS-TCP exit rejected this TCP destination as invalid.", inner),
+        TcpExitStatus.Unavailable => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP exit is not available for this TCP flow.", inner),
+        _ => new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TLS-TCP exit returned an unsupported status.", inner),
     };
 
     private void OnMuxClosed(Exception? exception)

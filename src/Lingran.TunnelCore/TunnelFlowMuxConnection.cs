@@ -22,6 +22,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     private readonly bool _isClient;
     private readonly TunnelFlowMuxOptions _options;
     private readonly TunnelServerOpenHandler? _openHandler;
+    private readonly TunnelServerEnvelopeOpenHandler? _envelopeOpenHandler;
     private readonly Action<Exception?>? _closed;
     private readonly Action _abortTransport;
     private readonly TunnelEffectiveWindowSettings _effectiveWindowSettings;
@@ -36,7 +37,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     // strictly sequential flow-id order (the server treats out-of-order Open frames as a protocol violation).
     private readonly SemaphoreSlim _openLock = new(1, 1);
     private readonly byte[] _writeBuffer = new byte[TunnelProtocol.HeaderSize + TunnelProtocol.MaxDataPayload];
-    private const string DataBatchRecordsVariable = "LINGRAN_T1_MUX_BATCH_RECORDS";
+    private const string DataBatchRecordsVariable = "LINGRAN_TLS_TCP_MUX_BATCH_RECORDS";
     private const int MaxDataBatchRecords = 4;
     // Single-writer pump state. Control frames (WindowUpdate/OpenResult/Open/Fin/Reset) are queued separately
     // from bulk DATA and are always written before the next DATA frame. Every frame is written atomically in
@@ -82,7 +83,8 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         TunnelServerOpenHandler? openHandler = null,
         Action<Exception?>? onClosed = null,
         Action? abortTransport = null,
-        Func<StreamCoreSessionStats?>? statsProvider = null)
+        Func<StreamCoreSessionStats?>? statsProvider = null,
+        TunnelServerEnvelopeOpenHandler? envelopeOpenHandler = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(options);
@@ -93,6 +95,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         _isClient = isClient;
         _options = options;
         _openHandler = openHandler;
+        _envelopeOpenHandler = envelopeOpenHandler;
         _closed = onClosed;
         _abortTransport = abortTransport ?? (() => stream.Dispose());
         _effectiveWindowSettings = options.EffectiveSendWindow ?? TunnelEffectiveWindowTuning.Current;
@@ -109,10 +112,10 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int records)
             && records >= 1 && records <= MaxDataBatchRecords)
         {
-            if (records > 1) Console.Error.WriteLine("t1-mux-tuning: data_batch_records=" + records.ToString(CultureInfo.InvariantCulture));
+            if (records > 1) Console.Error.WriteLine("tls-tcp-mux-tuning: data_batch_records=" + records.ToString(CultureInfo.InvariantCulture));
             return records;
         }
-        Console.Error.WriteLine("t1-mux-tuning: invalid " + DataBatchRecordsVariable + " value; using 1.");
+        Console.Error.WriteLine("tls-tcp-mux-tuning: invalid " + DataBatchRecordsVariable + " value; using 1.");
         return 1;
     }
 
@@ -218,7 +221,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         switch (frame.Type)
         {
             case TunnelFrameType.Open:
-                await HandleOpenAsync(frame, small).ConfigureAwait(false);
+                await HandleOpenAsync(frame, small, discard).ConfigureAwait(false);
                 return;
             case TunnelFrameType.OpenResult:
                 {
@@ -296,31 +299,51 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         }
     }
 
-    private async ValueTask HandleOpenAsync(TunnelFrameHeader frame, byte[] scratch)
+    private async ValueTask HandleOpenAsync(TunnelFrameHeader frame, byte[] scratch, byte[] discard)
     {
         if (_isClient) throw Violation("frame.open_unexpected", "The tunnel direction carrying client opens never accepts an Open frame from the server.");
         RequireFlowId(frame.FlowId);
-        if (frame.PayloadLength is not (TcpExitProtocol.MinRequestLength or TcpExitProtocol.MaxRequestLength))
-            throw Violation("frame.open_payload_invalid", "A tunnel Open payload must be exactly one TcpExit request (9 or 21 bytes).");
+        if (frame.PayloadLength <= 0 || frame.PayloadLength > 1024 * 1024)
+            throw Violation("frame.open_payload_invalid", "A tunnel Open payload length is invalid.");
         lock (_gate)
         {
             if (_highestFlowId == uint.MaxValue || frame.FlowId != _highestFlowId + 1)
                 throw Violation("flow.open_order_invalid", "tunnel client flow ids must be strictly sequential and never reused.");
         }
-        await ReadExactlyAsync(scratch.AsMemory(0, frame.PayloadLength)).ConfigureAwait(false);
-        if (!TcpExitProtocol.TryDecodeRequest(scratch.AsSpan(0, frame.PayloadLength), out TcpExitRequest? request, out _) || request is null)
-            throw Violation("frame.open_payload_invalid", "The tunnel Open payload is not a valid TcpExit request.");
+        TunnelFlowOpenRequest request = default;
+        bool valid = false;
+        if (frame.PayloadLength <= TunnelFlowOpenPayload.MaxPayloadBytes)
+        {
+            await ReadExactlyAsync(scratch.AsMemory(0, frame.PayloadLength)).ConfigureAwait(false);
+            valid = TunnelFlowOpenPayload.TryDecode(scratch.AsSpan(0, frame.PayloadLength), out request);
+        }
+        else
+        {
+            await SkipExactAsync(frame.PayloadLength, discard).ConfigureAwait(false);
+        }
         TunnelFlow? flow = null;
-        bool overLimit = false;
+        bool rejected = false;
+        TcpExitStatus rejectStatus = TcpExitStatus.InvalidRequest;
         lock (_gate)
         {
             if (Volatile.Read(ref _transportClosed) != 0) return;
             if (_highestFlowId == uint.MaxValue || frame.FlowId != _highestFlowId + 1)
                 throw Violation("flow.open_order_invalid", "tunnel client flow ids must be strictly sequential and never reused.");
             _highestFlowId = frame.FlowId;
-            if (_flows.Count >= _options.MaxConcurrentFlows)
+            if (!valid)
             {
-                overLimit = true;
+                rejected = true;
+                rejectStatus = frame.PayloadLength > TunnelFlowOpenPayload.MaxPayloadBytes ? TcpExitStatus.LimitExceeded : TcpExitStatus.InvalidRequest;
+            }
+            else if (_flows.Count >= _options.MaxConcurrentFlows)
+            {
+                rejected = true;
+                rejectStatus = TcpExitStatus.LimitExceeded;
+            }
+            else if (request.Kind != TunnelFlowKind.Tcp && _envelopeOpenHandler is null)
+            {
+                rejected = true;
+                rejectStatus = TcpExitStatus.Denied;
             }
             else
             {
@@ -328,12 +351,15 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
                 _flows.Add(frame.FlowId, flow);
             }
         }
-        if (overLimit)
+        if (rejected)
         {
-            _ = SendOpenResultOnlyAsync(frame.FlowId, TcpExitStatus.LimitExceeded);
+            _ = SendOpenResultOnlyAsync(frame.FlowId, rejectStatus);
             return;
         }
-        _ = ProcessServerOpenAsync(flow!, request);
+        if (request.Kind == TunnelFlowKind.Tcp)
+            _ = ProcessServerOpenAsync(flow!, request.Tcp!);
+        else
+            _ = ProcessServerDatagramOpenAsync(flow!, request);
     }
 
     private async Task SendOpenResultOnlyAsync(uint flowId, TcpExitStatus status)
@@ -346,6 +372,12 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     }
 
     private async Task ProcessServerOpenAsync(TunnelFlow flow, TcpExitRequest request)
+        => await ProcessServerOpenCoreAsync(flow, () => _openHandler!(flow, flow.FlowId, request)).ConfigureAwait(false);
+
+    private async Task ProcessServerDatagramOpenAsync(TunnelFlow flow, TunnelFlowOpenRequest request)
+        => await ProcessServerOpenCoreAsync(flow, () => _envelopeOpenHandler!(flow, flow.FlowId, request)).ConfigureAwait(false);
+
+    private async Task ProcessServerOpenCoreAsync(TunnelFlow flow, Func<ValueTask<TunnelServerOpenOutcome>> invokeOpen)
     {
         uint flowId = flow.FlowId;
         TunnelServerOpenOutcome? outcome = null;
@@ -353,7 +385,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         {
             try
             {
-                outcome = await _openHandler!(flow, flowId, request).ConfigureAwait(false);
+                outcome = await invokeOpen().ConfigureAwait(false);
             }
             catch (OperationCanceledException) { outcome = TunnelServerOpenOutcome.Rejected(TcpExitStatus.Unavailable); }
             catch (Exception) { outcome = TunnelServerOpenOutcome.Rejected(TcpExitStatus.ConnectFailed); }
@@ -416,18 +448,17 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     }
 
     /// <summary>
-    /// Client-side flow open: allocates a fresh sequential flow id, sends OPEN with the existing TcpExit
-    /// request payload, waits for OpenResult under the configured timeout, and on Success advertises the
-    /// client receive window before returning the flow. Transport failure, timeout or cancellation fails
-    /// closed; it never retries the open on another carrier (no duplicate side effects).
+    /// Client-side flow open: allocates a fresh sequential flow id, sends OPEN with a legacy TcpExit
+    /// request or an enveloped TCP/UDP/ICMP open payload, waits for OpenResult under the configured
+    /// timeout, and on Success advertises the client receive window before returning the flow. Transport
+    /// failure, timeout or cancellation fails closed; it never retries the open on another carrier.
     /// </summary>
     public async ValueTask<TunnelFlow> OpenClientFlowAsync(ReadOnlyMemory<byte> openPayload, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!_isClient) throw new InvalidOperationException("Only the client end of a tunnel session can open flows.");
-        if (openPayload.Length is not (TcpExitProtocol.MinRequestLength or TcpExitProtocol.MaxRequestLength)
-            || !TcpExitProtocol.TryDecodeRequest(openPayload.Span, out _, out _))
-            throw new ArgumentException("The open payload must be a valid TcpExit request.", nameof(openPayload));
+        if (!TunnelFlowOpenPayload.TryDecode(openPayload.Span, out _))
+            throw new ArgumentException("The open payload must be a valid TCP, UDP or ICMP flow open request.", nameof(openPayload));
         cancellationToken.ThrowIfCancellationRequested();
         TunnelFlow flow;
         await _openLock.WaitAsync(cancellationToken).ConfigureAwait(false);

@@ -7,7 +7,7 @@ namespace Lingran.ServerHost.Tests;
 
 public sealed class FastTcpRawCommandLineTests
 {
-    private static async Task<JsonObject> StreamCoreDocumentWithStoreAsync(TestDirectory workspace, bool tcpFallback = false, string profile = "streamCoreV1")
+    private static async Task<JsonObject> StreamCoreDocumentWithStoreAsync(TestDirectory workspace, bool tcpFallback = false, string profile = "streamCore")
     {
         string store = workspace.PathOf("tokens");
         var service = new BearerTokenService(new JsonFileBearerTokenStore(store));
@@ -64,6 +64,30 @@ public sealed class FastTcpRawCommandLineTests
         finally
         {
             Environment.SetEnvironmentVariable(bootstrapEnv, null);
+            Environment.SetEnvironmentVariable(admissionEnv, null);
+        }
+    }
+
+    [Fact]
+    public async Task CheckConfig_AcceptsWindowsBundledWinDivertDefaults_WhenRawKeyIsConfigured()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var workspace = new TestDirectory();
+        JsonObject document = await StreamCoreDocumentWithStoreAsync(workspace);
+        string admissionEnv = "LINGRAN_RAW_CLI_BUNDLED_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(admissionEnv, Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+        try
+        {
+            (int exit, string stdout, string stderr) = await CheckAsync(workspace, document,
+                "--fasttcp-raw-key-env", admissionEnv);
+            Assert.Equal(0, exit);
+            Assert.Equal(string.Empty, stderr);
+            Assert.Contains("check-config: accepted", stdout, StringComparison.Ordinal);
+            Assert.Contains("fasttcp-raw: device=windivert supply=bundled filter=auto", stdout, StringComparison.Ordinal);
+            Assert.DoesNotContain(admissionEnv, stdout + stderr, StringComparison.Ordinal);
+        }
+        finally
+        {
             Environment.SetEnvironmentVariable(admissionEnv, null);
         }
     }
@@ -148,7 +172,7 @@ public sealed class FastTcpRawCommandLineTests
                 "--fasttcp-bootstrap-port", "4443", "--fasttcp-bootstrap-key-env", bootstrapEnv,
                 "--fasttcp-raw-linux-tun", "tun0", "--fasttcp-raw-key-env", admissionEnv,
             ];
-            JsonObject nonStreamCore = await StreamCoreDocumentWithStoreAsync(workspace, profile: "tlsTcpV1");
+            JsonObject nonStreamCore = await StreamCoreDocumentWithStoreAsync(workspace, profile: "tlsTcp");
             (int exit, string stdout, string stderr) = await CheckAsync(workspace, nonStreamCore, flags);
             Assert.Equal(1, exit);
             Assert.Contains("check-config: rejected", stdout, StringComparison.Ordinal);

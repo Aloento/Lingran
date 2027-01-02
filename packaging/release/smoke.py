@@ -263,8 +263,26 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
                   f"Wintun pin mismatch: {relative}")
             check(binary_kind(path) == ("pe", "x64"), f"Wintun DLL is not PE x64: {relative}")
         executable_paths |= expected_wintun
+        windivert = native.get("windivert", {})
+        check(windivert.get("version") == "2.2.2", "Windows manifest does not pin WinDivert 2.2.2")
+        check("LGPL-3.0-only" in str(windivert.get("license", "")), "manifest WinDivert license assertion is missing")
+        windivert_files = windivert.get("files", [])
+        check({entry.get("name") for entry in windivert_files} == {"WinDivert.dll", "WinDivert64.sys"},
+              "manifest WinDivert file set is incomplete")
+        expected_windivert = {f"{app['id']}/{entry['name']}" for app in apps for entry in windivert_files}
+        check(set(windivert.get("deliveredPaths", [])) == expected_windivert,
+              "manifest WinDivert deliveredPaths is incomplete")
+        windivert_by_name = {entry["name"]: entry for entry in windivert_files}
+        for relative in sorted(expected_windivert):
+            path = resolve_path(bundle, relative)
+            entry = windivert_by_name[relative.rsplit("/", 1)[-1]]
+            check(path.stat().st_size == entry["bytes"] and sha256_file(path) == entry["sha256"],
+                  f"WinDivert pin mismatch: {relative}")
+            check(binary_kind(path) == ("pe", "x64"), f"WinDivert binary is not PE x64: {relative}")
+        executable_paths |= expected_windivert
     else:
         check("wintun" not in native, "non-Windows manifest should not declare a Windows-only Wintun asset")
+        check("windivert" not in native, "non-Windows manifest should not declare a Windows-only WinDivert asset")
 
     licenses = manifest.get("licenses", [])
     check(len(licenses) >= 5, "manifest has too few license files")
@@ -274,6 +292,16 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     required_licenses = {"licenses/Lingran-LICENSE.txt", "licenses/THIRD-PARTY-NOTICES.md",
                          "licenses/MsQuic-LICENSE.txt", "licenses/OpenSSL-LICENSE.txt"}
     check(required_licenses <= set(licenses), "bundle is missing required license notices")
+    if rid.startswith("win-"):
+        windivert_licenses = {"licenses/WinDivert-LICENSE.txt", "licenses/WinDivert-NOTICE.txt",
+                              "licenses/WinDivert-PROVENANCE.txt", "licenses/WinDivert-SHA256SUMS"}
+        check(windivert_licenses <= set(licenses), "bundle is missing required WinDivert license or provenance files")
+        license_text = resolve_path(bundle, "licenses/WinDivert-LICENSE.txt").read_text(encoding="utf-8")
+        check("GNU LESSER GENERAL PUBLIC LICENSE" in license_text and "GNU GENERAL PUBLIC LICENSE" in license_text,
+              "WinDivert license text is incomplete")
+        notice_text = resolve_path(bundle, "licenses/WinDivert-NOTICE.txt").read_text(encoding="utf-8")
+        check("LGPL-3.0-only" in notice_text and "source" in notice_text.lower(),
+              "WinDivert notice is missing the selected license or source offer")
     check("licenses/NuGet/INDEX.md" in licenses, "bundle is missing the NuGet license index")
     nuget_license_files = [relative for relative in licenses if relative.startswith("licenses/NuGet/")]
     check(len(nuget_license_files) > 1, "bundle has no collected NuGet license texts")
@@ -303,8 +331,20 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     quic_stream = server_template.get("quicStream", {})
     check(quic_stream.get("tokenStoreDirectory") == expected_root + "/tokens" and quic_stream.get("allow"),
           "server config template is missing its absolute token store or allowlist")
+    server_raw = quic_stream.get("fastTcpRaw", {})
+    check(quic_stream.get("profile") == "streamCore" and quic_stream.get("tcpFallback") is True
+          and server_raw.get("port") == 8444 and server_raw.get("protocolProfile") == "lossyWan"
+          and server_raw.get("admissionKeyEnv") == "LINGRAN_FASTTCP_ADMISSION_KEY",
+          "server config template is missing the default three-tier lossyWan raw FastTCP settings")
     check(client_template.get("version") == 1 and client_template.get("nodes") and client_template.get("pools"),
           "client config template is missing nodes or pools")
+    client_quic = client_template.get("quicStream", {})
+    client_raw = client_quic.get("fastTcpRaw", {})
+    check(client_quic.get("profile") == "streamCore" and client_quic.get("tcpFallback") is True
+          and client_quic.get("fastTcpFallback") is True and client_raw.get("serverPort") == 8444
+          and client_raw.get("protocolProfile") == "lossyWan"
+          and client_raw.get("admissionKeyEnv") == "LINGRAN_FASTTCP_ADMISSION_KEY",
+          "client config template is missing the default three-tier lossyWan raw FastTCP settings")
     credential = client_template["nodes"][0].get("credential", {})
     check(credential.get("kind") == "environment" and credential.get("name") == "LINGRAN_EDGE_A_TOKEN",
           "client template must reference an environment credential")
@@ -371,6 +411,12 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
         wintun_refs = [ref for ref in components if ref.startswith("native:wintun:")]
         check(len(wintun_refs) == 1 and components[wintun_refs[0]].get("version") == "0.14.1", "SBOM lacks pinned Wintun component")
         expected_native_refs.update(wintun_refs)
+        windivert_refs = [ref for ref in components if ref.startswith("native:windivert:")]
+        check(len(windivert_refs) == 1 and components[windivert_refs[0]].get("version") == "2.2.2",
+              "SBOM lacks pinned WinDivert component")
+        check("LGPL-3.0-only" in json.dumps(components[windivert_refs[0]].get("licenses", [])),
+              "SBOM WinDivert component lacks the selected license assertion")
+        expected_native_refs.update(windivert_refs)
     dependency_entries = {entry.get("ref"): entry for entry in sbom.get("dependencies", [])}
     check(set(dependency_entries) == set(components) | {root_ref}, "SBOM dependency graph does not cover every component")
     root_dependencies = set(dependency_entries[root_ref].get("dependsOn", []))
@@ -476,17 +522,17 @@ def reserve_free_port() -> int:
 
 
 def parse_streamcore_port(server_text: str) -> int:
-    """Return the StreamCoreV1 UDP/T1 port from ServerHost startup output.
+    """Return the StreamCore UDP/TLS-TCP port from ServerHost startup output.
 
     The primary source is the `streamcore:` line; a `tcp-fallback:` line (same bind
-    port, emitted when T1 fallback is enabled) is accepted as a fallback so future
+    port, emitted when TLS-TCP fallback is enabled) is accepted as a fallback so future
     same-port carrier tiers keep this smoke valid.
     """
     match = (re.search(r"(?m)^streamcore:.*\bport=(\d+)\b", server_text)
              or re.search(r"(?m)^tcp-fallback:.*\bport=(\d+)\b", server_text))
-    check(bool(match), "could not parse the ServerHost StreamCoreV1 port")
+    check(bool(match), "could not parse the ServerHost StreamCore port")
     port = int(match.group(1))
-    check(port > 0, "ServerHost StreamCoreV1 port is not positive")
+    check(port > 0, "ServerHost StreamCore port is not positive")
     return port
 
 
@@ -513,7 +559,7 @@ def send_socks_echo(proxy_port: int, target_ip: str, target_port: int, payload: 
         check(reply[0] == 5 and reply[1] == 0, f"SOCKS5 CONNECT rejected (reply={reply[1]})")
         client.sendall(payload)
         echoed = read_exact(client, len(payload))
-        check(hashlib.sha256(payload).digest() == hashlib.sha256(echoed).digest(), "echo payload hash mismatch through the StreamCoreV1 loopback path")
+        check(hashlib.sha256(payload).digest() == hashlib.sha256(echoed).digest(), "echo payload hash mismatch through the StreamCore loopback path")
         client.shutdown(socket.SHUT_WR)
         trailing = bytearray()
         while True:
@@ -841,7 +887,7 @@ def validate_server_example(bundle: Path, manifest: dict, server: Path, temp_roo
     checked = run_captured([str(server), "check-config", "--config", str(config_path),
                             "--allow-external-certificate-files"], root)
     check(checked.returncode == 0 and "check-config: accepted" in checked.stdout
-          and "carrier: StreamCoreV1" in checked.stdout,
+          and "carrier: StreamCore" in checked.stdout,
           f"packaged ServerHost rejected the rendered config/server.example.json ({checked.returncode}): {checked.stderr} {checked.stdout}")
     print("SMOKE PASS: packaged ServerHost check-config accepts the rendered server.example.json template")
 
@@ -895,7 +941,7 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
         },
         "cover": {"mode": "welcome", "welcome": {"brandName": "Lingran Smoke"}},
         "quicStream": {
-            "profile": "streamCoreV1",
+            "profile": "streamCore",
             "bind": "127.0.0.1",
             "port": 4443,
             "tokenStoreDirectory": str(token_store),
@@ -925,7 +971,7 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
             }],
         },
         "quicStream": {
-            "profile": "streamCoreV1",
+            "profile": "streamCore",
         },
     }
     client_config_path = temp_root / "client.json"
@@ -942,12 +988,12 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
                                         "--allow-external-certificate-files", "--ephemeral-ports-for-testing"],
                                        temp_root, None, server_out, server_err)
         server_text = wait_for_output(server_process, server_out, server_err,
-                                      ["serve: listening", "carrier: StreamCoreV1", "streamcore:"],
+                                      ["serve: listening", "carrier: StreamCore", "streamcore:"],
                                       "ServerHost serve", 30)
-        check("carrier: StreamCoreV1" in server_text, "ServerHost did not report the StreamCoreV1 carrier")
-        check("profile: streamCoreV1" in server_text, "ServerHost did not report profile: streamCoreV1")
-        check("alpn=ts1-streamcore/1" in server_text, "ServerHost did not report the ts1-streamcore/1 ALPN")
-        check("tls=TLS 1.3" in server_text, "ServerHost did not report TLS 1.3 for StreamCoreV1")
+        check("carrier: StreamCore" in server_text, "ServerHost did not report the StreamCore carrier")
+        check("profile: streamCore" in server_text, "ServerHost did not report profile: streamCore")
+        check("alpn=h3" in server_text, "ServerHost did not report the h3 ALPN")
+        check("tls=TLS 1.3" in server_text, "ServerHost did not report TLS 1.3 for StreamCore")
         quic_port = parse_streamcore_port(server_text)
         client_config["nodes"][0]["endpoint"] = f"https://127.0.0.1:{quic_port}/"
         client_config_path.write_text(json.dumps(client_config, indent=2) + "\n", encoding="utf-8")
@@ -975,10 +1021,10 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
         else:
             raise SmokeFailure(f"SOCKS/QUIC flow did not complete: {last_error}")
         client_text = wait_for_output(client_process, client_out, client_err,
-                                      ["run: listening on 127.0.0.1:", "carrier: StreamCoreV1",
-                                       "exit: edge-a state=Connected carrier=StreamCoreV1"],
+                                      ["run: listening on 127.0.0.1:", "carrier: StreamCore",
+                                       "exit: edge-a state=Connected carrier=StreamCore"],
                                       "lingran run exit state", 10)
-        check("carrier: StreamCoreV1" in client_text, "client did not report the StreamCoreV1 carrier")
+        check("carrier: StreamCore" in client_text, "client did not report the StreamCore carrier")
         check(client_process.poll() is None, "client exited after the flow")
         check(server_process.poll() is None, "ServerHost exited after the flow")
         echo_thread.join(timeout=10)
@@ -994,7 +1040,7 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
         unexpected_server = [line for line in server_stderr.splitlines() if line.strip() and
                              "certificate chain is not trusted by the operating system" not in line]
         check(not unexpected_server, f"unexpected server stderr: {server_stderr}")
-        print("SMOKE PASS: packaged CLI loopback SOCKS5 -> StreamCoreV1 -> ServerHost -> TCP echo (8193 bytes, exact echo, clean close)")
+        print("SMOKE PASS: packaged CLI loopback SOCKS5 -> StreamCore -> ServerHost -> TCP echo (8193 bytes, exact echo, clean close)")
         print("SMOKE PASS: token not present in client/server output")
     finally:
         stop_process(client_process)
@@ -1011,7 +1057,7 @@ def main() -> int:
     parser.add_argument("--bundle", type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument("--archive", type=Path, help="optional archive to verify against the bundle and its .sha256 sidecar")
     parser.add_argument("--skip-run", action="store_true", help="static archive/format validation only (for cross-built bundles)")
-    parser.add_argument("--skip-loopback", action="store_true", help="skip the local StreamCoreV1 loopback flow")
+    parser.add_argument("--skip-loopback", action="store_true", help="skip the local StreamCore loopback flow")
     parser.add_argument("--allow-dirty", action="store_true", help="accept a local build whose manifest records dirty=true")
     parser.add_argument("--expected-commit", help="require this full git commit in the manifest")
     parser.add_argument("--keep-temp", action="store_true", help="retain the temporary smoke directory for debugging")
@@ -1049,14 +1095,14 @@ def main() -> int:
         check(cli_help.returncode == 0 and "Lingran v1 client CLI" in cli_help.stdout and "lingran run --config" in cli_help.stdout,
               f"CLI help failed ({cli_help.returncode}): {cli_help.stderr}")
         server_help = run_captured([str(server), "--help"], bundle)
-        check(server_help.returncode == 0 and "Lingran.ServerHost serve --config" in server_help.stdout and "StreamCoreV1" in server_help.stdout,
+        check(server_help.returncode == 0 and "Lingran.ServerHost serve --config" in server_help.stdout and "StreamCore" in server_help.stdout,
               f"ServerHost --help failed ({server_help.returncode}): {server_help.stderr}")
         service_help = run_captured([str(server), "service", "--help"], bundle)
         check(service_help.returncode == 0 and "service install" in service_help.stdout
               and "service uninstall" in service_help.stdout and "service status" in service_help.stdout,
               f"ServerHost service --help failed ({service_help.returncode}): {service_help.stderr}")
         template_check = run_captured([str(cli), "check-config", "--config", str(bundle / "config/client.example.json")], bundle)
-        check(template_check.returncode == 0 and "check-config: accepted" in template_check.stdout and "carrier: StreamCoreV1" in template_check.stdout,
+        check(template_check.returncode == 0 and "check-config: accepted" in template_check.stdout and "carrier: StreamCore" in template_check.stdout,
               f"packaged CLI rejected config/client.example.json ({template_check.returncode}): {template_check.stderr} {template_check.stdout}")
         print("SMOKE PASS: packaged CLI help, ServerHost --help/service --help and client config template check-config")
         temp_root = Path(tempfile.mkdtemp(prefix="lingran-smoke-"))

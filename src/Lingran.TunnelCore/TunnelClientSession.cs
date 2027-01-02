@@ -36,9 +36,9 @@ public sealed class TunnelClientSessionOptions
 }
 
 /// <summary>
-/// One shared reliable-stream tunnel client session: injects TLS 1.3, exchanges TS1Q admission inside TLS through
+/// One shared reliable-stream tunnel client session: injects TLS 1.3, exchanges StreamCore admission inside TLS through
 /// <see cref="StreamCoreTlsAdmission"/>, then multiplexes TcpExit flows over the shared credit-windowed mux. It has
-/// no socket/DNS/T1 or FastTcp type dependency and adds no congestion control or pacing of its own.
+/// no socket/DNS/TLS-TCP or FastTcp type dependency and adds no congestion control or pacing of its own.
 /// </summary>
 public sealed class TunnelClientSession : IAsyncDisposable
 {
@@ -80,7 +80,7 @@ public sealed class TunnelClientSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// Wraps one already authenticated StreamCore TLS session (TLS 1.3 with ts1-streamcore/1, TS1Q admission and
+    /// Wraps one already authenticated StreamCore TLS session (TLS 1.3 with ALPN h3, StreamCore admission and
     /// REPORT authentication) in a shared multi-flow tunnel client session. Ownership of <paramref name="tlsSession"/>
     /// transfers to the returned session: disposing it disposes the TLS session, its StreamCore duplex session and
     /// the underlying transport. No TLS, admission, FEC, pacing or congestion-control handshake is run again.
@@ -135,7 +135,7 @@ public sealed class TunnelClientSession : IAsyncDisposable
     /// <summary>Total client flow opens refused locally or rejected by the server with a TcpExit status.</summary>
     public long FlowsRejected => Interlocked.Read(ref _flowsRejected);
 
-    /// <summary>Runs TLS 1.3, TS1Q admission and starts the mux reader. Can be called only once.</summary>
+    /// <summary>Runs TLS 1.3, StreamCore admission and starts the mux reader. Can be called only once.</summary>
     public async ValueTask StartAsync(string admissionToken, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);

@@ -41,10 +41,10 @@ public sealed class MainWindowViewModel : ObservableObject
         Network = new NetworkPageViewModel(_text, services.Workspace, _navigation, Runtime, Appearance);
         Nodes = new NodesPageViewModel(_text, services.Snapshots, services.ImportPreview, Runtime, services.Dispatcher);
         Policy = new PolicyPageViewModel(_text, services.Workspace, Runtime, services.Dispatcher);
-        Insights = new InsightsPageViewModel(_text);
+        Insights = new InsightsPageViewModel(_text, Runtime);
         Tools = new ToolsPageViewModel(_text, services.DiagnosticStatus, services.DiagnosticMessages, Runtime, services.Dispatcher);
         Settings = new SettingsPageViewModel(
-            _text, services.ConfigValidation, services.ConfigFiles, services.Workspace, Runtime, Appearance);
+            _text, services.ConfigValidation, services.ConfigFiles, services.Workspace, Runtime, Appearance, services.ImportPlatform);
 
         NavigationItems = Sections
             .Select((section, index) => new NavigationItemViewModel(
@@ -197,7 +197,7 @@ public sealed class MainWindowViewModel : ObservableObject
     /// <summary>Local-only promise.</summary>
     public string LocalOnlyText => _text["app.localOnly"];
 
-    /// <summary>Honest scope note.</summary>
+    /// <summary>Scope note.</summary>
     public string SliceNote => _text["app.sliceNote"];
 
     /// <summary>Host-runtime absence banner.</summary>
@@ -209,7 +209,7 @@ public sealed class MainWindowViewModel : ObservableObject
     /// <summary>Accessible name for the module navigation list.</summary>
     public string NavigationListName => _text["a11y.navigation"];
 
-    /// <summary>Footer honesty note.</summary>
+    /// <summary>Footer note.</summary>
     public string Footer => _text["app.footer"];
 
     /// <summary>Label for the language switch.</summary>

@@ -46,7 +46,7 @@ public class ReleaseCatalogTests
         Assert.Equal("Copyright (c) 2026 AirLane", attribution["copyrightNotice"]!.GetValue<string>());
         Assert.Equal("LICENSE", attribution["licensePath"]!.GetValue<string>());
         Assert.Equal(ReleaseContract.LicenseSha256, attribution["licenseSha256"]!.GetValue<string>());
-        Assert.Equal("NOTICE.md", attribution["noticePath"]!.GetValue<string>());
+        Assert.Equal("NOTICE.txt", attribution["noticePath"]!.GetValue<string>());
         Assert.Equal(ReleaseContract.NoticeSha256, attribution["noticeSha256"]!.GetValue<string>());
 
         JsonObject totals = root["totals"]!.AsObject();

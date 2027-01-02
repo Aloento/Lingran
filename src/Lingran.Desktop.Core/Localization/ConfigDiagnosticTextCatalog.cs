@@ -51,7 +51,6 @@ public static class ConfigDiagnosticTextCatalog
         ["config.reference_not_found"] = new("The referenced identifier does not exist.", "引用的标识符不存在。"),
         ["config.option_not_allowed"] = new("The option is not allowed in this context.", "此上下文中不允许该选项。"),
         ["config.listen_port_conflict"] = new("Two listeners conflict on the same address and port.", "两个监听器在同一地址和端口上冲突。"),
-        ["config.quic_stream_listener_mismatch"] = new("The HTTP/3 exit profile requires quicStream.bind and port to match one configured listener.", "HTTP/3 出口配置要求 quicStream.bind 与端口匹配一个已配置的监听器。"),
         ["config.port_conflict"] = new("The local proxy and LAN share ports conflict.", "本地代理与局域网共享端口冲突。"),
         ["config.self_signed_risk_not_acknowledged"] = new("A self-signed certificate requires acknowledgeRisk to be true.", "使用自签名证书需要将 acknowledgeRisk 设为 true。"),
         ["config.acme_terms_not_agreed"] = new("ACME requires agreeing to the terms of service.", "ACME 需要同意服务条款。"),
@@ -76,10 +75,5 @@ public static class ConfigDiagnosticTextCatalog
         ["config.local_proxy_bind_not_loopback"] = new("The local proxy bind address must be loopback.", "本地代理绑定地址必须是环回地址。"),
         ["config.invalid_secret_name"] = new("The secret name must be a non-empty, trimmed single-line value within the allowed length.", "密钥名称必须是非空、去除首尾空白的单行值，且不超过允许长度。"),
         ["config.redacted_document"] = new("Redacted output is for display only and cannot be imported as a configuration document.", "脱敏输出仅供显示，不能作为配置文档导入。"),
-        ["config.l3_routes_required"] = new("Split L3 capture requires at least one route.", "分流 L3 捕获至少需要一条路由。"),
-        ["config.l3_routes_not_allowed"] = new("L3 capture routes are not allowed in full mode.", "全局 L3 捕获模式不允许捕获路由。"),
-        ["config.l3_protocols_required"] = new("An L3 allow rule requires at least one protocol.", "L3 允许规则至少需要一种协议。"),
-        ["config.l3_ports_required"] = new("An L3 TCP/UDP allow rule requires anyPorts or at least one port.", "L3 TCP/UDP 允许规则需要设置 anyPorts 或至少一个端口。"),
-        ["config.l3_conflict"] = new("The L3 path cannot be combined with the conflicting configuration or options.", "L3 路径不能与冲突的配置或选项组合使用。"),
     };
 }

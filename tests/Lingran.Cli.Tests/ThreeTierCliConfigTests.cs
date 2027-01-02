@@ -23,7 +23,7 @@ public sealed class ThreeTierCliConfigTests
         if (serverPort is int port) raw["serverPort"] = port;
         var quic = new JsonObject
         {
-            ["profile"] = "streamCoreV1",
+            ["profile"] = "streamCore",
             ["tcpFallback"] = tcpFallback,
             ["fastTcpRaw"] = raw,
         };
@@ -45,7 +45,19 @@ public sealed class ThreeTierCliConfigTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StandardError);
         Assert.Contains("check-config: accepted", result.StandardOutput);
-        Assert.Contains("carrier: StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback (explicit three-tier)", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore → FastTCP raw → TLS-TCP fallback (explicit three-tier)", result.StandardOutput);
+    }
+
+    [Fact]
+    public async Task Default_config_without_quic_stream_reports_the_three_tier_default()
+    {
+        using var directory = new CliTempDirectory();
+        string path = directory.WriteConfig(CliTestConfig.SingleNode());
+        CliHarnessResult result = await CliHarness.RunAsync(["check-config", "--config", path]);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(string.Empty, result.StandardError);
+        Assert.Contains("check-config: accepted", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore → FastTCP raw → TLS-TCP fallback", result.StandardOutput);
     }
 
     [Fact]
@@ -56,7 +68,7 @@ public sealed class ThreeTierCliConfigTests
         using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         using var keyEnv = new CliEnvironmentScope(RawKeyEnv, admissionKey);
         string path = directory.WriteConfig(Document());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
         Assert.Equal(0, result.ExitCode);
@@ -69,32 +81,34 @@ public sealed class ThreeTierCliConfigTests
     }
 
     [Fact]
-    public async Task Three_tier_missing_admission_key_fails_closed_before_composition()
+    public async Task Three_tier_missing_admission_key_skips_raw_and_composes_streamcore()
     {
         using var directory = new CliTempDirectory();
         var (token, _) = Credentials();
         using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         string path = directory.WriteConfig(Document());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         using (new CliEnvironmentScope(RawKeyEnv, null))
         {
             CliHarnessResult missing = await CliHarness.RunAsync(
                 ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
-            Assert.Equal(1, missing.ExitCode);
-            Assert.Contains("cli.fasttcp_raw_admission_key_invalid", missing.StandardError);
-            Assert.DoesNotContain("composition: accepted", missing.StandardOutput);
+            Assert.Equal(0, missing.ExitCode);
+            Assert.Contains("warning: cli.fasttcp_raw_skipped", missing.StandardError);
+            Assert.Contains("StreamCore/TLS-TCP", missing.StandardError);
+            Assert.Contains("composition: accepted", missing.StandardOutput);
+            Assert.DoesNotContain(token, missing.AllOutput);
         }
     }
 
     [Fact]
-    public async Task Kill_switch_false_skips_the_raw_block_and_keeps_ordinary_streamcore_to_t1_composition()
+    public async Task Kill_switch_false_skips_the_raw_block_and_keeps_ordinary_streamcore_to_tls_tcp_composition()
     {
         using var directory = new CliTempDirectory();
         var (token, _) = Credentials();
         using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         // No admission key environment variable is set: the bypassed raw block must not be bound or decoded.
         string path = directory.WriteConfig(Document(threeTier: true, killSwitch: true, tcpFallback: true, serverPort: 9443));
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         using (new CliEnvironmentScope(RawKeyEnv, null))
         {
             CliHarnessResult result = await CliHarness.RunAsync(
@@ -102,7 +116,7 @@ public sealed class ThreeTierCliConfigTests
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(string.Empty, result.StandardError);
             Assert.Contains("composition: accepted", result.StandardOutput);
-            Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)", result.StandardOutput);
+            Assert.Contains("carrier: StreamCore + TLS-TCP fallback (native UDP while StreamCore active)", result.StandardOutput);
         }
     }
 
@@ -113,17 +127,18 @@ public sealed class ThreeTierCliConfigTests
         string path = directory.WriteConfig(Document(threeTier: false, tcpFallback: false, serverPort: null));
         CliHarnessResult result = await CliHarness.RunAsync(["check-config", "--config", path]);
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("carrier: StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore over FastTCP raw packet carrier (explicit; no TLS-TCP fallback)", result.StandardOutput);
     }
 
     [Fact]
-    public async Task Three_tier_without_dedicated_server_port_is_rejected_by_check_config()
+    public async Task Three_tier_without_dedicated_server_port_derives_the_raw_port_and_is_accepted()
     {
         using var directory = new CliTempDirectory();
         string path = directory.WriteConfig(Document(serverPort: null));
         CliHarnessResult result = await CliHarness.RunAsync(["check-config", "--config", path]);
-        Assert.Equal(1, result.ExitCode);
-        Assert.Contains("$.quicStream.fastTcpRaw.serverPort", result.StandardError);
-        Assert.DoesNotContain("check-config: accepted", result.StandardOutput);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(string.Empty, result.StandardError);
+        Assert.Contains("check-config: accepted", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore → FastTCP raw → TLS-TCP fallback (explicit three-tier)", result.StandardOutput);
     }
 }

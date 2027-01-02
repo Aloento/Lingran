@@ -8,7 +8,7 @@ using ClientHostType = Lingran.ClientHost.ClientHost;
 
 namespace Lingran.StreamCore.Client;
 
-/// <summary>One composed StreamCoreV1 → FastTCP raw → T1/TLS-TCP binding; contains no credential material.</summary>
+/// <summary>One composed StreamCore → FastTCP raw → TLS-TCP binding; contains no credential material.</summary>
 public sealed class StreamCoreFastTcpTcpFallbackNodeBinding
 {
     internal StreamCoreFastTcpTcpFallbackNodeBinding(string nodeId, Uri endpoint, string serverName, int fastTcpPort,
@@ -19,7 +19,7 @@ public sealed class StreamCoreFastTcpTcpFallbackNodeBinding
 
     /// <summary>The client host node id.</summary>
     public string NodeId { get; }
-    /// <summary>The node endpoint used for the StreamCoreV1 UDP primary and the T1/TLS-TCP fallback.</summary>
+    /// <summary>The node endpoint used for the StreamCore UDP primary and the TLS-TCP fallback.</summary>
     public Uri Endpoint { get; }
     /// <summary>The explicit TLS hostname / SNI used for all three carriers.</summary>
     public string ServerName { get; }
@@ -30,14 +30,14 @@ public sealed class StreamCoreFastTcpTcpFallbackNodeBinding
     /// <summary>The ClientHostExit wiring this composite into the host.</summary>
     public ClientHostExit Exit { get; }
     /// <inheritdoc />
-    public override string ToString() => $"StreamCoreV1 → FastTCP → T1/TLS-TCP node binding {NodeId}";
+    public override string ToString() => $"StreamCore → FastTCP → TLS-TCP node binding {NodeId}";
 }
 
 /// <summary>
-/// Explicit opt-in composition of three ordered carriers per node: StreamCoreV1 (primary), raw FastTCP
-/// (secondary) and T1/TLS-TCP (fallback). The middle raw FastTCP carrier is bound to its own bootstrap
-/// target port and a dedicated server port so it can coexist with the kernel T1 listener; the node endpoint
-/// port continues to serve StreamCoreV1 and T1. ClientHost acquires the bootstrap token once, the composite
+/// Explicit opt-in composition of three ordered carriers per node: StreamCore (primary), raw FastTCP
+/// (secondary) and TLS-TCP (fallback). The middle raw FastTCP carrier is bound to its own bootstrap
+/// target port and a dedicated server port so it can coexist with the kernel TLS-TCP listener; the node endpoint
+/// port continues to serve StreamCore and TLS-TCP. ClientHost acquires the bootstrap token once, the composite
 /// hands it to the raw tier right before that tier starts and re-acquires a fresh lease from the retained
 /// bootstrap options whenever a retired raw tier is retried. Tiers are tried strictly in order, only new
 /// flows use the active tier, recovery probes switch only subsequent flows, UDP is offered only while the
@@ -59,7 +59,7 @@ public static class StreamCoreFastTcpTcpFallbackClientHostComposer
         ArgumentNullException.ThrowIfNull(fallbackOptions);
         if (plan.Nodes.Count != 1)
             throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.SingleNodeRequired,
-                "The three-tier StreamCoreV1 → FastTCP → T1 composition binds exactly one configured node; add one process per node.");
+                "The three-tier StreamCore → FastTCP → TLS-TCP composition binds exactly one configured node; add one process per node.");
         IReadOnlyList<StreamCoreNodeBinding> primary = StreamCoreClientHostComposer.Bind(plan, secrets, primaryOptions);
         IReadOnlyList<TlsTcpNodeBinding> fallback = TlsTcpClientHostComposer.Bind(plan, secrets, fallbackOptions);
         FastTcpRawClientCarrierTemplate rawTemplate = FastTcpRawClientHostComposer.CreateTemplate(
@@ -73,17 +73,17 @@ public static class StreamCoreFastTcpTcpFallbackClientHostComposer
             TlsTcpNodeBinding f = fallback[index];
             if (!string.Equals(p.NodeId, f.NodeId, StringComparison.Ordinal) || !string.Equals(p.NodeId, rawTemplate.NodeId, StringComparison.Ordinal))
                 throw new TlsTcpClientHostBindingException(TlsTcpClientHostErrorCodes.OptionsInvalid, "The primary, secondary and fallback bindings are not in the same node order.");
-            if (!secrets.TryGetCredential(p.NodeId, out Ts1Credential? credential) || credential is null)
+            if (!secrets.TryGetCredential(p.NodeId, out LingranCredential? credential) || credential is null)
                 throw new TlsTcpClientHostBindingException(TlsTcpClientHostErrorCodes.CredentialMissing, "The credential for the three-tier node is missing.");
             string nodeId = p.NodeId;
             Uri endpoint = p.Endpoint;
             string serverName = p.ServerName;
             if (!string.Equals(serverName, f.ServerName, StringComparison.Ordinal))
-                throw new TlsTcpClientHostBindingException(TlsTcpClientHostErrorCodes.ServerNameInvalid, "The StreamCoreV1 and T1 TLS server names must match.");
+                throw new TlsTcpClientHostBindingException(TlsTcpClientHostErrorCodes.ServerNameInvalid, "The StreamCore and TLS-TCP server names must match.");
             int rawPort = raw.ServerPort ?? rawTemplate.Bootstrap.TargetPort;
             if (rawPort == endpoint.Port)
                 throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
-                    "fastTcpRaw.serverPort must differ from the node endpoint port so raw FastTCP does not collide with the T1 listener.");
+                    "fastTcpRaw.serverPort must differ from the node endpoint port so raw FastTCP does not collide with the TLS-TCP listener.");
             var composite = new ClientHostCompositeExit(
                 nodeId,
                 [

@@ -3,10 +3,9 @@ using Microsoft.Extensions.Logging;
 using Lingran.Config;
 using Lingran.Cover.Certificates;
 using Lingran.Auth;
+using Lingran.Exit;
 using Lingran.FastTcp.Appearance;
 using Lingran.FastTcp.Raw;
-using Lingran.L3.Hosts;
-using Lingran.QuicStreams;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Carrier;
 using Lingran.TlsTcp;
@@ -28,13 +27,13 @@ public sealed class ServerHostOptions
     /// </summary>
     public bool UseEphemeralPortsForTesting { get; init; }
 
-    /// <summary>Explicit StreamCoreV1 rate-control mode (--streamcore-rate-control); null keeps Fate.</summary>
+    /// <summary>Explicit StreamCore rate-control mode (--streamcore-rate-control); null keeps Fate.</summary>
     public RateControlMode? StreamCoreRateControlMode { get; init; }
 
-    /// <summary>Fixed StreamCoreV1 send rate in Mbps for Brutal mode (--streamcore-rate-mbps).</summary>
+    /// <summary>Fixed StreamCore send rate in Mbps for Brutal mode (--streamcore-rate-mbps).</summary>
     public double? StreamCoreBrutalRateMbps { get; init; }
 
-    /// <summary>Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO for the shared StreamCoreV1 UDP listener (--streamcore-udp-offload). Default off.</summary>
+    /// <summary>Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO for the shared StreamCore UDP listener (--streamcore-udp-offload). Default off.</summary>
     public bool StreamCoreUdpOffload { get; init; }
 
     /// <summary>Resolver for SecretReferenceKind.Environment. Null reports resolver-not-configured.</summary>
@@ -56,33 +55,14 @@ public sealed class ServerHostOptions
     public ServerHostAcmeOptions? Acme { get; init; }
 
     /// <summary>
-    /// Optional embedding/test seam selecting the platform L3 gateway backend. Null uses the real Linux kernel
-    /// gateway on Linux and fails closed on unsupported platforms. The factory receives validated options.
-    /// </summary>
-    public Func<L3LinuxGatewayOptions, IL3GatewayBackend>? L3GatewayBackendFactory { get; init; }
-
-    /// <summary>
-    /// Optional embedding/test seam selecting the macOS PF/utun L3 gateway backend. When set (and the Linux factory
-    /// is null), the l3 section is mapped and validated as macOS gateway options regardless of the host OS.
-    /// </summary>
-    public Func<L3MacOsGatewayOptions, IL3GatewayBackend>? L3MacOsGatewayBackendFactory { get; init; }
-
-    /// <summary>
-    /// Optional embedding/test seam selecting the Windows WinDivert L3 gateway backend. When set (and the Linux/macOS
-    /// factories are null), the l3 section is mapped and validated as Windows gateway options regardless of the host OS.
-    /// The real Windows backend still validates its pinned WinDivert supply directory before loading native code.
-    /// </summary>
-    public Func<L3WindowsGatewayOptions, IL3GatewayBackend>? L3WindowsGatewayBackendFactory { get; init; }
-
-    /// <summary>
-    /// Test-only seam replacing the per-session TLS/TS1Q establishment of <see cref="StreamCoreServerHost"/>
+    /// Test-only seam replacing the per-session TLS/admission establishment of <see cref="StreamCoreServerHost"/>
     /// with an in-process StreamCore session. Production leaves this null and always runs
-    /// <c>StreamCoreTlsSecurity.CreateServerAsync</c> (TLS 1.3 + ALPN ts1-streamcore/1 + TS1Q).
+    /// <c>StreamCoreTlsSecurity.CreateServerAsync</c> (TLS 1.3 + ALPN h3 + StreamCore admission).
     /// </summary>
     internal Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? StreamCoreSessionFactory { get; init; }
 
     /// <summary>
-    /// Optional TLS 1.3 stream backend for the explicit T1/TLS-TCP listener. Null uses the platform
+    /// Optional TLS 1.3 stream backend for the explicit TLS-TCP listener. Null uses the platform
     /// SslStream backend; a portable TLS 1.3 factory can be injected on hosts whose Schannel has no TLS 1.3.
     /// </summary>
     public ITlsTcpStreamFactory? TlsTcpStreamFactory { get; init; }
@@ -95,15 +75,21 @@ public sealed class ServerHostOptions
     public ServerHostFastTcpBootstrapOptions? FastTcpBootstrap { get; init; }
 
     /// <summary>
-    /// Explicit opt-in raw-packet FastTCP listener carried by the Linux TUN or Windows WinDivert native provider.
-    /// When null (the default) no raw capture/injection provider is opened and the existing cover/T1/UDP paths are
-    /// unchanged. The listener rides beside the real Cover front door: unauthenticated or replayed flows are relayed
-    /// to the real Kestrel cover backend, never to static content.
+    /// Raw-packet FastTCP listener carried by the Linux TUN or Windows WinDivert native provider. When null and
+    /// quicStream.profile=streamCore, the host automatically enables it on quicStream.port+1 when its admission key
+    /// and packet device are available; unavailable prerequisites skip only this listener with a warning, leaving
+    /// StreamCore and TLS-TCP running. The listener rides beside the real Cover front door: unauthenticated or replayed
+    /// flows are relayed to the real Kestrel cover backend, never to static content.
     /// </summary>
     public ServerHostFastTcpRawOptions? FastTcpRaw { get; init; }
+
+    internal Func<string, string?>? RawEnvironmentReader { get; init; }
+    internal FastTcpRawPlatform? RawPlatformOverride { get; init; }
+    internal IEnumerable<string>? RawWinDivertSearchRoots { get; init; }
+    internal string? RawLinuxSysClassNetRoot { get; init; }
 }
 
-/// <summary>Configuration for the explicitly opted-in raw-packet FastTCP listener (streamCoreV1 + bootstrap front door).</summary>
+/// <summary>Configuration for the raw-packet FastTCP listener (streamCore + bootstrap front door).</summary>
 public sealed class ServerHostFastTcpRawOptions
 {
     /// <summary>Native packet device configuration. Opened only at serve/start time, never by check-config.</summary>
@@ -113,28 +99,55 @@ public sealed class ServerHostFastTcpRawOptions
     public byte[] AdmissionKey { get; init; } = null!;
 
     /// <summary>Bootstrap token authority shared with the Cover front-door bootstrap endpoint.</summary>
-    public FakeTcpBootstrapTokenAuthority Authority { get; init; } = null!;
+    public FastTcpBootstrapTokenAuthority Authority { get; init; } = null!;
 
     /// <summary>
     /// Optional dedicated TCP port (1..65535) for the raw FastTCP listener. Null keeps the legacy meaning:
     /// the raw listener uses quicStream.port and therefore requires quicStream.tcpFallback=false. When set it
-    /// must differ from quicStream.port so the raw listener can coexist with the kernel T1 listener; the
+    /// must differ from quicStream.port so the raw listener can coexist with the kernel TLS-TCP listener; the
     /// bootstrap endpoint target port must equal this port.
     /// </summary>
     public int? Port { get; init; }
 
     /// <summary>OS appearance template; null selects the current platform template.</summary>
-    public FakeTcpAppearanceOsTemplate? OsTemplate { get; init; }
+    public FastTcpAppearanceOsTemplate? OsTemplate { get; init; }
 
-    public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
+    public int MtuBytes { get; init; } = FastTcpTlsRecordLook.StandardMtuBytes;
     public bool EnableTcpTimestamps { get; init; }
     public int MaxConcurrentSessions { get; init; } = 64;
     public int PumpReceiveBatchSize { get; init; } = 32;
     public int PumpSendBatchSize { get; init; } = 32;
     public int OutboundCapacity { get; init; } = 4096;
 
-    /// <summary>Explicit opt-in raw FastTCP protocol tuning profile; client and server must select the same profile. Default preserves existing raw defaults.</summary>
-    public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.Default;
+    /// <summary>Raw FastTCP protocol tuning profile; client and server must select the same profile. Default lossyWan uses BBR, 100 Mbps initial rate and adaptive lossy-WAN tuning; use default for the original tuning.</summary>
+    public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.LossyWan;
+
+    /// <summary>Optional UDP exit policy for native FastTCP datagrams; null reuses the StreamCore UDP allow-list authorizer.</summary>
+    public IUdpExitAuthorizer? UdpAuthorizer { get; init; }
+
+    /// <summary>Optional UDP exit connector for native FastTCP datagrams; null reuses the StreamCore UDP connector.</summary>
+    public IUdpExitConnector? UdpConnector { get; init; }
+
+    /// <summary>Optional ICMP/ICMPv6 echo exit policy for native FastTCP associations; null reuses the ServerHost exit allow-list.</summary>
+    public IIcmpExitAuthorizer? IcmpAuthorizer { get; init; }
+
+    /// <summary>Optional ICMP/ICMPv6 echo exit connector for native FastTCP associations; null reuses the ServerHost ICMP connector (the system connector in configured hosts).</summary>
+    public IIcmpExitConnector? IcmpConnector { get; init; }
+
+    /// <summary>Timeout for opening one native FastTCP datagram association; null reuses the StreamCore connect timeout.</summary>
+    public TimeSpan? DatagramConnectTimeout { get; init; }
+
+    /// <summary>Idle timeout for one native FastTCP UDP/ICMP association.</summary>
+    public TimeSpan DatagramIdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
+
+    /// <summary>How long one native FastTCP ICMP echo waits for an exit reply before reporting no reply.</summary>
+    public TimeSpan DatagramIcmpEchoTimeout { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Maximum native FastTCP UDP/ICMP associations per appearance session and per client IP.</summary>
+    public int DatagramMaxAssociations { get; init; } = 64;
+
+    /// <summary>True for host-derived default listeners that may skip raw startup with a warning; explicit listeners fail closed.</summary>
+    internal bool Optional { get; init; }
 
     internal void Validate()
     {
@@ -149,6 +162,10 @@ public sealed class ServerHostFastTcpRawOptions
         if (PumpSendBatchSize is < 1 or > 4096) throw new ArgumentException("FastTcpRaw.PumpSendBatchSize must be in 1..4096.");
         if (OutboundCapacity is < 1 or > 1_000_000) throw new ArgumentException("FastTcpRaw.OutboundCapacity must be in 1..1000000.");
         if (!Enum.IsDefined(ProtocolProfile)) throw new ArgumentException("FastTcpRaw.ProtocolProfile must be default or lossyWan.");
+        if (DatagramConnectTimeout is { } datagramConnect && datagramConnect <= TimeSpan.Zero) throw new ArgumentException("FastTcpRaw.DatagramConnectTimeout must be positive.");
+        if (DatagramIdleTimeout <= TimeSpan.Zero) throw new ArgumentException("FastTcpRaw.DatagramIdleTimeout must be positive.");
+        if (DatagramIcmpEchoTimeout <= TimeSpan.Zero) throw new ArgumentException("FastTcpRaw.DatagramIcmpEchoTimeout must be positive.");
+        if (DatagramMaxAssociations is < 1 or > 1024) throw new ArgumentException("FastTcpRaw.DatagramMaxAssociations must be in 1..1024.");
     }
 }
 
@@ -156,7 +173,7 @@ public sealed class ServerHostFastTcpRawOptions
 public sealed class ServerHostFastTcpBootstrapOptions
 {
     /// <summary>Shared short-lived token authority also given to the FastTCP appearance server.</summary>
-    public FakeTcpBootstrapTokenAuthority Authority { get; init; } = null!;
+    public FastTcpBootstrapTokenAuthority Authority { get; init; } = null!;
 
     /// <summary>FastTCP destination port the issued tokens are bound to.</summary>
     public int TargetPort { get; init; }
@@ -168,8 +185,10 @@ public sealed class ServerHostFastTcpBootstrapOptions
     public string Path { get; init; } = "/api/fasttcp/bootstrap";
 
     /// <summary>Optional durable Bearer token store shared with the token CLI (for example a JsonFileBearerTokenStore).
-    /// When null the cover host uses a private in-memory store, which is only suitable for tests/single-process prototypes.</summary>
+    /// When null the cover host uses a private in-memory store, which is only suitable for tests and single-process hosts.</summary>
     public IBearerTokenStore? BearerTokenStore { get; init; }
+
+    internal bool AutoMounted { get; init; }
 
     /// <summary>Testing-only escape hatch to mount the front door beside a TLS 1.2 compatibility listener.
     /// The endpoint still rejects non-TLS-1.3 requests with 403; production and CLI paths keep this false.</summary>

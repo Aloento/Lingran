@@ -17,7 +17,7 @@ public static class FastTcpBootstrapCoverFrontDoor
 {
     /// <summary>Returns a copy of <paramref name="options"/> with the authenticated bootstrap route attached.</summary>
     public static CoverServerOptions AddFastTcpBootstrap(CoverServerOptions options,
-        FakeTcpBootstrapTokenAuthority authority, int targetPort, TimeProvider? timeProvider = null,
+        FastTcpBootstrapTokenAuthority authority, int targetPort, TimeProvider? timeProvider = null,
         string path = FastTcpBootstrapEndpoint.DefaultPath, IBearerTokenStore? bearerTokenStore = null)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -43,7 +43,6 @@ public static class FastTcpBootstrapCoverFrontDoor
             EnableHttp3 = options.EnableHttp3,
             TlsProtocols = options.TlsProtocols,
             ManagementPort = options.ManagementPort,
-            Http3TunnelHandler = options.Http3TunnelHandler,
             ConfigureServices = services =>
             {
                 priorConfigure?.Invoke(services);

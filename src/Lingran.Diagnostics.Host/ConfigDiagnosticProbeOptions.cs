@@ -31,10 +31,10 @@ public sealed record EncryptedDnsFacts
 }
 
 /// <summary>
-/// Caller-supplied observations for the config.ts1-auth check. These apply to every node
+/// Caller-supplied observations for the config.lingran-auth check. These apply to every node
 /// in the default exit pool. Null means not observed; no secret is resolved or read here.
 /// </summary>
-public sealed record Ts1AuthFacts
+public sealed record LingranAuthFacts
 {
     /// <summary>True when the server certificate was observed matching the configured identity.</summary>
     public bool? CertificateMatchesConfiguredIdentity { get; init; }
@@ -104,8 +104,8 @@ public sealed record ConfigDiagnosticProbeOptions
     /// <summary>Facts for config.encrypted-dns. Unobserved by default.</summary>
     public EncryptedDnsFacts EncryptedDns { get; init; } = new();
 
-    /// <summary>Facts for config.ts1-auth. Unobserved by default.</summary>
-    public Ts1AuthFacts Ts1Auth { get; init; } = new();
+    /// <summary>Facts for config.lingran-auth. Unobserved by default.</summary>
+    public LingranAuthFacts LingranAuth { get; init; } = new();
 
     /// <summary>Facts for config.local-ports-acl. Unobserved by default.</summary>
     public LocalPortsAclFacts LocalPortsAcl { get; init; } = new();

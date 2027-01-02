@@ -30,7 +30,7 @@ internal sealed class SyntheticCertFixture : IDisposable
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
         using ECDsa rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var rootReq = new CertificateRequest("CN=T1 Synthetic Root", rootKey, HashAlgorithmName.SHA256);
+        var rootReq = new CertificateRequest("CN=TLS-TCP Synthetic Root", rootKey, HashAlgorithmName.SHA256);
         rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
         rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign | X509KeyUsageFlags.DigitalSignature, true));
         rootReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootReq.PublicKey, false));
@@ -205,16 +205,22 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
     public required string Token { get; init; }
     public required TestAuthorizer Authorizer { get; init; }
     public required EchoConnector Connector { get; init; }
+    public IUdpExitConnector? UdpConnector { get; init; }
+    public IIcmpExitConnector? IcmpConnector { get; init; }
     public IPEndPoint EndPoint => Server.LocalEndPoint!;
 
     public static async Task<TlsTcpTestServer> StartAsync(
         SyntheticCertFixture cert, ITlsTcpStreamFactory factory, ITcpExitConnector? connector = null,
         ITcpExitAuthorizer? authorizer = null, int maxSessions = 4, int maxFlowsPerConnection = 64, int maxFlows = 64,
-        int flowWindow = 64 * 1024, TimeSpan? idleTimeout = null, int port = 0)
+        int flowWindow = 64 * 1024, TimeSpan? idleTimeout = null, int port = 0,
+        IUdpExitAuthorizer? udpAuthorizer = null, IUdpExitConnector? udpConnector = null,
+        IIcmpExitAuthorizer? icmpAuthorizer = null, IIcmpExitConnector? icmpConnector = null,
+        TimeSpan? datagramIdleTimeout = null, TimeSpan? datagramLifetimeTimeout = null,
+        TimeSpan? icmpEchoTimeout = null, int icmpMaxConcurrentEchoes = 64, TimeSpan? icmpMinEchoInterval = null)
     {
         var store = new InMemoryBearerTokenStore();
         var tokens = new BearerTokenService(store);
-        using IssuedBearerToken issued = await tokens.IssueAsync("t1-test-device");
+        using IssuedBearerToken issued = await tokens.IssueAsync("tlsTcp-test-device");
         string token = issued.RevealSecret();
         var auth = authorizer as TestAuthorizer ?? new TestAuthorizer();
         var conn = connector as EchoConnector ?? new EchoConnector();
@@ -230,26 +236,35 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
             MaxConcurrentFlows = maxFlows,
             FlowReceiveWindowBytes = flowWindow,
             IdleTimeout = idleTimeout ?? TimeSpan.FromSeconds(120),
+            UdpAuthorizer = udpAuthorizer ?? DenyAllUdpExitAuthorizer.Instance,
+            UdpConnector = udpConnector,
+            IcmpAuthorizer = icmpAuthorizer ?? DenyAllIcmpExitAuthorizer.Instance,
+            IcmpConnector = icmpConnector,
+            DatagramFlowIdleTimeout = datagramIdleTimeout ?? TimeSpan.FromSeconds(120),
+            DatagramFlowLifetimeTimeout = datagramLifetimeTimeout ?? TimeSpan.FromMinutes(10),
+            IcmpEchoTimeout = icmpEchoTimeout ?? TimeSpan.FromSeconds(5),
+            IcmpMaxConcurrentEchoes = icmpMaxConcurrentEchoes,
+            IcmpMinEchoInterval = icmpMinEchoInterval ?? TimeSpan.FromMilliseconds(50),
         }, tokens, auth, serverConnector);
         await server.StartAsync();
-        return new TlsTcpTestServer { Server = server, Tokens = tokens, Token = token, Authorizer = auth, Connector = conn };
+        return new TlsTcpTestServer { Server = server, Tokens = tokens, Token = token, Authorizer = auth, Connector = conn, UdpConnector = udpConnector, IcmpConnector = icmpConnector };
     }
 
     public async ValueTask DisposeAsync() => await Server.DisposeAsync().ConfigureAwait(false);
 }
 
-internal static class T1TestData
+internal static class TlsTcpTestData
 {
     /// <summary>Real TLS 1.3 factory for this host: platform SslStream where TLS 1.3 is available, else the portable pure-C# backend.</summary>
     public static ITlsTcpStreamFactory RealStreamFactory => PortableTlsTcpStreamFactory.CreateForCurrentPlatform();
 
     public const string NodeId = "edge-a";
     public const string PoolId = "primary";
-    public const string PolicyId = "t1-clienthost-test-policy";
+    public const string PolicyId = "tlsTcp-clienthost-test-policy";
 
     public static ClientHostNode Node(IPEndPoint endpoint, string serverName = "localhost") =>
-        new(NodeId, "Synthetic T1 node", new Uri($"https://{endpoint.Address}:{endpoint.Port}"), serverName,
-            new SecretReference(SecretReferenceKind.Environment, new SecretValue("synthetic_t1_clienthost_token")));
+        new(NodeId, "Synthetic TLS-TCP node", new Uri($"https://{endpoint.Address}:{endpoint.Port}"), serverName,
+            new SecretReference(SecretReferenceKind.Environment, new SecretValue("synthetic_tls_tcp_clienthost_token")));
 
     public static int ReserveLoopbackPort()
     {
@@ -265,8 +280,8 @@ internal static class T1TestData
     public static ClientHostSecrets Secrets(string token)
     {
         ConstructorInfo ctor = typeof(ClientHostSecrets).GetConstructor(
-            BindingFlags.Instance | BindingFlags.NonPublic, binder: null, [typeof(Dictionary<string, Ts1Credential>)], modifiers: null)!;
-        return (ClientHostSecrets)ctor.Invoke([new Dictionary<string, Ts1Credential>(StringComparer.Ordinal) { [NodeId] = Ts1Credential.FromToken(NodeId, token) }]);
+            BindingFlags.Instance | BindingFlags.NonPublic, binder: null, [typeof(Dictionary<string, LingranCredential>)], modifiers: null)!;
+        return (ClientHostSecrets)ctor.Invoke([new Dictionary<string, LingranCredential>(StringComparer.Ordinal) { [NodeId] = LingranCredential.FromToken(NodeId, token) }]);
     }
 
     public static CompiledPolicySnapshot CompilePolicy()
@@ -290,20 +305,25 @@ internal static class T1TestData
         return compiled.Snapshot!;
     }
 
-    public static TlsTcpClientOptions ClientOptions(SyntheticCertFixture cert, ITlsTcpStreamFactory factory, int flowWindow = 64 * 1024, int maxFlows = 64, TimeSpan? flowOpenTimeout = null) => new()
+    public static TlsTcpClientOptions ClientOptions(SyntheticCertFixture cert, ITlsTcpStreamFactory factory, int flowWindow = 64 * 1024, int maxFlows = 64, TimeSpan? flowOpenTimeout = null,
+        TimeSpan? icmpEchoTimeout = null, int udpSendQueueCapacity = 128, int udpReceiveQueueCapacity = 128) => new()
     {
         TrustRoots = [cert.Root],
         StreamFactory = factory,
         FlowReceiveWindowBytes = flowWindow,
         MaxConcurrentFlows = maxFlows,
         FlowOpenTimeout = flowOpenTimeout ?? TimeSpan.FromSeconds(10),
+        IcmpEchoTimeout = icmpEchoTimeout ?? TimeSpan.FromSeconds(5),
+        UdpSendQueueCapacity = udpSendQueueCapacity,
+        UdpReceiveQueueCapacity = udpReceiveQueueCapacity,
     };
 
-    public static TlsTcpExitSession Session(TlsTcpTestServer server, SyntheticCertFixture cert, ITlsTcpStreamFactory factory, int flowWindow = 64 * 1024, int maxFlows = 64, TimeSpan? flowOpenTimeout = null)
+    public static TlsTcpExitSession Session(TlsTcpTestServer server, SyntheticCertFixture cert, ITlsTcpStreamFactory factory, int flowWindow = 64 * 1024, int maxFlows = 64, TimeSpan? flowOpenTimeout = null,
+        TimeSpan? icmpEchoTimeout = null, int udpSendQueueCapacity = 128, int udpReceiveQueueCapacity = 128)
     {
         string token = server.Token;
         return new TlsTcpExitSession(NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
-            Ts1Credential.FromToken(NodeId, token), ClientOptions(cert, factory, flowWindow, maxFlows, flowOpenTimeout));
+            LingranCredential.FromToken(NodeId, token), ClientOptions(cert, factory, flowWindow, maxFlows, flowOpenTimeout, icmpEchoTimeout, udpSendQueueCapacity, udpReceiveQueueCapacity));
     }
 
     public static IPAddress LocalNonLoopbackIPv4()

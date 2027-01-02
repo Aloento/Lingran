@@ -11,7 +11,7 @@ using ServerHostType = Lingran.ServerHost.ServerHost;
 
 namespace Lingran.ServerHost;
 
-/// <summary>One lazily cloned cover certificate snapshot owned by the T1 listener until disposal.</summary>
+/// <summary>One lazily cloned cover certificate snapshot owned by the TLS-TCP listener until disposal.</summary>
 internal sealed class TlsTcpOwnedCertificate : IDisposable
 {
     private readonly X509Certificate2 _leaf;
@@ -44,9 +44,9 @@ internal sealed class TlsTcpOwnedCertificate : IDisposable
 }
 
 /// <summary>
-/// Lazily clones the cover host current certificate snapshot for new T1 TLS handshakes. Unchanged snapshots
+/// Lazily clones the cover host current certificate snapshot for new TLS-TCP handshakes. Unchanged snapshots
 /// share one clone; retired clones stay alive until listener disposal so an in-flight handshake never sees a
-/// disposed certificate. A cover reload becomes visible to the next T1 handshake without restarting the listener.
+/// disposed certificate. A cover reload becomes visible to the next TLS-TCP handshake without restarting the listener.
 /// </summary>
 internal sealed class TlsTcpCoverCertificateSource : IAsyncDisposable
 {
@@ -68,14 +68,14 @@ internal sealed class TlsTcpCoverCertificateSource : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             CertificateSnapshot? snapshot = _coverServer.CurrentCertificateSnapshot;
             if (snapshot is null)
-                return _current ?? throw new InvalidOperationException("The cover host has no current server certificate to use for the T1 listener.");
+                return _current ?? throw new InvalidOperationException("The cover host has no current server certificate to use for the TLS-TCP listener.");
             if (_current is not null
                 && string.Equals(_current.Fingerprint, snapshot.Sha256Fingerprint, StringComparison.OrdinalIgnoreCase))
                 return _current;
             if (!_coverServer.TryCopyCurrentServerCertificate(out X509Certificate2? leaf,
                     out IReadOnlyList<X509Certificate2> chain, out SslStreamCertificateContext? context)
                 || leaf is null || context is null)
-                return _current ?? throw new InvalidOperationException("The cover host has no current server certificate to use for the T1 listener.");
+                return _current ?? throw new InvalidOperationException("The cover host has no current server certificate to use for the TLS-TCP listener.");
             TlsTcpOwnedCertificate candidate;
             try
             {
@@ -126,10 +126,10 @@ internal sealed class TlsTcpCoverCertificateSource : IAsyncDisposable
 
 /// <summary>
 /// Explicit opt-in host composition of the real cover <see cref="ServerHostType"/> with a real TCP listener
-/// carrying TLS 1.3 T1 flows (ALPN ts1-tls-tcp/1, TS1Q inside TLS). The listener is separate from the cover
+/// carrying TLS 1.3 TLS-TCP flows (standard ALPN h2, StreamCore admission inside TLS). The listener is separate from the cover
 /// HTTPS endpoint: no HTTP/3 cover, no QUIC, no UDP exit, no DATAGRAM, no FEC. Each admitted TLS session
 /// multiplexes TCP exit flows mapped to existing bearer authentication, destination allow-list and TCP connector.
-/// T1 carries TCP exit flows only. The ordinary server host never starts this listener implicitly.
+/// TLS-TCP carries TCP exit flows only. The ordinary server host never starts this listener implicitly.
 /// </summary>
 public sealed class TlsTcpServerHost : IAsyncDisposable
 {
@@ -145,20 +145,20 @@ public sealed class TlsTcpServerHost : IAsyncDisposable
 
     /// <summary>The real cover-composed server host started by <see cref="StartAsync"/>.</summary>
     public ServerHostType Host { get; }
-    /// <summary>The T1 TCP/TLS listener owned by this host.</summary>
+    /// <summary>The TLS-TCP TCP/TLS listener owned by this host.</summary>
     public TlsTcpServer Server { get; }
-    /// <summary>The actual bound T1 TCP endpoint.</summary>
-    public IPEndPoint TunnelEndpoint => Server.LocalEndPoint ?? throw new InvalidOperationException("The T1 listener is not running.");
-    /// <summary>Lowercase SHA-256 fingerprint of the certificate clone last selected for T1 handshakes.</summary>
+    /// <summary>The actual bound TLS-TCP TCP endpoint.</summary>
+    public IPEndPoint TunnelEndpoint => Server.LocalEndPoint ?? throw new InvalidOperationException("The TLS-TCP listener is not running.");
+    /// <summary>Lowercase SHA-256 fingerprint of the certificate clone last selected for TLS-TCP handshakes.</summary>
     public string? CurrentCertificateFingerprint => _certificateSource.CurrentFingerprint;
-    /// <summary>Reloads the cover host certificate; the next T1 handshake uses the same new certificate.</summary>
+    /// <summary>Reloads the cover host certificate; the next TLS-TCP handshake uses the same new certificate.</summary>
     public Task<CertificateStatus> ReloadCertificateAsync(CancellationToken cancellationToken = default)
         => Host.ReloadCertificateAsync(cancellationToken);
     /// <summary>Engine-owned listener and session counters for diagnostics and tests.</summary>
     public TlsTcpServerStats GetStats() => Server.GetStats();
 
     /// <summary>
-    /// Validates the explicit tlsTcpV1 configuration, starts the cover host, clones its current certificate
+    /// Validates the explicit tlsTcp configuration, starts the cover host, clones its current certificate
     /// snapshot and binds the real TCP listener. A failure cleans up all partially started resources.
     /// </summary>
     public static async Task<TlsTcpServerHost> StartAsync(
@@ -166,11 +166,11 @@ public sealed class TlsTcpServerHost : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(configuration);
         hostOptions ??= new ServerHostOptions();
-        if (configuration.QuicStream is not { Profile: QuicStreamProfile.TlsTcpV1 })
-            throw new ArgumentException("The server configuration must contain a quicStream section with profile tlsTcpV1.", nameof(configuration));
+        if (configuration.QuicStream is not { Profile: QuicStreamProfile.TlsTcp })
+            throw new ArgumentException("The server configuration must contain a quicStream section with profile tlsTcp.", nameof(configuration));
         TlsTcpConfiguredSettings mapped = await TlsTcpServerConfiguration.CreateAsync(configuration, hostOptions, cancellationToken).ConfigureAwait(false);
         if (!mapped.Succeeded)
-            throw new InvalidOperationException("The T1 server configuration was rejected: "
+            throw new InvalidOperationException("The TLS-TCP server configuration was rejected: "
                 + string.Join(" | ", mapped.Diagnostics.Select(static d => d.Code + ": " + d.Message)));
         TlsTcpServerSettings settings = mapped.Settings!;
         ServerHostCreateResult result = await ServerHostType.CreateAsync(configuration, hostOptions, cancellationToken).ConfigureAwait(false);
@@ -200,6 +200,10 @@ public sealed class TlsTcpServerHost : IAsyncDisposable
                 RelayBufferSize = settings.RelayBufferSize,
                 CertificateProvider = async token => (await certificateSource.GetCurrentAsync(token).ConfigureAwait(false)).Material,
                 StreamFactory = hostOptions.TlsTcpStreamFactory ?? PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                UdpAuthorizer = settings.UdpAuthorizer,
+                UdpConnector = settings.UdpConnector,
+                IcmpAuthorizer = settings.IcmpAuthorizer,
+                IcmpConnector = settings.IcmpConnector,
             };
             server = new TlsTcpServer(serverOptions, settings.Authenticator, settings.Authorizer, settings.Connector);
             await server.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -220,7 +224,7 @@ public sealed class TlsTcpServerHost : IAsyncDisposable
         }
     }
 
-    /// <summary>Stops the T1 listener and its sessions, releases certificate clones, then disposes the cover host.</summary>
+    /// <summary>Stops the TLS-TCP listener and its sessions, releases certificate clones, then disposes the cover host.</summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -229,6 +233,6 @@ public sealed class TlsTcpServerHost : IAsyncDisposable
         try { await _certificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         try { await Host.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        if (failures.Count > 1) throw new AggregateException("Disposing the T1 server host failed.", failures);
+        if (failures.Count > 1) throw new AggregateException("Disposing the TLS-TCP server host failed.", failures);
     }
 }

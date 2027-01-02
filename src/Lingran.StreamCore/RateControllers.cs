@@ -32,9 +32,8 @@ internal static class RateControllerFactory
 }
 
 /// <summary>
-/// Clean-room fixed-bandwidth, loss-tolerant pacer in the spirit of Hysteria2's Brutal controller: the operator
-/// specifies the sending rate and the session keeps pacing at exactly that rate regardless of loss feedback.
-/// Feedback is still observed for statistics and RTT diagnostics, but it can never lower or raise the rate.
+/// Fixed-bandwidth pacer: the operator specifies the sending rate, and the session keeps pacing at exactly that
+/// rate regardless of loss feedback. Feedback is observed for statistics and RTT diagnostics only.
 /// </summary>
 internal sealed class BrutalRateController : IRateController
 {

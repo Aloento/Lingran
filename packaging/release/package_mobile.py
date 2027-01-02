@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package CI-built Android preview APK or unsigned iOS simulator app with checksums and SBOM."""
+"""Package an Android APK or unsigned iOS simulator app with checksums and SBOM."""
 from __future__ import annotations
 
 import argparse
@@ -44,7 +44,7 @@ def git_state(repo: Path) -> tuple[str, bool]:
 def copy_licenses(repo: Path, bundle: Path) -> list[str]:
     mapping = [
         ("LICENSE", "licenses/Lingran-LICENSE.txt"),
-        ("THIRD-PARTY-NOTICES.md", "licenses/THIRD-PARTY-NOTICES.md"),
+    ("docs/legal/THIRD-PARTY-NOTICES.md", "licenses/THIRD-PARTY-NOTICES.md"),
         ("native/msquic/LICENSE.txt", "licenses/MsQuic-LICENSE.txt"),
         ("native/msquic/OPENSSL-LICENSE.txt", "licenses/OpenSSL-LICENSE.txt"),
         ("native/msquic/THIRD-PARTY-NOTICES.txt", "licenses/MsQuic-THIRD-PARTY-NOTICES.txt"),
@@ -143,21 +143,20 @@ def android_package(repo: Path, apk_path: Path, bundle: Path, commit: str, dirty
     shutil.copyfile(apk_path, destination)
     licenses = copy_licenses(repo, bundle)
     notes = [
-        "CI-built Android preview APK; debug-signed, not release-signed and not configured for Google Play distribution.",
-        "No Android device or emulator runtime verification is claimed.",
+        "Debug-signed Android APK; not release-signed and not configured for Google Play distribution.",
+        "Android device or emulator runtime verification is not included.",
         "Loads shared client-v1 configuration from app-private files/l3; missing or invalid configuration fails closed.",
     ]
     readme = (
-        f"# Lingran {version} Android preview artifact\n\n"
-        f"Built from source commit `{commit}`.\n\n"
+        f"# Lingran {version} Android package\n\n"
         "- Contains `apk/" + destination.name + "` (package `to.aloen.lingran`).\n"
         "- **Signing:** debug-signed APK, not release-signed; do not publish it on Google Play.\n"
-        "- **Runtime evidence:** build, signature, 16 KB alignment, manifest and pinned native-library checks only; "
-        "no device or emulator run is claimed.\n"
+        "- **Verification:** build, signature, 16 KB alignment, manifest and pinned native-library checks; "
+        "no device or emulator run is included.\n"
         "- **Configuration:** client-v1 files must be provisioned under the app-private `files/l3` directory "
         "(`client.json`, `trust-roots.pem`, optional `secrets/<name>`); missing or invalid configuration fails closed.\n"
-        "- **Not included:** signing release, Play upload, provisioning UI, DNS proxy or derived native library source.\n"
-        "- `licenses/`, `manifest.json`, `sbom.cdx.json` and `SHA256SUMS` describe this preview artifact.\n"
+        "- **Not included:** release signing, Play upload, provisioning UI, DNS proxy or derived native library source.\n"
+        "- `licenses/`, `manifest.json`, `sbom.cdx.json` and `SHA256SUMS` describe this package.\n"
     )
     (bundle / "README.md").write_bytes(readme.encode("utf-8"))
     files = []
@@ -177,7 +176,7 @@ def android_package(repo: Path, apk_path: Path, bundle: Path, commit: str, dirty
         "applicationId": "to.aloen.lingran",
         "signing": {"kind": "android-debug-signature", "releaseSigned": False, "playUploadReady": False},
         "runtimeVerified": False,
-        "applications": [{"id": "android-preview", "executable": "apk/" + destination.name, "description": "Android preview APK"}],
+        "applications": [{"id": "android-preview", "executable": "apk/" + destination.name, "description": "Android APK"}],
         "native": {"msquic": {"version": "2.6.5", "tlsProvider": "OpenSSL", "abis": ["arm64-v8a", "x86_64"]}},
         "licenses": licenses,
         "qualificationNotes": notes,
@@ -256,20 +255,19 @@ def ios_package(repo: Path, app_path: Path, bundle: Path, commit: str, dirty: bo
             modes[destination_rel] = 0o644
     licenses = copy_licenses(repo, bundle)
     notes = [
-        "CI-built unsigned iossimulator-arm64 app bundle with embedded packet-tunnel .appex.",
-        "No Apple code signing, provisioning profile, device build, IPA, App Store upload, or device/simulator runtime is claimed.",
+        "Unsigned iossimulator-arm64 app bundle with embedded packet-tunnel .appex.",
+        "No Apple code signing, provisioning profile, device build, IPA or App Store upload is included.",
         "Operator must provision shared client-v1 configuration in the App Group container; missing or invalid configuration fails closed.",
     ]
     readme = (
-        f"# Lingran {version} iOS simulator preview artifact (unsigned)\n\n"
-        f"Built from source commit `{commit}`.\n\n"
+        f"# Lingran {version} iOS simulator package (unsigned)\n\n"
         f"- Contains `app/{app_name}` and embedded `PlugIns/Lingran.Mobile.iOS.Tunnel.appex`.\n"
         "- **Signing:** unsigned/ad-hoc simulator build only; no Apple Developer signing or provisioning profile.\n"
-        "- **Runtime evidence:** managed tests and static bundle/archive verification in CI only; no device or simulator launch is claimed.\n"
+        "- **Verification:** managed tests and static bundle/archive checks; no device or simulator run is included.\n"
         "- **Configuration:** operator-provisioned App Group configuration, trust root and owner-only secret files are required; "
         "missing or invalid configuration fails closed. There is no configuration UI.\n"
         "- **Not included:** signed IPA, device archive, App Store/TestFlight delivery, provisioning profile or notarization.\n"
-        "- `licenses/`, `manifest.json`, `sbom.cdx.json` and `SHA256SUMS` describe this preview artifact.\n"
+        "- `licenses/`, `manifest.json`, `sbom.cdx.json` and `SHA256SUMS` describe this package.\n"
     )
     (bundle / "README.md").write_bytes(readme.encode("utf-8"))
     files = []

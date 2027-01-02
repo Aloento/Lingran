@@ -252,7 +252,7 @@ public sealed class RuntimeVisibilityTests
     {
         using TempDirectory temp = new();
         const string credentialHandle = "LINGRAN_UI_FLUENT_OPTIONS_TEST_TOKEN";
-        string token = Ts1TokenFormat.Encode(SHA256.HashData(Encoding.UTF8.GetBytes("lingran-ui-fluent-options-test-seed")));
+        string token = LingranTokenFormat.Encode(SHA256.HashData(Encoding.UTF8.GetBytes("lingran-ui-fluent-options-test-seed")));
         string? previous = Environment.GetEnvironmentVariable(credentialHandle);
         Environment.SetEnvironmentVariable(credentialHandle, token);
         AppLocalizer text = new(AppLanguage.English);
@@ -387,9 +387,6 @@ public sealed class RuntimeVisibilityTests
             Assert.True(second.IsWarning);
             Assert.Equal(text["tools.snapshotDiagnostics.severity.warning"], second.SeverityText);
 
-            RuntimeFeatureRowViewModel http3 = Assert.Single(tools.CapabilityRows, feature => feature.Id == "http3");
-            Assert.True(http3.IsAvailable);
-            Assert.Equal(text["tools.capabilities.available"], http3.AvailabilityText);
             RuntimeFeatureRowViewModel systemProxy = Assert.Single(tools.CapabilityRows, feature => feature.Id == "system-proxy");
             Assert.True(systemProxy.IsUnavailable);
             Assert.Equal(text["tools.capabilities.unavailable"], systemProxy.AvailabilityText);
@@ -434,7 +431,7 @@ public sealed class RuntimeVisibilityTests
         Assert.Empty(tools.RuntimeDiagnosticRows);
         Assert.Equal(DesktopRuntimeCapabilities.All.Count, tools.CapabilityRows.Count);
         Assert.Contains(tools.CapabilityRows, row => row.Id == "transport.streamcore-tls13" && row.IsAvailable);
-        Assert.Contains(tools.CapabilityRows, row => row.Id == "tun" && row.IsUnavailable);
+        Assert.Contains(tools.CapabilityRows, row => row.Id == "tun" && row.IsAvailable);
     }
 
     [Fact]
@@ -566,7 +563,7 @@ public sealed class RuntimeVisibilityTests
             {
                 State = DesktopRuntimeState.Connected,
                 Revision = 3,
-                Carrier = new DesktopRuntimeCarrier { Name = "quic-stream", TlsVersion = "tls1.3" },
+                Carrier = new DesktopRuntimeCarrier { Name = "streamcore", TlsVersion = "tls1.3" },
                 LocalProxy = new DesktopRuntimeLocalProxy { Address = "127.0.0.1", Port = 7890 },
             });
             Assert.True(shell.IsRuntimeConnected);
@@ -581,26 +578,23 @@ public sealed class RuntimeVisibilityTests
     }
 
     [Fact]
-    public void Shell_copy_no_longer_denies_the_explicit_http3_exit_profile()
+    public void Shell_copy_describes_only_the_supported_carriers()
     {
-        DesktopRuntimeFeature http3 = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "http3");
-        Assert.True(http3.Available);
+        Assert.DoesNotContain(DesktopRuntimeCapabilities.All, feature => feature.Id == "http3");
         foreach (AppLanguage language in Enum.GetValues<AppLanguage>())
         {
             AppLocalizer text = new(language);
-            Assert.DoesNotContain("and HTTP/3 are not included", text["app.hostBanner"]);
-            Assert.DoesNotContain("HTTP/3 与局域网共享", text["app.hostBanner"]);
+            Assert.DoesNotContain("HTTP/3", text["app.hostBanner"]);
+            Assert.DoesNotContain("HTTP/3", text["dashboard.required.item1"]);
             if (language == AppLanguage.English)
             {
-                Assert.Contains("Local proxy runtime only", text["app.hostBanner"]);
-                Assert.Contains("HTTP/3 exit profile is an explicit opt-in", text["app.hostBanner"]);
-                Assert.Contains("explicit opt-in", text["dashboard.required.item3"]);
+                Assert.Contains("TUN global capture is an explicit opt-in", text["app.hostBanner"]);
+                Assert.Contains("StreamCore", text["dashboard.required.item1"]);
             }
             else
             {
-                Assert.Contains("仅提供本地代理运行时", text["app.hostBanner"]);
-                Assert.Contains("显式启用", text["app.hostBanner"]);
-                Assert.Contains("显式启用", text["dashboard.required.item3"]);
+                Assert.Contains("TUN 全局捕获需显式配置 tun.mode", text["app.hostBanner"]);
+                Assert.Contains("StreamCore", text["dashboard.required.item1"]);
             }
         }
     }
@@ -610,7 +604,7 @@ public sealed class RuntimeVisibilityTests
 
     private static string BuildEnvironmentCredentialConfig(string credentialHandle) =>
         "{\"version\":1,\"localProxy\":{\"bind\":\"127.0.0.1\",\"port\":7890}," +
-        "\"nodes\":[{\"id\":\"edge-a\",\"name\":\"Edge A\",\"endpoint\":\"https://edge-a.example.com:8443/ts1\",\"serverName\":\"edge-a.example.com\"," +
+        "\"nodes\":[{\"id\":\"edge-a\",\"name\":\"Edge A\",\"endpoint\":\"https://edge-a.example.com:8443/lingran\",\"serverName\":\"edge-a.example.com\"," +
         "\"credential\":{\"kind\":\"environment\",\"name\":\"" + credentialHandle + "\"}}]," +
         "\"pools\":[{\"id\":\"primary\",\"members\":[\"edge-a\"],\"selector\":\"auto\"}],\"policy\":{\"defaultPool\":\"primary\"}}";
 }

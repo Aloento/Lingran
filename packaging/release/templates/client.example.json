@@ -26,7 +26,13 @@
     "defaultPool": "primary"
   },
   "quicStream": {
-    "profile": "streamCoreV1",
-    "tcpFallback": true
+    "profile": "streamCore",
+    "tcpFallback": true,
+    "fastTcpFallback": true,
+    "fastTcpRaw": {
+      "serverPort": 8444,
+      "protocolProfile": "lossyWan",
+      "admissionKeyEnv": "LINGRAN_FASTTCP_ADMISSION_KEY"
+    }
   }
 }

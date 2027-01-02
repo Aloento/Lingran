@@ -54,8 +54,8 @@ public sealed class MainWindowViewModelTests
         MainWindowViewModel viewModel = shell.ViewModel;
 
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
-        Assert.Contains("Local proxy runtime only", viewModel.HostBanner);
-        Assert.Contains("traffic metrics are not measured", viewModel.SliceNote);
+        Assert.Contains("TUN global capture is an explicit opt-in", viewModel.HostBanner);
+        Assert.Contains("measured TCP traffic", viewModel.SliceNote);
         Assert.Equal("Not connected", viewModel.Dashboard.ConnectionState);
         Assert.Equal(shell.Text["runtime.detail.idle"], viewModel.Dashboard.ConnectionDetail);
         Assert.Equal(shell.Text["runtime.state.idle"], viewModel.ConnectionStateText);
@@ -83,7 +83,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(shell.Text["nav.dashboard.title"], viewModel.CurrentTitle);
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
         Assert.Equal("English", viewModel.LanguageToggleText);
-        Assert.Contains("仅提供本地代理运行时", viewModel.HostBanner);
+        Assert.Contains("TUN 全局捕获需显式配置 tun.mode", viewModel.HostBanner);
         Assert.Equal("未连接", viewModel.Dashboard.ConnectionState);
         Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[0].Value);
 
@@ -126,7 +126,7 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Initialize_loads_the_snapshot_source_at_most_once()
     {
-        FakeSnapshotSource source = new FakeSnapshotSource().Enqueue(SnapshotLoadResult.Success(Array.Empty<Ts1Snapshot>()));
+        FakeSnapshotSource source = new FakeSnapshotSource().Enqueue(SnapshotLoadResult.Success(Array.Empty<LingranSnapshot>()));
         ShellHarness shell = DesktopFixtures.CreateShell(snapshots: source);
 
         Assert.True(shell.ViewModel.Nodes.ShowLoading);
@@ -150,9 +150,11 @@ public sealed class MainWindowViewModelTests
         Assert.False(viewModel.Network.HasValidatedConfiguration);
         Assert.False(viewModel.Policy.HasValidatedConfiguration);
         Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[0].Value);
-        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[1].Value);
-        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[2].Value);
-        Assert.Equal(shell.Text["common.notMeasuredPermanently"], viewModel.Dashboard.Metrics[3].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[1].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[2].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[5].Value);
+        Assert.Equal(6, viewModel.Dashboard.Metrics.Count);
+        Assert.DoesNotContain(viewModel.Dashboard.Metrics, item => item.Value is "Not measured" or "未测量");
 
         viewModel.Settings.EditorText = DesktopFixtures.ClientJson;
         viewModel.Settings.ValidateCommand.Execute(null);
@@ -175,9 +177,10 @@ public sealed class MainWindowViewModelTests
             string.Join("\n", viewModel.Network.ConfigSections.Select(section => section.Title + section.Body));
         Assert.DoesNotContain(DesktopFixtures.CredentialHandle, rendered);
         Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[0].Value);
-        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[1].Value);
-        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[2].Value);
-        Assert.Equal(shell.Text["common.notMeasuredPermanently"], viewModel.Dashboard.Metrics[3].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[1].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[2].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[5].Value);
+        Assert.Equal(6, viewModel.Dashboard.Metrics.Count);
     }
 }
 
@@ -385,7 +388,7 @@ public sealed class NodesPageViewModelTests
     private static NodesPageViewModel Create(IClientSnapshotSource source, out AppLocalizer text)
     {
         text = new AppLocalizer(AppLanguage.English);
-        return new NodesPageViewModel(text, source, new Ts1ImportPreviewService());
+        return new NodesPageViewModel(text, source, new LingranImportPreviewService());
     }
 
     [Fact]
@@ -442,7 +445,7 @@ public sealed class NodesPageViewModelTests
         Assert.Contains("node-a.example.test", firstNode.ServerNameText);
         Assert.True(firstNode.HasCarriers);
         Assert.Contains("quic", firstNode.CarriersText);
-        Assert.Contains("t1", firstNode.CarriersText);
+        Assert.Contains("tls-tcp", firstNode.CarriersText);
         Assert.Contains("cred-main", firstNode.CredentialText);
         Assert.Contains("synthetic note 2", detail.NoteText);
         Assert.Contains("rev-1", detail.PolicyText);
@@ -472,8 +475,8 @@ public sealed class NodesPageViewModelTests
         viewModel.SelectedItem = viewModel.SnapshotItems[1];
         Assert.Equal(1, viewModel.SelectedItem?.Sequence);
 
-        Ts1SnapshotStore store = new(directory);
-        Ts1SnapshotPreview preview = await store.ProposeAsync(DesktopFixtures.SampleManifest());
+        LingranSnapshotStore store = new(directory);
+        LingranSnapshotPreview preview = await store.ProposeAsync(DesktopFixtures.SampleManifest());
         await store.ConfirmAsync(preview);
         await viewModel.RefreshCommand.ExecuteAsync();
 
@@ -488,7 +491,7 @@ public sealed class NodesPageViewModelTests
     {
         FakeSnapshotSource source = new FakeSnapshotSource()
             .Enqueue(SnapshotLoadResult.Failure("corrupt"))
-            .Enqueue(SnapshotLoadResult.Success(Array.Empty<Ts1Snapshot>()));
+            .Enqueue(SnapshotLoadResult.Success(Array.Empty<LingranSnapshot>()));
         NodesPageViewModel viewModel = Create(source, out AppLocalizer text);
 
         await viewModel.InitializeAsync();
@@ -632,7 +635,7 @@ public sealed class NodesPageViewModelTests
     public void Oversized_import_document_uses_the_too_large_localized_error()
     {
         NodesPageViewModel viewModel = Create(new FakeSnapshotSource(), out AppLocalizer text);
-        viewModel.ImportText = new string('x', Ts1Limits.MaxDocumentBytes + 1);
+        viewModel.ImportText = new string('x', LingranLimits.MaxDocumentBytes + 1);
 
         viewModel.PreviewCommand.Execute(null);
 
@@ -712,7 +715,7 @@ public sealed class ToolsAndOtherPagesTests
         });
         Assert.Equal(text["insights.noFake"], viewModel.Insights.NoFake);
         Assert.False(string.IsNullOrWhiteSpace(viewModel.Insights.Privacy));
-        Assert.Contains("Nothing on this page is simulated", viewModel.Insights.NoFake);
+        Assert.Contains("real ClientHost relay", viewModel.Insights.NoFake);
     }
 }
 

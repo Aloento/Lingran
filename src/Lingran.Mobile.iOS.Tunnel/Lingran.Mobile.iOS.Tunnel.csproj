@@ -13,20 +13,11 @@
   <ItemGroup>
     <ProjectReference Include="..\Lingran.Mobile.iOS.Core\Lingran.Mobile.iOS.Core.csproj" />
   </ItemGroup>
-  <PropertyGroup>
-    <!-- No binary is committed. CI builds the pinned static archive into tmp/native-staged/ios/<rid>/libmsquic.a. -->
-    <MsQuicIosLibrary Condition="'$(MsQuicIosLibrary)' == '' and '$(RuntimeIdentifier)' != '' and Exists('$(MSBuildProjectDirectory)/../../tmp/native-staged/ios/$(RuntimeIdentifier)/libmsquic.a')">$(MSBuildProjectDirectory)/../../tmp/native-staged/ios/$(RuntimeIdentifier)/libmsquic.a</MsQuicIosLibrary>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(MsQuicIosLibrary)' != ''">
-    <NativeReference Include="$(MsQuicIosLibrary)" Kind="Static" ForceLoad="true" />
-  </ItemGroup>
-  <Target Name="ValidateMsQuicIosLibrary" BeforeTargets="Build" Condition="'$(MsQuicIosLibrary)' != '' and !Exists('$(MsQuicIosLibrary)')">
-    <Error Text="MsQuicIosLibrary was set to $(MsQuicIosLibrary) but the static archive does not exist. Build it with scripts/ci/build-msquic-ios.sh or omit the property for a compile-only build." />
-  </Target>
   <!--
-    Mobile.Core reaches Lingran.Auth, which carries an ASP.NET Core shared-framework reference
-    that has no iOS runtime pack. Nothing on the packet-tunnel path uses the server-side auth handlers,
-    so drop the transitive framework reference for this project only (same as the Android app).
+    Mobile.Core reaches Lingran.Auth transitively through the TLS transport stack, which carries an
+    ASP.NET Core shared-framework reference that has no iOS runtime pack. Nothing on the packet-tunnel
+    path uses the server-side auth handlers, so drop the transitive framework reference for this
+    project only (same as the Android app).
   -->
   <Target Name="RemoveServerFrameworkReference" AfterTargets="AddTransitiveFrameworkReferences" BeforeTargets="ResolveFrameworkReferences">
     <ItemGroup>

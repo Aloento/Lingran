@@ -153,7 +153,7 @@ public sealed class ClientHostFallbackTests
     {
         PolicyContext = new PolicyEvaluationContext
         {
-            Health = new ExitHealthSnapshot([new ExitObservation(T1TestData.NodeId, ExitHealth.Healthy, TimeSpan.FromMilliseconds(1), 1.0)]),
+            Health = new ExitHealthSnapshot([new ExitObservation(TlsTcpTestData.NodeId, ExitHealth.Healthy, TimeSpan.FromMilliseconds(1), 1.0)]),
         },
         FlowEstablishTimeout = TimeSpan.FromSeconds(5),
         RelayPollInterval = TimeSpan.FromMilliseconds(5),
@@ -166,16 +166,16 @@ public sealed class ClientHostFallbackTests
     public async Task Primary_connected_never_creates_fallback_and_keeps_udp_enabled()
     {
         int primaryCreated = 0, fallbackCreated = 0;
-        FakeCarrierExit primary = new(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true);
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId,
+        FakeCarrierExit primary = new(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true);
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId,
             () => { primaryCreated++; return primary; },
-            () => { fallbackCreated++; return new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp); },
+            () => { fallbackCreated++; return new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp); },
             FastOptions());
         try
         {
             await composite.StartAsync();
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
-            Assert.Equal(ClientCarrierKind.QuicStream, composite.CarrierKind);
+            Assert.Equal(ClientCarrierKind.StreamCore, composite.CarrierKind);
             Assert.True(composite.IsUdpEnabled);
             Assert.Equal(1, primaryCreated); Assert.Equal(0, fallbackCreated);
             await using IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080));
@@ -188,11 +188,11 @@ public sealed class ClientHostFallbackTests
     }
 
     [Fact]
-    public async Task Primary_unavailable_uses_T1_fallback_and_udp_fails_closed()
+    public async Task Primary_unavailable_uses_TlsTcp_fallback_and_udp_fails_closed()
     {
-        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
-        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp);
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, FastOptions());
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
+        var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, FastOptions());
         try
         {
             await composite.StartAsync();
@@ -214,9 +214,9 @@ public sealed class ClientHostFallbackTests
     [Fact]
     public async Task Both_carriers_unavailable_fails_closed_without_direct_or_udp_path()
     {
-        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
-        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp, startState: ClientRuntimeState.Faulted);
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, FastOptions());
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
+        var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp, startState: ClientRuntimeState.Faulted);
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, FastOptions());
         try
         {
             await composite.StartAsync();
@@ -235,27 +235,31 @@ public sealed class ClientHostFallbackTests
     public async Task Primary_open_failure_fails_over_explicitly_and_recovery_switches_only_new_flows()
     {
         var createdPrimary = new List<FakeCarrierExit>();
-        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp);
+        var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
         var options = FastOptions();
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId,
-            () => { var p = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true); createdPrimary.Add(p); return p; },
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId,
+            () => { var p = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true); createdPrimary.Add(p); return p; },
             () => fallback, options);
         try
         {
             await composite.StartAsync();
-            Assert.Equal(ClientCarrierKind.QuicStream, composite.CarrierKind);
+            Assert.Equal(ClientCarrierKind.StreamCore, composite.CarrierKind);
             Assert.Single(createdPrimary);
+            var openGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            createdPrimary[0].OpenGate = openGate;
+            ValueTask<IEntryTcpFlow> pendingOpen = composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080));
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(() => createdPrimary[0].OpenCount >= 1, TimeSpan.FromSeconds(4)));
             createdPrimary[0].State = ClientRuntimeState.Faulted;
+            openGate.SetResult();
             // The first open fails and is never replayed on the fallback.
-            await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
-            { await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080)); });
+            await Assert.ThrowsAsync<EntryFlowDispatchException>(async () => await pendingOpen);
             Assert.Equal(0, fallback.OpenCount);
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
             Assert.Equal(ClientCarrierKind.TlsTcp, composite.CarrierKind);
             await using (IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080)))
                 Assert.Equal(1, fallback.OpenCount);
             // Bounded recovery probe creates a fresh primary session and switches only subsequent flows back.
-            Assert.True(await T1TestData.WaitUntilAsync(() => composite.CarrierKind == ClientCarrierKind.QuicStream && createdPrimary.Count >= 2, TimeSpan.FromSeconds(4)));
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(() => composite.CarrierKind == ClientCarrierKind.StreamCore && createdPrimary.Count >= 2, TimeSpan.FromSeconds(4)));
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
             await using (IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8081)))
             { }
@@ -272,12 +276,12 @@ public sealed class ClientHostFallbackTests
     [Fact]
     public async Task ClientHost_dispatches_SOCKS5_flow_through_fallback_and_refuses_UDP_ASSOCIATE()
     {
-        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
-        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp);
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, FastOptions());
-        ClientHostNode node = T1TestData.Node(new IPEndPoint(IPAddress.Loopback, 443));
-        using ClientHostSecrets secrets = T1TestData.Secrets(new string('A', 43));
-        await using var host = ClientHostType.Create(T1TestData.Plan(node), T1TestData.CompilePolicy(), [new ClientHostExit(T1TestData.NodeId, composite)], secrets, HostOptions());
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
+        var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, FastOptions());
+        ClientHostNode node = TlsTcpTestData.Node(new IPEndPoint(IPAddress.Loopback, 443));
+        using ClientHostSecrets secrets = TlsTcpTestData.Secrets(new string('A', 43));
+        await using var host = ClientHostType.Create(TlsTcpTestData.Plan(node), TlsTcpTestData.CompilePolicy(), [new ClientHostExit(TlsTcpTestData.NodeId, composite)], secrets, HostOptions());
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try
         {
@@ -289,16 +293,16 @@ public sealed class ClientHostFallbackTests
             IPEndPoint proxy = host.Status.LocalProxyEndPoint!;
             await using (NetworkStream stream = (NetworkStream)await SocksConnectAsync(proxy, 1, IPAddress.Parse("203.0.113.10"), 8080, timeout.Token))
             {
-                byte[] payload = Encoding.ASCII.GetBytes("socks-to-t1-fake-fallback");
+                byte[] payload = Encoding.ASCII.GetBytes("socks-to-tlsTcp-fake-fallback");
                 await stream.WriteAsync(payload, timeout.Token);
-                byte[] echoed = await T1TestData.ReadExactlyAsync(stream, payload.Length, timeout.Token);
+                byte[] echoed = await TlsTcpTestData.ReadExactlyAsync(stream, payload.Length, timeout.Token);
                 Assert.Equal(payload, echoed);
                 await stream.WriteAsync(Encoding.ASCII.GetBytes("second"), timeout.Token);
-                Assert.Equal("second", Encoding.ASCII.GetString(await T1TestData.ReadExactlyAsync(stream, 6, timeout.Token)));
+                Assert.Equal("second", Encoding.ASCII.GetString(await TlsTcpTestData.ReadExactlyAsync(stream, 6, timeout.Token)));
             }
             Assert.Equal(0, primary.OpenCount);
             Assert.True(fallback.OpenCount >= 1);
-            // UDP ASSOCIATE must be rejected while the active carrier is the TCP-only T1 fallback.
+            // UDP ASSOCIATE must be rejected while the active carrier is the TCP-only TLS-TCP fallback.
             using var udpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             await udpSocket.ConnectAsync(proxy, timeout.Token);
             NetworkStream udpStream = new(udpSocket, ownsSocket: false);
@@ -316,14 +320,14 @@ public sealed class ClientHostFallbackTests
     [InlineData("failure")]
     public async Task Primary_start_timeout_or_failure_uses_fallback_before_first_flow(string failureKind)
     {
-        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true)
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true)
         {
             StartFailure = failureKind == "timeout"
                 ? new TimeoutException("simulated UDP start timeout")
                 : new InvalidOperationException("simulated UDP handshake failure"),
         };
-        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp);
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, FastOptions());
+        var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, FastOptions());
         try
         {
             await composite.StartAsync();
@@ -344,9 +348,9 @@ public sealed class ClientHostFallbackTests
     [Fact]
     public async Task Primary_lost_keeps_existing_flow_on_its_carrier_and_routes_only_new_flows_to_fallback()
     {
-        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true);
-        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp);
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, FastOptions());
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true);
+        var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, FastOptions());
         try
         {
             await composite.StartAsync();
@@ -354,7 +358,7 @@ public sealed class ClientHostFallbackTests
             byte[] payload = Encoding.ASCII.GetBytes("existing-flow-stays-on-primary");
             await existing.WriteAsync(payload, CancellationToken.None);
             primary.State = ClientRuntimeState.Faulted;
-            Assert.True(await T1TestData.WaitUntilAsync(
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(
                 () => composite.CarrierKind == ClientCarrierKind.TlsTcp && composite.State == ClientRuntimeState.Connected,
                 TimeSpan.FromSeconds(4)));
             // The existing flow is neither replayed nor migrated: its bytes are still owned by the primary flow object.
@@ -387,13 +391,13 @@ public sealed class ClientHostFallbackTests
             MaxProbeDelay = TimeSpan.FromMilliseconds(320),
             AttemptTimeout = TimeSpan.FromSeconds(2),
         };
-        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true);
-        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp, startState: ClientRuntimeState.Unavailable);
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, options);
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true);
+        var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp, startState: ClientRuntimeState.Unavailable);
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, options);
         try
         {
             await composite.StartAsync();
-            Assert.Equal(ClientCarrierKind.QuicStream, composite.CarrierKind);
+            Assert.Equal(ClientCarrierKind.StreamCore, composite.CarrierKind);
             // The simulated UDP listener stays down for future recovery probes.
             primary.StartState = ClientRuntimeState.Unavailable;
             primary.State = ClientRuntimeState.Faulted;
@@ -401,7 +405,7 @@ public sealed class ClientHostFallbackTests
             { await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080)); });
             Assert.Equal(EntryFlowFailure.Unavailable, first.Failure);
             Assert.Equal(0, fallback.OpenCount);
-            Assert.True(await T1TestData.WaitUntilAsync(
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(
                 () => composite.State == ClientRuntimeState.Unavailable && fallback.StartCount >= 1,
                 TimeSpan.FromSeconds(4)));
             EntryFlowDispatchException whileDown = await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
@@ -418,7 +422,7 @@ public sealed class ClientHostFallbackTests
             Assert.Equal(primaryOpensWhileDown, primary.OpenCount);
             Assert.Equal(0, fallback.OpenCount);
             fallback.StartState = ClientRuntimeState.Connected;
-            Assert.True(await T1TestData.WaitUntilAsync(
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(
                 () => composite.State == ClientRuntimeState.Connected && composite.CarrierKind == ClientCarrierKind.TlsTcp,
                 TimeSpan.FromSeconds(4)));
             await using IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080));
@@ -442,9 +446,9 @@ public sealed class ClientHostFallbackTests
             MaxProbeDelay = TimeSpan.FromSeconds(10),
             AttemptTimeout = TimeSpan.FromSeconds(2),
         };
-        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
-        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp);
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, options);
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
+        var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, options);
         try
         {
             await composite.StartAsync();
@@ -468,18 +472,18 @@ public sealed class ClientHostFallbackTests
     [Fact]
     public async Task Start_cancellation_closes_composite_without_starting_fallback_or_allowing_open()
     {
-        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true)
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true)
         {
             StartDelay = TimeSpan.FromSeconds(5),
         };
         int fallbackCreated = 0;
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary,
-            () => { fallbackCreated++; return new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp); }, FastOptions());
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary,
+            () => { fallbackCreated++; return new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp); }, FastOptions());
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(40));
         try
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => composite.StartAsync(cts.Token).AsTask());
-            Assert.True(await T1TestData.WaitUntilAsync(() => composite.State == ClientRuntimeState.Closed, TimeSpan.FromSeconds(2)));
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(() => composite.State == ClientRuntimeState.Closed, TimeSpan.FromSeconds(2)));
             Assert.Equal(0, fallbackCreated);
             Assert.Equal(1, primary.StartCount);
             await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
@@ -492,10 +496,10 @@ public sealed class ClientHostFallbackTests
     }
 
     [Fact]
-    public async Task Real_T1_fallback_serves_an_echo_flow_after_primary_start_failure()
+    public async Task Real_TlsTcp_fallback_serves_an_echo_flow_after_primary_start_failure()
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
-        var echoListener = new TcpListener(T1TestData.LocalNonLoopbackIPv4(), 0);
+        var echoListener = new TcpListener(TlsTcpTestData.LocalNonLoopbackIPv4(), 0);
         echoListener.Start();
         IPEndPoint echoEndpoint = (IPEndPoint)echoListener.LocalEndpoint;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -512,23 +516,23 @@ public sealed class ClientHostFallbackTests
                 await network.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             }
         }, ct);
-        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, T1TestData.RealStreamFactory,
+        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, TlsTcpTestData.RealStreamFactory,
             connector: new SocketTcpExitConnector(), flowWindow: 1024 * 1024, idleTimeout: TimeSpan.FromMinutes(1));
-        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true)
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true)
         {
             StartFailure = new IOException("UDP transport is unavailable in this test."),
         };
         TlsTcpExitSession? fallback = null;
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary,
-            () => fallback = T1TestData.Session(server, cert, T1TestData.RealStreamFactory, flowWindow: 1024 * 1024, maxFlows: 8), FastOptions());
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary,
+            () => fallback = TlsTcpTestData.Session(server, cert, TlsTcpTestData.RealStreamFactory, flowWindow: 1024 * 1024, maxFlows: 8), FastOptions());
         try
         {
             await composite.StartAsync(ct);
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
             Assert.Equal(ClientCarrierKind.TlsTcp, composite.CarrierKind);
-            Assert.False(composite.IsUdpEnabled);
+            Assert.True(composite.IsUdpEnabled);
             Assert.NotNull(fallback);
-            byte[] payload = T1TestData.Payload(512 * 1024, seed: 3);
+            byte[] payload = TlsTcpTestData.Payload(512 * 1024, seed: 3);
             await using IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(echoEndpoint.Address, echoEndpoint.Port), ct);
             await flow.WriteAsync(payload, ct);
             await flow.CompleteWritesAsync(ct);
@@ -553,10 +557,10 @@ public sealed class ClientHostFallbackTests
     }
 
     [Fact]
-    public async Task Real_T1_fallback_multiple_flows_fail_closed_then_recover_after_server_restart()
+    public async Task Real_TlsTcp_fallback_multiple_flows_fail_closed_then_recover_after_server_restart()
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
-        var echoListener = new TcpListener(T1TestData.LocalNonLoopbackIPv4(), 0);
+        var echoListener = new TcpListener(TlsTcpTestData.LocalNonLoopbackIPv4(), 0);
         echoListener.Start();
         IPEndPoint echoEndpoint = (IPEndPoint)echoListener.LocalEndpoint;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -587,12 +591,12 @@ public sealed class ClientHostFallbackTests
                 lock (echoTasks) echoTasks.Add(echo);
             }
         }, CancellationToken.None);
-        int port = T1TestData.ReserveLoopbackPort();
-        TlsTcpTestServer? server = await TlsTcpTestServer.StartAsync(cert, T1TestData.RealStreamFactory,
+        int port = TlsTcpTestData.ReserveLoopbackPort();
+        TlsTcpTestServer? server = await TlsTcpTestServer.StartAsync(cert, TlsTcpTestData.RealStreamFactory,
             connector: new SocketTcpExitConnector(), flowWindow: 1024 * 1024, maxFlows: 8,
             idleTimeout: TimeSpan.FromMinutes(1), port: port);
         TlsTcpTestServer? replacement = null;
-        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true)
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true)
         {
             StartFailure = new IOException("UDP transport is unavailable in this test."),
         };
@@ -606,8 +610,8 @@ public sealed class ClientHostFallbackTests
             // A cold portable TLS 1.3 handshake on Windows 10 takes about 2.5 s, so allow a bounded 6 s probe.
             AttemptTimeout = TimeSpan.FromSeconds(6),
         };
-        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary,
-            () => lastFallback = T1TestData.Session(server!, cert, T1TestData.RealStreamFactory,
+        var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary,
+            () => lastFallback = TlsTcpTestData.Session(server!, cert, TlsTcpTestData.RealStreamFactory,
                 flowWindow: 1024 * 1024, maxFlows: 8), options);
         async Task VerifyConcurrentFlowsAsync(int seedBase)
         {
@@ -619,7 +623,7 @@ public sealed class ClientHostFallbackTests
                 {
                     await using IEntryTcpFlow flow = await composite.OpenTcpExitAsync(
                         new TcpExitRequest(echoEndpoint.Address, echoEndpoint.Port), ct).ConfigureAwait(false);
-                    byte[] payload = T1TestData.Payload(384 * 1024, (byte)seed);
+                    byte[] payload = TlsTcpTestData.Payload(384 * 1024, (byte)seed);
                     await flow.WriteAsync(payload, ct).ConfigureAwait(false);
                     await flow.CompleteWritesAsync(ct).ConfigureAwait(false);
                     Assert.Equal(payload, await ReadFlowExactlyAsync(flow, payload.Length, ct).ConfigureAwait(false));
@@ -633,7 +637,7 @@ public sealed class ClientHostFallbackTests
             await composite.StartAsync(ct);
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
             Assert.Equal(ClientCarrierKind.TlsTcp, composite.CarrierKind);
-            Assert.False(composite.IsUdpEnabled);
+            Assert.True(composite.IsUdpEnabled);
             Assert.NotNull(lastFallback);
             // Four concurrent new flows share the one real TLS/TCP fallback session; the failed primary receives no opens.
             await VerifyConcurrentFlowsAsync(seedBase: 10);
@@ -642,7 +646,7 @@ public sealed class ClientHostFallbackTests
             // Losing the real fallback makes both carriers unavailable. No flow is replayed on a hidden path or DIRECT.
             await server!.DisposeAsync();
             server = null;
-            Assert.True(await T1TestData.WaitUntilAsync(
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(
                 () => composite.State == ClientRuntimeState.Unavailable, TimeSpan.FromSeconds(5)));
             Assert.False(composite.IsUdpEnabled);
             Assert.Equal(0, primary.OpenCount);
@@ -650,15 +654,15 @@ public sealed class ClientHostFallbackTests
                 new TcpExitRequest(echoEndpoint.Address, echoEndpoint.Port), ct).AsTask());
             await Assert.ThrowsAsync<EntryFlowDispatchException>(() => composite.OpenUdpExitAsync(
                 new UdpExitRequest(IPAddress.Loopback, 5353), ct).AsTask());
-            // A replacement real T1 listener on the same port is discovered by the bounded background fallback probe.
-            replacement = await TlsTcpTestServer.StartAsync(cert, T1TestData.RealStreamFactory,
+            // A replacement real TLS-TCP listener on the same port is discovered by the bounded background fallback probe.
+            replacement = await TlsTcpTestServer.StartAsync(cert, TlsTcpTestData.RealStreamFactory,
                 connector: new SocketTcpExitConnector(), flowWindow: 1024 * 1024, maxFlows: 8,
                 idleTimeout: TimeSpan.FromMinutes(1), port: port);
             server = replacement;
-            Assert.True(await T1TestData.WaitUntilAsync(
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(
                 () => composite.State == ClientRuntimeState.Connected && composite.CarrierKind == ClientCarrierKind.TlsTcp,
                 TimeSpan.FromSeconds(12)));
-            Assert.False(composite.IsUdpEnabled);
+            Assert.True(composite.IsUdpEnabled);
             Assert.Equal(0, primary.OpenCount);
             await VerifyConcurrentFlowsAsync(seedBase: 50);
             // Startup fallback is not counted as a recovery attempt; the successful background restart is counted.
@@ -680,16 +684,16 @@ public sealed class ClientHostFallbackTests
     }
 
     [Fact]
-    public async Task Real_StreamCore_probe_failure_falls_back_to_real_T1_echo_through_ClientHost()
+    public async Task Real_StreamCore_probe_failure_falls_back_to_real_TlsTcp_echo_through_ClientHost()
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
-        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, T1TestData.RealStreamFactory,
+        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, TlsTcpTestData.RealStreamFactory,
             flowWindow: 1024 * 1024, maxFlows: 8);
         using var udpBlackhole = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         udpBlackhole.Bind(new IPEndPoint(IPAddress.Loopback, server.EndPoint.Port));
-        ClientHostNode node = T1TestData.Node(server.EndPoint);
-        ClientHostPlan plan = T1TestData.Plan(node);
-        using ClientHostSecrets secrets = T1TestData.Secrets(server.Token);
+        ClientHostNode node = TlsTcpTestData.Node(server.EndPoint);
+        ClientHostPlan plan = TlsTcpTestData.Plan(node);
+        using ClientHostSecrets secrets = TlsTcpTestData.Secrets(server.Token);
         var primaryOptions = new StreamCoreClientOptions
         {
             TrustRoots = [cert.Root],
@@ -699,7 +703,7 @@ public sealed class ClientHostFallbackTests
         var fallbackOptions = new TlsTcpClientOptions
         {
             TrustRoots = [cert.Root],
-            StreamFactory = T1TestData.RealStreamFactory,
+            StreamFactory = TlsTcpTestData.RealStreamFactory,
             FlowReceiveWindowBytes = 1024 * 1024,
             MaxConcurrentFlows = 8,
             FlowOpenTimeout = TimeSpan.FromSeconds(5),
@@ -714,7 +718,7 @@ public sealed class ClientHostFallbackTests
         };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         await using ClientHostType host = StreamCoreTcpFallbackClientHostComposer.CreateHost(
-            plan, T1TestData.CompilePolicy(), secrets, primaryOptions, fallbackOptions, compositeOptions,
+            plan, TlsTcpTestData.CompilePolicy(), secrets, primaryOptions, fallbackOptions, compositeOptions,
             HostOptions(), out IReadOnlyList<StreamCoreTcpFallbackNodeBinding> bindings);
         StreamCoreTcpFallbackNodeBinding binding = Assert.Single(bindings);
         ClientHostCompositeExit composite = binding.Composite;
@@ -730,17 +734,17 @@ public sealed class ClientHostFallbackTests
             Assert.False(snapshot.UsingPrimary);
             Assert.Equal(ClientCarrierKind.TlsTcp, snapshot.ActiveCarrier);
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
-            Assert.False(composite.IsUdpEnabled);
+            Assert.True(composite.IsUdpEnabled);
             Assert.All(host.Status.Exits, exit => Assert.Equal(ClientCarrierKind.TlsTcp, exit.CurrentCarrier));
 
             IPEndPoint proxy = host.Status.LocalProxyEndPoint!;
             await using (NetworkStream stream = (NetworkStream)await SocksConnectAsync(proxy, 1, IPAddress.Parse("203.0.113.10"), 8080, timeout.Token))
             {
-                byte[] payload = Encoding.ASCII.GetBytes("real-streamcore-probe-failure-to-real-t1-echo");
+                byte[] payload = Encoding.ASCII.GetBytes("real-streamcore-probe-failure-to-real-tlsTcp-echo");
                 await stream.WriteAsync(payload, timeout.Token);
-                Assert.Equal(payload, await T1TestData.ReadExactlyAsync(stream, payload.Length, timeout.Token));
+                Assert.Equal(payload, await TlsTcpTestData.ReadExactlyAsync(stream, payload.Length, timeout.Token));
                 await stream.WriteAsync(Encoding.ASCII.GetBytes("second"), timeout.Token);
-                Assert.Equal("second", Encoding.ASCII.GetString(await T1TestData.ReadExactlyAsync(stream, 6, timeout.Token)));
+                Assert.Equal("second", Encoding.ASCII.GetString(await TlsTcpTestData.ReadExactlyAsync(stream, 6, timeout.Token)));
             }
             Assert.True(server.Connector.Calls >= 1);
 
@@ -751,11 +755,11 @@ public sealed class ClientHostFallbackTests
             Assert.Equal(new byte[] { 5, 0 }, await ReadReplyAsync(udpStream, 2, timeout.Token));
             await udpStream.WriteAsync(new byte[] { 5, 3, 0, 1, 0, 0, 0, 0, 0, 0 }, timeout.Token);
             byte[] reply = await ReadReplyAsync(udpStream, 10, timeout.Token);
-            Assert.Equal(5, reply[0]); Assert.Equal(7, reply[1]);
+            Assert.Equal(5, reply[0]); Assert.Equal(0, reply[1]);
 
             // Background recovery probes keep trying the UDP primary, fail against the black hole, and never
-            // displace the active T1 carrier or replay/migrate the established flow.
-            Assert.True(await T1TestData.WaitUntilAsync(() => composite.GetSnapshot().PrimaryProbeCount >= 1, TimeSpan.FromSeconds(8)));
+            // displace the active TLS-TCP carrier or replay/migrate the established flow.
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(() => composite.GetSnapshot().PrimaryProbeCount >= 1, TimeSpan.FromSeconds(8)));
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
             Assert.Equal(ClientCarrierKind.TlsTcp, composite.CarrierKind);
             Assert.False(composite.GetSnapshot().UsingPrimary);
@@ -763,7 +767,7 @@ public sealed class ClientHostFallbackTests
             {
                 byte[] payload = Encoding.ASCII.GetBytes("new-flow-after-recovery-probe");
                 await next.WriteAsync(payload, timeout.Token);
-                Assert.Equal(payload, await T1TestData.ReadExactlyAsync(next, payload.Length, timeout.Token));
+                Assert.Equal(payload, await TlsTcpTestData.ReadExactlyAsync(next, payload.Length, timeout.Token));
             }
             Assert.True(server.Connector.Calls >= 2);
             Assert.Equal(ClientCarrierKind.TlsTcp, Assert.Single(host.Status.Exits).CurrentCarrier);

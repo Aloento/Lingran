@@ -6,7 +6,7 @@ Optional Windows PowerShell wrapper for smoke.py in a Lingran portable archive.
 .DESCRIPTION
 Runs the cross-platform Python smoke script from the same archive folder. smoke.py is
 the single source of truth for checksum, manifest, SBOM, license, native pin, packaged
-help/config-template and StreamCoreV1 + T1 loopback verification; this wrapper only
+help/config-template and StreamCore + TLS-TCP loopback verification; this wrapper only
 forwards common switches to it. Python 3.10+ is required (the same requirement as
 smoke.py). Unknown arguments are forwarded unchanged, so the wrapper never needs an
 update when smoke.py gains a new option.

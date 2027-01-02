@@ -95,7 +95,7 @@
                 <ItemsControl ItemsSource="{Binding Metrics}" Margin="0,6,0,0">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <UniformGrid Columns="4" ColumnSpacing="12" RowSpacing="12" />
+                            <UniformGrid Columns="3" ColumnSpacing="12" RowSpacing="12" />
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
@@ -109,6 +109,36 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="8">
+                <TextBlock Classes="h2" Text="{Binding TrafficTitle}" />
+                <TextBlock Classes="muted" Text="{Binding TrafficNote}" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="2*,3*,3*,Auto" ColumnSpacing="12" Margin="0,6,0,0"
+                      IsVisible="{Binding HasTrafficNodes}">
+                    <TextBlock Classes="caption" Text="{Binding TrafficNodeHeader}" />
+                    <TextBlock Grid.Column="1" Classes="caption" Text="{Binding TrafficTotalsHeader}" />
+                    <TextBlock Grid.Column="2" Classes="caption" Text="{Binding TrafficSpeedHeader}" />
+                    <TextBlock Grid.Column="3" Classes="caption" Text="{Binding TrafficFlowsHeader}" HorizontalAlignment="Right" />
+                </Grid>
+                <ItemsControl ItemsSource="{Binding TrafficNodes}" IsVisible="{Binding HasTrafficNodes}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="pres:TrafficNodeItem">
+                            <Border Classes="subcard" Padding="10,7" Margin="0,4,0,0">
+                                <Grid ColumnDefinitions="2*,3*,3*,Auto" ColumnSpacing="12">
+                                    <TextBlock Classes="body" FontWeight="SemiBold" Text="{Binding NodeId}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="1" Classes="body" Text="{Binding TotalsText}" />
+                                    <TextBlock Grid.Column="2" Classes="body" Text="{Binding SpeedText}" />
+                                    <TextBlock Grid.Column="3" Classes="body" Text="{Binding ActiveFlowsText}" HorizontalAlignment="Right" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Classes="muted" Text="{Binding TrafficEmptyText}" IsVisible="{Binding ShowTrafficEmpty}"
+                           TextWrapping="Wrap" Margin="0,2,0,0" />
             </StackPanel>
         </Border>
 

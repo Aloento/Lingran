@@ -22,7 +22,7 @@ internal static class Program
           Controlled, offline producer for the one pinned upstream source snapshot. It verifies
           the source manifest, all 16 source JSON hashes, the legal files, and the release
           metadata before encoding canonical SRS v5 files. It writes 16 .srs files, LICENSE,
-          NOTICE.md, and manifest.json. The release pin is built in; there is no URL option.
+          NOTICE.txt, and manifest.json. The release pin is built in; there is no URL option.
         """;
 
     private static int Main(string[] args) => Run(args, Console.Out, Console.Error);

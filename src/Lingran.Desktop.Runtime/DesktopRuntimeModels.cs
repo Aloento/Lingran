@@ -133,6 +133,10 @@ public sealed record DesktopRuntimeConfigSummary
     public bool HasPolicyRules { get; init; }
     /// <summary>The configured carrier plan derived from quicStream; never contains resolved secrets.</summary>
     public DesktopRuntimeCarrierPlan? Carrier { get; init; }
+    /// <summary>The configured TUN capture intent; never the live state.</summary>
+    public TunMode TunMode { get; init; } = TunMode.Disabled;
+    public bool TunIncludeIpv6 { get; init; }
+    public IReadOnlyList<string> TunRoutes { get; init; } = [];
 
     public override string ToString() => "nodes=" + NodeCount.ToString(CultureInfo.InvariantCulture)
         + " pools=" + PoolCount.ToString(CultureInfo.InvariantCulture)
@@ -144,24 +148,22 @@ public sealed record DesktopRuntimeConfiguredNode(string Id, string? Name);
 /// <summary>The effective carrier mode selected by the validated quicStream configuration.</summary>
 public enum DesktopRuntimeCarrierMode
 {
-    StreamCoreWithT1Fallback,
+    StreamCoreWithTlsTcpFallback,
     StreamCoreOnly,
     TlsTcpOnly,
-    Http3Exit,
     ThreeTier,
     FastTcpRawOnly,
 }
 
 /// <summary>
-/// The configured carrier plan reported by the runtime. It mirrors the Config semantics for opt-in
-/// FastTCP raw and three-tier fallback without changing them, and it carries only the admission-key
-/// environment variable name, never a key value.
+/// The configured carrier plan reported by the runtime. It mirrors the Config semantics for FastTCP raw
+/// and three-tier fallback without changing them, and it carries only the admission-key environment
+/// variable name, never a key value.
 /// </summary>
 public sealed record DesktopRuntimeCarrierPlan
 {
-    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.StreamCoreV1;
+    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.StreamCore;
     public QuicStreamTlsBackend TlsBackend { get; init; } = QuicStreamTlsBackend.Auto;
-    public QuicStreamLookProfile LookProfile { get; init; } = QuicStreamLookProfile.Default;
     public bool? TcpFallback { get; init; }
     public bool TcpFallbackEnabled { get; init; }
     public int TlsTcpFlowWindowBytes { get; init; }
@@ -177,11 +179,10 @@ public sealed record DesktopRuntimeCarrierPlan
     /// <summary>The mode the composition entry point selects for a validated configuration.</summary>
     public DesktopRuntimeCarrierMode Mode => Profile switch
     {
-        QuicStreamProfile.TlsTcpV1 => DesktopRuntimeCarrierMode.TlsTcpOnly,
-        QuicStreamProfile.Http3Exit => DesktopRuntimeCarrierMode.Http3Exit,
-        QuicStreamProfile.StreamCoreV1 when FastTcpFallbackEnabled => DesktopRuntimeCarrierMode.ThreeTier,
-        QuicStreamProfile.StreamCoreV1 when FastTcpRawOnlyEnabled => DesktopRuntimeCarrierMode.FastTcpRawOnly,
-        QuicStreamProfile.StreamCoreV1 when TcpFallbackEnabled => DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback,
+        QuicStreamProfile.TlsTcp => DesktopRuntimeCarrierMode.TlsTcpOnly,
+        QuicStreamProfile.StreamCore when FastTcpFallbackEnabled => DesktopRuntimeCarrierMode.ThreeTier,
+        QuicStreamProfile.StreamCore when FastTcpRawOnlyEnabled => DesktopRuntimeCarrierMode.FastTcpRawOnly,
+        QuicStreamProfile.StreamCore when TcpFallbackEnabled => DesktopRuntimeCarrierMode.StreamCoreWithTlsTcpFallback,
         _ => DesktopRuntimeCarrierMode.StreamCoreOnly,
     };
 
@@ -189,33 +190,36 @@ public sealed record DesktopRuntimeCarrierPlan
     public static DesktopRuntimeCarrierPlan From(ClientQuicStreamConfig? config)
     {
         config ??= new ClientQuicStreamConfig();
+        bool rawActive = config.FastTcpFallbackEnabled || config.FastTcpRawOnlyEnabled;
         return new DesktopRuntimeCarrierPlan
         {
             Profile = config.Profile,
             TlsBackend = config.TlsBackend,
-            LookProfile = config.LookProfile,
             TcpFallback = config.TcpFallback,
             TcpFallbackEnabled = config.TcpFallbackEnabled,
             TlsTcpFlowWindowBytes = config.TlsTcpFlowWindowBytes,
-            FastTcpRawConfigured = config.FastTcpRaw is not null,
+            FastTcpRawConfigured = config.FastTcpRaw is not null || rawActive,
             FastTcpFallback = config.FastTcpFallback,
             FastTcpFallbackEnabled = config.FastTcpFallbackEnabled,
             FastTcpRawOnlyEnabled = config.FastTcpRawOnlyEnabled,
             FastTcpRawKillSwitch = config.FastTcpRaw is not null && config.FastTcpFallback == false,
-            FastTcpRawProtocolProfile = config.FastTcpRaw?.ProtocolProfile,
-            AdmissionKeyEnvironment = config.FastTcpRaw?.AdmissionKeyEnv,
+            FastTcpRawProtocolProfile = config.FastTcpRaw?.ProtocolProfile ?? (rawActive ? Lingran.Config.FastTcpRawProtocolProfile.LossyWan : null),
+            AdmissionKeyEnvironment = config.FastTcpRaw is not null ? config.EffectiveFastTcpRaw.EffectiveAdmissionKeyEnv
+                : rawActive ? ConfigDefaults.FastTcpRawAdmissionKeyEnvironment : null,
             FastTcpRawServerPort = config.FastTcpRaw?.ServerPort,
         };
     }
 }
 
-/// <summary>The real bound loopback entry endpoint. SOCKS5 CONNECT and HTTP CONNECT share this endpoint; UDP ASSOCIATE is unavailable in the desktop runtime.</summary>
+/// <summary>The real bound loopback entry endpoint. SOCKS5 CONNECT and HTTP CONNECT share this endpoint; SOCKS5 UDP ASSOCIATE is available when the active carrier is StreamCore.</summary>
 public sealed record DesktopRuntimeLocalProxy
 {
     public required string Address { get; init; }
     public required int Port { get; init; }
     public bool Socks5Connect => true;
-    public bool Socks5UdpAssociate => false;
+    /// <summary>True when the host was started with a native UDP-capable active carrier.</summary>
+    public bool UdpAssociateAvailable { get; init; }
+    public bool Socks5UdpAssociate => UdpAssociateAvailable;
     public bool HttpConnect => true;
     public bool IsLoopback => IPAddress.TryParse(Address, out IPAddress? address) && IPAddress.IsLoopback(address);
     public string Authority => (Address.Contains(':', StringComparison.Ordinal) ? "[" + Address + "]" : Address) + ":" + Port.ToString(CultureInfo.InvariantCulture);
@@ -223,7 +227,44 @@ public sealed record DesktopRuntimeLocalProxy
     public override string ToString() => Authority;
 }
 
-/// <summary>The carrier actually in use by a connected exit (StreamCoreV1, T1/TLS-TCP, explicit opt-in FastTCP raw or HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
+/// <summary>Traffic counters for one configured node over the current connection session.</summary>
+public sealed record DesktopRuntimeNodeTrafficSnapshot
+{
+    public required string NodeId { get; init; }
+    public long UploadedBytes { get; init; }
+    public long DownloadedBytes { get; init; }
+    public double UploadBytesPerSecond { get; init; }
+    public double DownloadBytesPerSecond { get; init; }
+    public int ActiveFlows { get; init; }
+    public long TotalConnections { get; init; }
+
+    public override string ToString() => NodeId + " ↑" + UploadedBytes.ToString(CultureInfo.InvariantCulture)
+        + " B ↓" + DownloadedBytes.ToString(CultureInfo.InvariantCulture) + " B";
+}
+
+/// <summary>
+/// TCP traffic measured by the desktop ClientHost. UploadedBytes counts payload written to exits
+/// (client to exit); DownloadedBytes counts payload read from exits (exit to client). Speeds are
+/// averaged over <see cref="Window"/> using monotonic time and drop to zero when the flow is idle.
+/// No latency or carrier wire overhead is reported.
+/// </summary>
+public sealed record DesktopRuntimeTrafficSnapshot
+{
+    public long UploadedBytes { get; init; }
+    public long DownloadedBytes { get; init; }
+    public double UploadBytesPerSecond { get; init; }
+    public double DownloadBytesPerSecond { get; init; }
+    public int ActiveFlows { get; init; }
+    public long TotalConnections { get; init; }
+    public TimeSpan Window { get; init; }
+    public IReadOnlyList<DesktopRuntimeNodeTrafficSnapshot> Nodes { get; init; } = [];
+
+    public override string ToString() => "↑" + UploadedBytes.ToString(CultureInfo.InvariantCulture)
+        + " B ↓" + DownloadedBytes.ToString(CultureInfo.InvariantCulture) + " B, "
+        + ActiveFlows.ToString(CultureInfo.InvariantCulture) + " active flows";
+}
+
+/// <summary>The carrier actually in use by a connected exit (StreamCore, TLS-TCP or FastTCP raw), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
 public sealed record DesktopRuntimeCarrier
 {
     public required string Name { get; init; }
@@ -268,30 +309,30 @@ public static class DesktopRuntimeCapabilities
 {
     public static IReadOnlyList<DesktopRuntimeFeature> All { get; } =
     [
-        new() { Id = "transport.streamcore-tls13", Name = "StreamCoreV1 over UDP with TLS 1.3", Available = true, Detail = "Default UDP carrier; quicStream.tcpFallback defaults to true, adding T1/TLS-TCP fallback with caller-supplied trust roots and strict hostname validation." },
-        new() { Id = "transport.tls-tcp-t1", Name = "T1/TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCoreV1 UDP is unavailable, or selected directly with quicStream.profile: tlsTcpV1; TCP exits only." },
-        new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpRaw: requires profile streamCoreV1, one node, OS capture (linuxTunInterface or operator-supplied WinDivert), an admission key resolved from the environment variable named by admissionKeyEnv (the key value is never shown), and tcpFallback: false for legacy raw-only mode. Never a default; startup failures fail closed without silently falling back." },
-        new() { Id = "transport.three-tier-fallback", Name = "StreamCoreV1 -> FastTCP raw -> T1 three-tier fallback (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpFallback: true with tcpFallback enabled, a fastTcpRaw block and a distinct fastTcpRaw.serverPort; it requires a single node. fastTcpFallback: false is a kill switch that skips the raw block and keeps ordinary StreamCoreV1/T1. The default stays StreamCoreV1 UDP with T1/TLS-TCP fallback." },
+        new() { Id = "transport.streamcore-tls13", Name = "StreamCore over UDP with TLS 1.3", Available = true, Detail = "Default UDP carrier with native UDP datagrams; quicStream.tcpFallback defaults to true, adding TLS-TCP fallback with caller-supplied trust roots and strict hostname validation." },
+        new() { Id = "transport.tls-tcp", Name = "TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCore UDP is unavailable, or selected directly with quicStream.profile: tlsTcp; TCP exits only, UDP ASSOCIATE fails closed." },
+        new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (enabled by default)", Available = true, Detail = "Enabled by default for the default single-node StreamCore profile with the lossyWan profile and quicStream.port + 1 raw port. Addresses, cover URI, source address and raw port are derived unless explicitly set; an admission key is read from LINGRAN_FASTTCP_ADMISSION_KEY or the configured admissionKeyEnv (the key value is never shown). Linux TUN and Windows WinDivert (bundled 2.2.2 supply or an explicit path) are auto-detected; when the key or device is unavailable only the raw tier is skipped with a warning, and StreamCore/TLS-TCP continue with unchanged TLS and identity checks. When the raw prerequisites resolve but the process lacks network-administrator privilege, Connect requests Windows UAC or (on other platforms) shows the administrator/sudo hint before connecting, and shows a retryable error if elevation is denied. Explicit fastTcpFallback: true keeps the same optional skipping semantics; legacy raw-only mode still fails closed." },
+        new() { Id = "transport.three-tier-fallback", Name = "StreamCore -> FastTCP raw -> TLS-TCP three-tier fallback (default)", Available = true, Detail = "Default for a single-node StreamCore configuration with tcpFallback enabled: StreamCore first, FastTCP raw second (lossyWan, default port and derived addresses), TLS-TCP last. fastTcpFallback: false is a kill switch that skips the raw tier and keeps ordinary StreamCore/TLS-TCP; tcpFallback: false selects legacy raw-only mode. A raw prerequisite failure degrades to StreamCore/TLS-TCP with a warning." },
         new() { Id = "entry.socks5-connect", Name = "SOCKS5 CONNECT", Available = true, Detail = "Served on the real loopback mixed entry endpoint." },
-        new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = false, Detail = "Disabled in the desktop runtime; TCP exits are served through the configured carrier." },
+        new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = true, Detail = "Native UDP datagrams through StreamCore while it is the active carrier; TLS-TCP and FastTCP raw fail closed." },
         new() { Id = "entry.http-connect", Name = "HTTP CONNECT", Available = true, Detail = "Served on the same loopback entry endpoint as SOCKS5." },
         new() { Id = "dns.custom", Name = "Explicit DNS host", Available = true, Detail = "Custom DNS pools run in-process and require explicit trust roots for DoH/DoT; UDP/TCP upstreams are explicit." },
         new() { Id = "policy.builtin-rulesets", Name = "Compiled rules and built-in rule sets", Available = true, Detail = "Compiled by PolicyCompiler with BuiltinPolicyRuleSetCatalog, or an explicit RuleSetBundleStore snapshot loaded at configuration load." },
         new() { Id = "diagnostics.config-derived", Name = "Config-derived diagnostic checks", Available = true, Detail = "DiagnosticEngine checks backed by registered config probes and the rule-set snapshot probe; no network measurement is implied." },
         new() { Id = "system-proxy", Name = "System proxy", Available = false, Detail = "Not supported. System proxy settings are never read, changed or restored." },
-        new() { Id = "tun", Name = "TUN / system routing", Available = false, Detail = "Not wired to an end-to-end runtime. Tun fields fail closed when enabled." },
+        new() { Id = "system-dns", Name = "System DNS takeover (explicit opt-in)", Available = true, Detail = "Off by default. Requires a custom DNS configuration, explicit DoH/DoT trust roots and IP-literal endpoints (or loopback-only plain DNS), and administrator/root privileges; Connect requests Windows UAC or shows the administrator/sudo hint when the process is not elevated. Listens on loopback UDP/TCP port 53 and connects directly to the configured upstreams; queries are not routed through the proxy tunnel. Restores the captured system DNS settings on disconnect and keeps a recovery journal." },
+        new() { Id = "tun", Name = "TUN global VPN (TCP, UDP, ICMP)", Available = true, Detail = "Explicit opt-in through tun.mode full or split with optional routes and includeIpv6. When connected, ProxyTunHost captures TCP, UDP and ICMP packets into the connected ClientHost, reusing policy, exit selection and TCP traffic metrics; the loopback SOCKS/HTTP entry remains available. IPv4 and IPv6 are supported on Windows, Linux and macOS when includeIpv6 is enabled; a backend without IPv6 support reports a clear error. Requires administrator/root privileges, a TUN device and connected direct-exit relay endpoints; TUN cannot be combined with system DNS takeover and never changes system proxy settings." },
         new() { Id = "fake-ip", Name = "Fake-IP DNS", Available = false, Detail = "Not supported. Fake-IP fields fail closed; no implicit DNS fallback exists." },
         new() { Id = "lan-share", Name = "LAN sharing", Available = false, Detail = "Not supported. The entry listens on loopback only." },
         new() { Id = "relay", Name = "Relay", Available = false, Detail = "Not exposed by this runtime or its configuration." },
-        new() { Id = "http3", Name = "HTTP/3 cover exit profile", Available = true, Detail = "Explicit opt-in through quicStream.profile: http3Exit, including the client lookProfile: u2Look selection; never a default or speed carrier." },
-        new() { Id = "traffic-metrics", Name = "Latency / throughput / carrier connections", Available = false, Detail = "Not measured. Values are omitted rather than fabricated; only the local entry connection count is reported from ClientHost." },
+        new() { Id = "traffic-metrics", Name = "TCP traffic and live speed", Available = true, Detail = "Counts TCP payload bytes forwarded by the loopback entry (client to exit upload, exit to client download) and TCP flows accepted from the TUN host, active flows, total flows and per-node totals from ClientHost. Current speed is averaged over a 3-second sliding window and drops to zero when idle; latency and carrier wire overhead are not measured." },
     ];
 }
 
 /// <summary>Explicit, non-secret options for one configuration load. The same options remain attached to that configuration for ValidateAsync/ConnectAsync.</summary>
 public sealed record DesktopRuntimeLoadOptions
 {
-    /// <summary>PEM file of public trust anchors for the configured carrier (StreamCoreV1, T1/TLS-TCP or HTTP/3 exit). Required to compose or connect: the strict validator uses only these caller-supplied roots.</summary>
+    /// <summary>PEM file of public trust anchors for the configured carrier (StreamCore or TLS-TCP). Required to compose or connect: the strict validator uses only these caller-supplied roots.</summary>
     public string? TrustRootPath { get; init; }
     /// <summary>Optional PEM file of public trust anchors for encrypted DNS upstreams. Required when a DoH or DoT upstream is configured.</summary>
     public string? DnsTrustRootPath { get; init; }
@@ -301,12 +342,75 @@ public sealed record DesktopRuntimeLoadOptions
     public string? RuleSetStorePath { get; init; }
     /// <summary>Explicit environment for credential lookups. Null uses the process environment. The dictionary values are secrets and never appear in ToString.</summary>
     public IReadOnlyDictionary<string, string?>? SecretEnvironment { get; init; }
+    /// <summary>Explicit opt-in to system DNS takeover on Connect. Disabled by default; failure never breaks the proxy connection.</summary>
+    public bool EnableSystemDns { get; init; }
+    /// <summary>Optional directory for the system DNS lock and recovery journal. Null uses LocalApplicationData/Lingran.</summary>
+    public string? SystemDnsStateDirectory { get; init; }
+    /// <summary>Optional Windows interface name; null selects the active IPv4 default-route interface.</summary>
+    public string? SystemDnsInterface { get; init; }
+    /// <summary>Required macOS enabled network service name for system DNS takeover; null on other platforms.</summary>
+    public string? SystemDnsService { get; init; }
+    /// <summary>Optional TUN interface name. Null uses the platform default: "Lingran" on Windows, kernel-assigned on Linux, utunN on macOS.</summary>
+    public string? TunInterface { get; init; }
+    /// <summary>Optional directory for the durable TUN route journal. Null uses LocalApplicationData/Lingran/tun.</summary>
+    public string? TunStateDirectory { get; init; }
 
     public override string ToString() => "DesktopRuntimeLoadOptions { TrustRootPath = " + (TrustRootPath is null ? "none" : "set")
         + ", DnsTrustRootPath = " + (DnsTrustRootPath is null ? "none" : "set")
         + ", SecretFileRoot = " + (SecretFileRoot is null ? "none" : "set")
         + ", RuleSetStorePath = " + (RuleSetStorePath is null ? "none" : "set")
-        + ", SecretEnvironment = " + (SecretEnvironment is null ? "process" : "explicit-redacted") + " }";
+        + ", SecretEnvironment = " + (SecretEnvironment is null ? "process" : "explicit-redacted")
+        + ", EnableSystemDns = " + (EnableSystemDns ? "true" : "false")
+        + ", SystemDnsStateDirectory = " + (SystemDnsStateDirectory is null ? "default" : "set")
+        + ", SystemDnsInterface = " + (SystemDnsInterface is null ? "none" : "set")
+        + ", SystemDnsService = " + (SystemDnsService is null ? "none" : "set")
+        + ", TunInterface = " + (TunInterface is null ? "default" : "set")
+        + ", TunStateDirectory = " + (TunStateDirectory is null ? "default" : "set") + " }";
+}
+
+/// <summary>Non-secret projection of the system DNS takeover attempt for the current connection.</summary>
+public sealed record DesktopRuntimeSystemDns
+{
+    public bool Enabled { get; init; }
+    public bool Active { get; init; }
+    public string? Target { get; init; }
+    public string? Outcome { get; init; }
+    public string? Message { get; init; }
+
+    public override string ToString() => Enabled ? (Active ? "Enabled (active on " + Target + ")" : "Enabled (not active)") : "Disabled";
+}
+
+/// <summary>Non-secret projection of the TUN capture attempt for the current connection.</summary>
+public sealed record DesktopRuntimeTun
+{
+    public bool Enabled { get; init; }
+    public bool Active { get; init; }
+    public string Mode { get; init; } = "disabled";
+    public bool IncludeIpv6 { get; init; }
+    public bool Tcp { get; init; }
+    public bool Udp { get; init; }
+    public bool Icmp { get; init; }
+    public string? InterfaceName { get; init; }
+    public string? State { get; init; }
+    public string? Message { get; init; }
+    public string? ErrorCode { get; init; }
+
+    public override string ToString() => Enabled
+        ? (Active ? "TUN " + Mode + " active on " + (InterfaceName ?? "the default interface") : "TUN " + Mode + " " + (State ?? "inactive"))
+        : "TUN disabled";
+}
+
+/// <summary>Non-secret prerequisite report for the loaded configuration; satisfied means the current token already has it.</summary>
+public sealed record DesktopRuntimePrivilegeRequirement
+{
+    public static DesktopRuntimePrivilegeRequirement NotRequired { get; } = new();
+
+    public bool Required { get; init; }
+    public IReadOnlyList<string> Reasons { get; init; } = [];
+    public bool SatisfiedByCurrentProcess { get; init; } = true;
+    public string Message { get; init; } = string.Empty;
+
+    public override string ToString() => Required ? string.Join(",", Reasons) + (SatisfiedByCurrentProcess ? " (satisfied)" : " (elevation required)") : "not required";
 }
 
 /// <summary>Result of a non-connecting full preflight of the loaded configuration. Nothing is bound and no network request is sent.</summary>
@@ -331,9 +435,9 @@ public static class DesktopRuntimeValidationNotEvaluated
 {
     public static IReadOnlyList<string> All { get; } =
     [
-        "server-reachability: ValidateAsync does not open a connection; ConnectAsync composes and starts the configured carrier (StreamCoreV1 UDP/TLS 1.3 with T1/TLS-TCP fallback by default, or the explicitly configured TLS-TCP, HTTP/3 exit, FastTCP raw or three-tier profile) and reports the real handshake and active exit carrier.",
+        "server-reachability: ValidateAsync does not open a connection; ConnectAsync composes and starts the configured carrier (StreamCore UDP/TLS 1.3 with FastTCP raw and TLS-TCP fallback by default, or the explicitly configured TLS-TCP or FastTCP raw-only profile) and reports the real handshake and active exit carrier.",
         "policy-health-probes: ValidateAsync compiles the policy and enables ClientHost-derived health at runtime only; it runs no latency or reachability measurement.",
-        "tun, system-proxy, fake-ip, lan-share, relay: unsupported and fail closed; no system setting is read or changed.",
+        "tun: ValidateAsync opens no TUN device and changes no route; ConnectAsync starts the configured TUN host only after a connected direct exit reports its actual relay endpoint and rolls it back on disconnect, exit change or cleanup. system-proxy, fake-ip, lan-share and relay are unsupported and fail closed; validation reads or changes no system setting. System DNS takeover is an explicit opt-in that starts only on ConnectAsync and restores the original settings on disconnect; its DNS upstream is contacted directly, not through the proxy tunnel, and it cannot be combined with TUN capture.",
         "node-snapshot-store: not part of Original configuration loading; no snapshot bundle is read or written by this runtime.",
     ];
 }
@@ -356,7 +460,13 @@ public sealed record DesktopRuntimeSnapshot
     public IReadOnlyList<DesktopRuntimeExitSnapshot> Exits { get; init; } = [];
     /// <summary>Real ClientHostStatus.ActiveConnections of the loopback entry server. This is not a carrier connection count.</summary>
     public int? LocalProxyActiveConnections { get; init; }
+    /// <summary>Real TCP traffic counters for the current connection, or null while no host is connected.</summary>
+    public DesktopRuntimeTrafficSnapshot? Traffic { get; init; }
     public IReadOnlyList<DesktopRuntimeLogEntry> LogEntries { get; init; } = [];
+    /// <summary>Current system DNS takeover state for this connection; null when no connection is active.</summary>
+    public DesktopRuntimeSystemDns? SystemDns { get; init; }
+    /// <summary>Current TUN capture state for this connection; null when no connection is active.</summary>
+    public DesktopRuntimeTun? Tun { get; init; }
     public IReadOnlyList<DesktopRuntimeFeature> Features { get; init; } = DesktopRuntimeCapabilities.All;
 
     public bool HasConfiguration => Configuration is not null;

@@ -7,7 +7,7 @@ using Lingran.FastTcp.WinDivert;
 
 namespace Lingran.FastTcp.NativeIo;
 
-/// <summary>Options for the operator-supplied WinDivert provider. DllPath may be WinDivert.dll or its directory.</summary>
+/// <summary>Options for the WinDivert provider. DllPath may be WinDivert.dll or its directory (the FastTCP factory resolves the bundled supply when none is configured).</summary>
 public sealed class WinDivertPacketProviderOptions
 {
     public string DllPath { get; init; } = "";
@@ -22,10 +22,11 @@ public sealed class WinDivertPacketProviderOptions
 /// <summary>
 /// Windows raw L3 packet provider over the existing P/Invoke WinDivertHandle (official WinDivert 2.2.2 DLL loaded
 /// by explicit path/directory, WinDivertOpen/Recv/Send/Shutdown/Close). Supplying ValidateOfficialSupply=true
-/// (default) validates the official DLL/driver SHA-256 pins and driver Authenticode before loading; nothing is
-/// bundled. An elevated Administrator token is required and missing privilege fails closed with the real Win32
-/// error. Receive uses one background WinDivertRecv thread and a bounded packet queue; ReceiveBatch drains queued
-/// packets into caller buffers. SendBatch serially injects each packet (WinDivert has no vectored send call).
+/// (default) validates the pinned official DLL/driver SHA-256 digests and driver Authenticode before loading; the
+/// unmodified official files ship with Windows x64 archives. An elevated Administrator token is required and missing
+/// privilege fails closed with the real Win32 error. Receive uses one background WinDivertRecv thread and a bounded
+/// packet queue; ReceiveBatch drains queued packets into caller buffers. SendBatch serially injects each packet
+/// (WinDivert has no vectored send call).
 /// </summary>
 public sealed class WinDivertPacketProvider : INativePacketProvider
 {

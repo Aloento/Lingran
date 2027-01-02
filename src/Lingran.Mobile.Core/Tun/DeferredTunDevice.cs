@@ -3,11 +3,9 @@ using Lingran.L3;
 namespace Lingran.Mobile.Core.Tun;
 
 /// <summary>
-/// An <see cref="IL3TunDevice"/> placeholder passed to L3QuicClientSession before the OS TUN exists.
-/// The session reads/writes it only after Active; the host binds the real fd-backed device from its
-/// beforeConfirm hook. Until bound, Name is "tun-pending", Mtu is 0 and packet access fails closed
-/// with InvalidOperationException instead of pretending to carry traffic. Bind once; disposal is
-/// idempotent and disposes the bound device.
+/// An <see cref="IL3TunDevice"/> placeholder used before the OS TUN device exists. Packet access
+/// fails closed with InvalidOperationException instead of pretending to carry traffic until the
+/// real device is bound. Bind once; disposal is idempotent and disposes the bound device.
 /// </summary>
 public sealed class DeferredTunDevice : IL3TunDevice
 {

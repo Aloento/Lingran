@@ -33,5 +33,11 @@ public sealed class TlsTcpAutoCarrierPolicyTests
         Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "100"), (TunnelLinkTuningPolicy.HbCarriersVariable, "6"))));
         Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "1"))));
         Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "0"), (TunnelLinkTuningPolicy.ProbeVariable, "500"))));
+        // Auto tuning is on by default; explicit false/off values remain opt-outs.
+        Assert.Equal(4, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.ProbeVariable, "500"))));
+        Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.ProbeVariable, "100"))));
+        Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env()));
+        Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "false"), (TunnelLinkTuningPolicy.ProbeVariable, "500"))));
+        Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "off"), (TunnelLinkTuningPolicy.ProbeVariable, "500"))));
     }
 }

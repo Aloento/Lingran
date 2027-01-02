@@ -31,6 +31,7 @@ public sealed class SettingsPageViewModel : PageViewModel
 {
     private readonly IClientConfigValidationService _validation;
     private readonly IConfigFileSource _files;
+    private readonly IConfigImportPlatform _importPlatform;
     private readonly WorkspaceState _workspace;
     private string _editorText = string.Empty;
     private SettingsValidationState _state = SettingsValidationState.NotValidated;
@@ -42,19 +43,34 @@ public sealed class SettingsPageViewModel : PageViewModel
     private string? _loadedRuntimeOptionsKey;
     private bool _runtimeRejected;
     private ConfigFileError? _fileError;
+    private ClientConfigValidation? _importPreview;
+    private string? _importCandidate;
+    private string? _importFileName;
+    private bool _importFromClipboard;
+    private ConfigImportSourceError? _importSourceError;
+    private (string? Name, bool IsClipboard)? _importNotice;
     private string _trustRootPath = string.Empty;
     private string _dnsTrustRootPath = string.Empty;
     private string _secretFileRoot = string.Empty;
     private string _ruleSetStorePath = string.Empty;
+    private bool _systemDnsEnabled;
+    private string _systemDnsStateDirectory = string.Empty;
+    private string _systemDnsInterface = string.Empty;
+    private string _systemDnsService = string.Empty;
+    private string _tunStateDirectory = string.Empty;
+    private string _tunInterface = string.Empty;
     private string _invalidOptionsKey = string.Empty;
     private CarrierDocumentState? _carrierState;
     private CarrierDocumentError _carrierError = CarrierDocumentError.Empty;
     private IReadOnlyList<CarrierOption> _carrierProfileOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierTlsBackendOptions = Array.Empty<CarrierOption>();
-    private IReadOnlyList<CarrierOption> _carrierLookProfileOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierTcpFallbackOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierFastTcpModeOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierRawProtocolOptions = Array.Empty<CarrierOption>();
+    private TunDocumentState? _tunState;
+    private TunDocumentError _tunError = TunDocumentError.Empty;
+    private IReadOnlyList<CarrierOption> _tunModeOptions = Array.Empty<CarrierOption>();
+    private string _tunRoutesText = string.Empty;
 
     /// <summary>Creates the settings page.</summary>
     public SettingsPageViewModel(
@@ -63,11 +79,13 @@ public sealed class SettingsPageViewModel : PageViewModel
         IConfigFileSource files,
         WorkspaceState workspace,
         RuntimeSessionViewModel? runtime = null,
-        AppearanceState? appearance = null)
+        AppearanceState? appearance = null,
+        IConfigImportPlatform? importPlatform = null)
         : base(text)
     {
         _validation = validation ?? throw new ArgumentNullException(nameof(validation));
         _files = files ?? throw new ArgumentNullException(nameof(files));
+        _importPlatform = importPlatform ?? UnavailableConfigImportPlatform.Instance;
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _runtime = runtime;
         _appearance = appearance ?? new AppearanceState();
@@ -82,9 +100,16 @@ public sealed class SettingsPageViewModel : PageViewModel
         ValidateCommand = new RelayCommand(Validate);
         ClearCommand = new RelayCommand(Clear);
         RemoveFastTcpRawCommand = new RelayCommand(() => IsFastTcpRawConfigured = false);
+        ApplyTunRoutesCommand = new RelayCommand(ApplyTunRoutes);
         LoadIntoRuntimeCommand = new AsyncRelayCommand(LoadIntoRuntimeAsync, () => CanLoadIntoRuntime);
+        ImportFromFileCommand = new AsyncRelayCommand(() => ImportFromFileAsync());
+        ImportFromClipboardCommand = new AsyncRelayCommand(() => ImportFromClipboardAsync());
+        ConfirmImportCommand = new RelayCommand(ConfirmImport, () => CanConfirmImport);
+        DiscardImportCommand = new RelayCommand(DiscardImport);
         RebuildCarrierOptions();
         RefreshCarrierEditor();
+        RebuildTunOptions();
+        RefreshTunEditor();
         if (_runtime is not null)
         {
             _runtime.PropertyChanged += (_, _) => OnRuntimeStateChanged();
@@ -100,8 +125,23 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Loads the current validated document into the real desktop runtime.</summary>
     public AsyncRelayCommand LoadIntoRuntimeCommand { get; }
 
+    /// <summary>Chooses one local JSON file, reads it with strict limits and shows a validation preview.</summary>
+    public AsyncRelayCommand ImportFromFileCommand { get; }
+
+    /// <summary>Reads clipboard text, validates it and shows an import preview without touching the editor.</summary>
+    public AsyncRelayCommand ImportFromClipboardCommand { get; }
+
+    /// <summary>Replaces the editor with the valid preview, validates it and keeps the manual editor available.</summary>
+    public RelayCommand ConfirmImportCommand { get; }
+
+    /// <summary>Discards the pending import preview and any import error.</summary>
+    public RelayCommand DiscardImportCommand { get; }
+
     /// <summary>Removes the raw FastTCP block and any fastTcpFallback value from the document.</summary>
     public RelayCommand RemoveFastTcpRawCommand { get; }
+
+    /// <summary>Applies the edited split routes to the tun section of the JSON document.</summary>
+    public RelayCommand ApplyTunRoutesCommand { get; }
 
     /// <summary>Whether this view is connected to a shared runtime session.</summary>
     public bool HasRuntime => _runtime is not null;
@@ -238,22 +278,16 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Help text of the carrier profile selector.</summary>
     public string CarrierProfileHelp => Text["settings.carrier.profile.help"];
 
-    /// <summary>Label of the StreamCoreV1 TLS backend selector.</summary>
+    /// <summary>Label of the StreamCore TLS backend selector.</summary>
     public string CarrierTlsBackendLabel => Text["settings.carrier.tlsBackend.label"];
 
     /// <summary>Help text of the TLS backend selector.</summary>
     public string CarrierTlsBackendHelp => Text["settings.carrier.tlsBackend.help"];
 
-    /// <summary>Label of the HTTP/3 look profile selector.</summary>
-    public string CarrierLookProfileLabel => Text["settings.carrier.lookProfile.label"];
-
-    /// <summary>Help text of the look profile selector.</summary>
-    public string CarrierLookProfileHelp => Text["settings.carrier.lookProfile.help"];
-
-    /// <summary>Label of the T1/TLS-TCP flow window field.</summary>
+    /// <summary>Label of the TLS-TCP flow window field.</summary>
     public string CarrierWindowLabel => Text["settings.carrier.window.label"];
 
-    /// <summary>Help text of the T1/TLS-TCP flow window field.</summary>
+    /// <summary>Help text of the TLS-TCP flow window field.</summary>
     public string CarrierWindowHelp => Text["settings.carrier.window.help"];
 
     /// <summary>Label of the tcpFallback selector.</summary>
@@ -392,7 +426,7 @@ public sealed class SettingsPageViewModel : PageViewModel
                 return string.Empty;
             }
 
-            if (state.FastTcpRawConfigured && state.Profile != QuicStreamProfile.StreamCoreV1)
+            if (state.FastTcpRawConfigured && state.Profile != QuicStreamProfile.StreamCore)
             {
                 return Text["settings.carrier.hint.rawProfile"];
             }
@@ -402,7 +436,7 @@ public sealed class SettingsPageViewModel : PageViewModel
                 return Text["settings.carrier.hint.strayFastTcpFallback"];
             }
 
-            if (state.Profile == QuicStreamProfile.StreamCoreV1)
+            if (state.Profile == QuicStreamProfile.StreamCore)
             {
                 if (state.FastTcpRawConfigured && state.FastTcpFallback == true && !state.TcpFallbackEnabled)
                 {
@@ -419,14 +453,8 @@ public sealed class SettingsPageViewModel : PageViewModel
                 return Text["settings.carrier.hint.tlsBackendProfile"];
             }
 
-            if (state.LookProfile != QuicStreamLookProfile.Default && state.Profile != QuicStreamProfile.Http3Exit)
-            {
-                return Text["settings.carrier.hint.lookProfileProfile"];
-            }
-
             if (state.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes
-                && (state.Profile == QuicStreamProfile.Http3Exit
-                    || (state.Profile == QuicStreamProfile.StreamCoreV1 && !state.TcpFallbackEnabled)))
+                && state.Profile == QuicStreamProfile.StreamCore && !state.TcpFallbackEnabled)
             {
                 return Text["settings.carrier.hint.windowProfile"];
             }
@@ -441,11 +469,9 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Localized options for the carrier profile selector.</summary>
     public IReadOnlyList<CarrierOption> CarrierProfileOptions => _carrierProfileOptions;
 
-    /// <summary>Localized options for the StreamCoreV1 TLS backend selector.</summary>
+    /// <summary>Localized options for the StreamCore TLS backend selector.</summary>
     public IReadOnlyList<CarrierOption> CarrierTlsBackendOptions => _carrierTlsBackendOptions;
 
-    /// <summary>Localized options for the HTTP/3 look selector.</summary>
-    public IReadOnlyList<CarrierOption> CarrierLookProfileOptions => _carrierLookProfileOptions;
 
     /// <summary>Localized options for the tcpFallback selector.</summary>
     public IReadOnlyList<CarrierOption> CarrierTcpFallbackOptions => _carrierTcpFallbackOptions;
@@ -477,18 +503,6 @@ public sealed class SettingsPageViewModel : PageViewModel
             if (_carrierState is not { } state || value is null || TlsBackendKey(state.TlsBackend) == value.Key)
                 return;
             ChangeTlsBackend(value.Key);
-        }
-    }
-
-    /// <summary>Currently selected HTTP/3 look profile option.</summary>
-    public CarrierOption? SelectedCarrierLookProfile
-    {
-        get => FindOption(_carrierLookProfileOptions, _carrierState is { } s ? LookProfileKey(s.LookProfile) : null);
-        set
-        {
-            if (_carrierState is not { } state || value is null || LookProfileKey(state.LookProfile) == value.Key)
-                return;
-            ChangeLookProfile(value.Key);
         }
     }
 
@@ -533,21 +547,18 @@ public sealed class SettingsPageViewModel : PageViewModel
     }
 
     /// <summary>Whether the TLS backend selector accepts edits for the current profile.</summary>
-    public bool IsCarrierTlsBackendEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCoreV1 };
-
-    /// <summary>Whether the look profile selector accepts edits for the current profile.</summary>
-    public bool IsCarrierLookProfileEnabled => _carrierState is { Profile: QuicStreamProfile.Http3Exit };
+    public bool IsCarrierTlsBackendEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCore };
 
     /// <summary>Whether the tcpFallback selector accepts edits for the current profile.</summary>
-    public bool IsCarrierTcpFallbackEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCoreV1 };
+    public bool IsCarrierTcpFallbackEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCore };
 
-    /// <summary>Whether the T1/TLS-TCP flow window applies to the current profile and fallback selection.</summary>
+    /// <summary>Whether the TLS-TCP flow window applies to the current profile and fallback selection.</summary>
     public bool IsCarrierWindowEnabled => _carrierState is { } state
-        && (state.Profile == QuicStreamProfile.TlsTcpV1 || state.TcpFallbackEnabled);
+        && (state.Profile == QuicStreamProfile.TlsTcp || state.TcpFallbackEnabled);
 
-    /// <summary>Whether the FastTCP mode selector accepts edits (raw block present on streamCoreV1).</summary>
+    /// <summary>Whether the FastTCP mode selector accepts edits (raw block present on streamCore).</summary>
     public bool IsCarrierFastTcpModeEnabled => _carrierState is
-        { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCoreV1 };
+        { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCore };
 
     /// <summary>Whether the document currently includes a fastTcpRaw block. Toggling creates or removes it only on explicit user action.</summary>
     public bool IsFastTcpRawConfigured
@@ -649,7 +660,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         set => SetRawOptionalString("linuxTunInterface", value, static s => s.LinuxTunInterface);
     }
 
-    /// <summary>Operator-supplied WinDivert DLL path or directory.</summary>
+    /// <summary>Optional WinDivert DLL path or directory; Windows otherwise uses the bundled supply.</summary>
     public string CarrierWinDivertDllPath
     {
         get => RawText(static s => s.WinDivertDllPath);
@@ -759,6 +770,215 @@ public sealed class SettingsPageViewModel : PageViewModel
         && string.Equals(_loadedRuntimeText, _editorText, StringComparison.Ordinal)
         && string.Equals(_loadedRuntimeOptionsKey, CurrentOptionsKey(), StringComparison.Ordinal);
 
+    /// <summary>Heading of the TUN capture card.</summary>
+    public string TunTitle => Text["settings.tun.title"];
+
+    /// <summary>Explains that structured edits change only tun inside the editor document.</summary>
+    public string TunNote => Text["settings.tun.note"];
+
+    /// <summary>Explains full versus split capture and that system DNS takeover cannot be combined with TUN.</summary>
+    public string TunBoundary => Text["settings.tun.boundary"];
+
+    /// <summary>Label for the TUN mode selector.</summary>
+    public string TunModeLabel => Text["settings.tun.mode.label"];
+
+    /// <summary>Help text for the TUN mode selector.</summary>
+    public string TunModeHelp => Text["settings.tun.mode.help"];
+
+    /// <summary>Label for the IPv6 capture switch.</summary>
+    public string TunIncludeIpv6Label => Text["settings.tun.ipv6.label"];
+
+    /// <summary>Help text for the IPv6 capture switch.</summary>
+    public string TunIncludeIpv6Help => Text["settings.tun.ipv6.help"];
+
+    /// <summary>Enabled text of the IPv6 capture switch.</summary>
+    public string TunOnText => Text["common.enabled"];
+
+    /// <summary>Disabled text of the IPv6 capture switch.</summary>
+    public string TunOffText => Text["common.disabled"];
+
+    /// <summary>Label for the split-route text box.</summary>
+    public string TunRoutesLabel => Text["settings.tun.routes.label"];
+
+    /// <summary>Help text for the split-route text box.</summary>
+    public string TunRoutesHelp => Text["settings.tun.routes.help"];
+
+    /// <summary>Label of the apply-routes button.</summary>
+    public string TunApplyRoutesText => Text["settings.tun.routes.apply"];
+
+    /// <summary>Heading of the live TUN status block.</summary>
+    public string TunStatusTitle => Text["settings.tun.status.title"];
+
+    /// <summary>Whether the document can be projected into the structured TUN editor.</summary>
+    public bool HasTunEditor => _tunState is not null;
+
+    /// <summary>Whether the unavailable-editor notice is shown.</summary>
+    public bool ShowTunEditorUnavailable => !HasTunEditor;
+
+    /// <summary>Explains why the structured TUN editor is unavailable.</summary>
+    public string TunEditorUnavailableText => _tunError switch
+    {
+        TunDocumentError.Empty => Text["settings.tun.unavailable.empty"],
+        TunDocumentError.InvalidJson => Text["settings.tun.unavailable.json"],
+        _ => Text["settings.tun.unavailable.shape"],
+    };
+
+    /// <summary>Localized TUN mode choices.</summary>
+    public IReadOnlyList<CarrierOption> TunModeOptions => _tunModeOptions;
+
+    /// <summary>Currently selected TUN mode option.</summary>
+    public CarrierOption? SelectedTunMode
+    {
+        get => FindOption(_tunModeOptions, _tunState is { } state ? TunModeKey(state.Mode) : null);
+        set
+        {
+            if (_tunState is not { } state || value is null || TunModeKey(state.Mode) == value.Key)
+            {
+                return;
+            }
+            ChangeTunMode(value.Key);
+        }
+    }
+
+    /// <summary>Whether the IPv6 switch applies for the current TUN mode.</summary>
+    public bool IsTunIncludeIpv6Enabled => _tunState is { Mode: TunMode.Split or TunMode.Full };
+
+    /// <summary>Whether the split routes text box applies for the current TUN mode.</summary>
+    public bool IsTunRoutesEnabled => _tunState is { Mode: TunMode.Split };
+
+    /// <summary>Whether IPv6 capture is enabled in the edited tun section.</summary>
+    public bool TunIncludeIpv6
+    {
+        get => _tunState?.IncludeIpv6 ?? false;
+        set
+        {
+            if (_tunState is not { } state || state.Mode == TunMode.Disabled || state.IncludeIpv6 == value)
+            {
+                return;
+            }
+            ApplyTunEdit(tun =>
+            {
+                tun["mode"] = TunModeKey(state.Mode);
+                if (value)
+                {
+                    tun["includeIpv6"] = true;
+                }
+                else
+                {
+                    tun.Remove("includeIpv6");
+                }
+            });
+        }
+    }
+
+    /// <summary>Editable split route draft, one CIDR prefix per line or comma-separated; applied with the apply command.</summary>
+    public string TunRoutesText
+    {
+        get => _tunRoutesText;
+        set
+        {
+            if (SetProperty(ref _tunRoutesText, value ?? string.Empty))
+            {
+                ApplyTunRoutesCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    /// <summary>Writes the draft routes into the tun section as the split route list.</summary>
+    public void ApplyTunRoutes()
+    {
+        if (_tunState is not { Mode: TunMode.Split })
+        {
+            return;
+        }
+        ApplyTunEdit(tun =>
+        {
+            tun["mode"] = "split";
+            JsonArray routes = [];
+            foreach (string route in ParseTunRoutes(_tunRoutesText))
+            {
+                routes.Add(route);
+            }
+            tun["routes"] = routes;
+        });
+        ApplyTunRoutesCommand.RaiseCanExecuteChanged();
+    }
+
+    /// <summary>Live TUN status from the shared runtime, or a description of the next connection's behavior.</summary>
+    public string TunStatusText
+    {
+        get
+        {
+            if (_runtime is null)
+            {
+                return Text["settings.tun.status.noRuntime"];
+            }
+            DesktopRuntimeSnapshot snapshot = _runtime.Snapshot;
+            DesktopRuntimeTun? tun = snapshot.Tun;
+            if (tun is null)
+            {
+                if (snapshot.State == DesktopRuntimeState.Connected)
+                {
+                    return Text["settings.tun.status.notEnabled"];
+                }
+                return snapshot.Configuration is { TunMode: not TunMode.Disabled }
+                    ? Text["settings.tun.status.configured"]
+                    : Text["settings.tun.status.notConnected"];
+            }
+            if (!tun.Enabled)
+            {
+                return Text["settings.tun.status.notEnabled"];
+            }
+            if (tun.Active)
+            {
+                return tun.InterfaceName is { Length: > 0 } name
+                    ? Text.Format("settings.tun.status.runningOn", tun.Mode == "full" ? Text["enum.tun.full"] : Text["enum.tun.split"], name)
+                    : Text["settings.tun.status.running"];
+            }
+            return Text["settings.tun.status.notRunning"];
+        }
+    }
+
+    /// <summary>Current or configured TUN mode, address families and the three carried protocols.</summary>
+    public string TunStatusModeText
+    {
+        get
+        {
+            DesktopRuntimeTun? live = _runtime?.Snapshot.Tun is { Enabled: true } value ? value : null;
+            TunMode mode = live is not null
+                ? live.Mode == "full" ? TunMode.Full : TunMode.Split
+                : _tunState?.Mode ?? TunMode.Disabled;
+            if (mode == TunMode.Disabled)
+            {
+                return Text.Format("settings.tun.status.modeDisabled", EnumText.ForTunMode(Text, TunMode.Disabled));
+            }
+            bool ipv6 = live?.IncludeIpv6 ?? _tunState?.IncludeIpv6 ?? false;
+            string families = ipv6 ? "IPv4 + IPv6" : "IPv4";
+            return Text.Format("settings.tun.status.mode", EnumText.ForTunMode(Text, mode), families, "TCP + UDP + ICMP");
+        }
+    }
+
+    /// <summary>Runtime-reported TUN error or stop reason, localized when a catalog entry exists; empty when none is reported.</summary>
+    public string TunRuntimeDetailText
+    {
+        get
+        {
+            if (_runtime?.Snapshot.Tun is not { Enabled: true } tun || string.IsNullOrWhiteSpace(tun.Message))
+            {
+                return string.Empty;
+            }
+            return tun.ErrorCode is { Length: > 0 } code && AppLocalizerCatalog.Texts.ContainsKey(code)
+                ? Text[code]
+                : tun.Message;
+        }
+    }
+
+    /// <summary>Whether a runtime-reported TUN detail is visible.</summary>
+    public bool HasTunRuntimeDetail => TunRuntimeDetailText.Length > 0;
+
+    /// <summary>Whether the runtime currently reports TUN as active.</summary>
+    public bool IsTunRuntimeActive => _runtime?.Snapshot.Tun is { Active: true };
+
     /// <summary>Heading of the runtime loading options card.</summary>
     public string OptionsTitle => Text["settings.options.title"];
 
@@ -823,6 +1043,95 @@ public sealed class SettingsPageViewModel : PageViewModel
         set => SetOptionPath(ref _ruleSetStorePath, value, nameof(RuleSetStorePath));
     }
 
+    /// <summary>Label for the optional system DNS takeover switch.</summary>
+    public string SystemDnsLabel => Text["settings.options.systemDns.label"];
+
+    /// <summary>Help text explaining that system DNS takeover is off by default and changes OS DNS settings.</summary>
+    public string SystemDnsHelp => Text["settings.options.systemDns.help"];
+
+    /// <summary>On-state text for the system DNS switch.</summary>
+    public string SystemDnsOnText => Text["common.enabled"];
+
+    /// <summary>Off-state text for the system DNS switch.</summary>
+    public string SystemDnsOffText => Text["common.disabled"];
+
+    /// <summary>Whether to request system DNS takeover when the next connection starts. Off by default.</summary>
+    public bool SystemDnsEnabled
+    {
+        get => _systemDnsEnabled;
+        set
+        {
+            if (!SetProperty(ref _systemDnsEnabled, value)) return;
+            OnAllPropertiesChanged();
+            LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    /// <summary>Label for the system DNS state directory.</summary>
+    public string SystemDnsStateDirectoryLabel => Text["settings.options.systemDns.stateDir.label"];
+
+    /// <summary>Help text for the system DNS state directory.</summary>
+    public string SystemDnsStateDirectoryHelp => Text["settings.options.systemDns.stateDir.help"];
+
+    /// <summary>Optional directory for the system DNS lock and recovery journal; blank uses the application-data default.</summary>
+    public string SystemDnsStateDirectory
+    {
+        get => _systemDnsStateDirectory;
+        set => SetOptionPath(ref _systemDnsStateDirectory, value, nameof(SystemDnsStateDirectory));
+    }
+
+    /// <summary>Label for the optional Windows network-interface name.</summary>
+    public string SystemDnsInterfaceLabel => Text["settings.options.systemDns.interface.label"];
+
+    /// <summary>Help text for the Windows network-interface name.</summary>
+    public string SystemDnsInterfaceHelp => Text["settings.options.systemDns.interface.help"];
+
+    /// <summary>Optional Windows interface name; blank selects the active default-route interface.</summary>
+    public string SystemDnsInterface
+    {
+        get => _systemDnsInterface;
+        set => SetOptionText(ref _systemDnsInterface, value, nameof(SystemDnsInterface));
+    }
+
+    /// <summary>Label for the required macOS network-service name.</summary>
+    public string SystemDnsServiceLabel => Text["settings.options.systemDns.service.label"];
+
+    /// <summary>Help text for the macOS network-service name.</summary>
+    public string SystemDnsServiceHelp => Text["settings.options.systemDns.service.help"];
+
+    /// <summary>macOS enabled network-service name; required for system DNS takeover on macOS.</summary>
+    public string SystemDnsService
+    {
+        get => _systemDnsService;
+        set => SetOptionText(ref _systemDnsService, value, nameof(SystemDnsService));
+    }
+
+    /// <summary>Label for the optional TUN interface name.</summary>
+    public string TunInterfaceLabel => Text["settings.options.tun.interface.label"];
+
+    /// <summary>Help text for the optional TUN interface name.</summary>
+    public string TunInterfaceHelp => Text["settings.options.tun.interface.help"];
+
+    /// <summary>Optional TUN interface name; blank selects the platform default (Lingran on Windows).</summary>
+    public string TunInterface
+    {
+        get => _tunInterface;
+        set => SetOptionText(ref _tunInterface, value, nameof(TunInterface));
+    }
+
+    /// <summary>Label for the TUN route journal directory.</summary>
+    public string TunStateDirectoryLabel => Text["settings.options.tun.stateDir.label"];
+
+    /// <summary>Help text for the TUN route journal directory.</summary>
+    public string TunStateDirectoryHelp => Text["settings.options.tun.stateDir.help"];
+
+    /// <summary>Optional directory for the durable TUN route journal; blank uses LocalApplicationData/Lingran/tun.</summary>
+    public string TunStateDirectory
+    {
+        get => _tunStateDirectory;
+        set => SetOptionPath(ref _tunStateDirectory, value, nameof(TunStateDirectory));
+    }
+
     /// <summary>Whether one or more runtime option paths are not absolute.</summary>
     public bool HasOptionsError => _invalidOptionsKey.Length > 0;
 
@@ -878,6 +1187,7 @@ public sealed class SettingsPageViewModel : PageViewModel
             _state = SettingsValidationState.NotValidated;
             _diagnostics = Array.Empty<ConfigDiagnostic>();
             RefreshCarrierEditor();
+            RefreshTunEditor();
             NotifyValidationStateChanged();
         }
     }
@@ -897,6 +1207,91 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Whether a file error is visible.</summary>
     public bool HasFileError => _fileError is not null;
+
+    /// <summary>Heading of the configuration import card.</summary>
+    public string ImportTitle => Text["settings.import.title"];
+
+    /// <summary>Import card explanation covering local validation, size, UTF-8 and credential boundaries.</summary>
+    public string ImportNote => Text["settings.import.note"];
+
+    /// <summary>Label of the system file picker import action.</summary>
+    public string ImportPickFileText => Text["settings.import.pickFile"];
+
+    /// <summary>Label of the clipboard import action.</summary>
+    public string ImportPasteClipboardText => Text["settings.import.pasteClipboard"];
+
+    /// <summary>Localized title passed to the system file picker dialog.</summary>
+    public string ImportDialogTitle => Text["settings.import.pickFile"];
+
+    /// <summary>Localized JSON filter name passed to the system file picker.</summary>
+    public string ImportFileFilterName => Text["settings.file.filterName"];
+
+    /// <summary>Whether a candidate document has a validation preview.</summary>
+    public bool HasImportPreview => _importPreview is not null;
+
+    /// <summary>Whether the preview passed strict schema validation.</summary>
+    public bool ImportPreviewValid => _importPreview is { IsValid: true };
+
+    /// <summary>Whether the preview was rejected by strict schema validation.</summary>
+    public bool ImportPreviewInvalid => _importPreview is { IsValid: false };
+
+    /// <summary>Localized preview headline for the current candidate.</summary>
+    public string ImportPreviewTitle => _importPreview switch
+    {
+        { IsValid: true } => Text["settings.import.previewTitle.valid"],
+        { } preview => Text.Format("settings.import.previewTitle.invalid", preview.Diagnostics.Count),
+        _ => string.Empty,
+    };
+
+    /// <summary>Non-secret preview of the candidate document's validated summary.</summary>
+    public string ImportPreviewSummary => _importPreview is { IsValid: true, Summary: { } summary }
+        ? ConfigSummaryText.SettingsSummaryBody(Text, summary)
+        : string.Empty;
+
+    /// <summary>Source label for the current candidate (file name or clipboard).</summary>
+    public string ImportPreviewSourceText => _importPreview is null
+        ? string.Empty
+        : Text.Format("settings.import.source", CurrentImportSourceName);
+
+    /// <summary>Localized rows for the rejected candidate's fixed diagnostics.</summary>
+    public IReadOnlyList<SettingsDiagnosticRow> ImportDiagnosticRows => _importPreview is { IsValid: false } preview
+        ? preview.Diagnostics.Select(ToDiagnosticRow).ToArray()
+        : Array.Empty<SettingsDiagnosticRow>();
+
+    /// <summary>Whether the rejected candidate has diagnostics to show.</summary>
+    public bool HasImportDiagnostics => _importPreview is { IsValid: false, Diagnostics.Count: > 0 };
+
+    /// <summary>Scope and credential-boundary note shown beside the import actions.</summary>
+    public string ImportSafetyNote => Text["settings.import.safety"];
+
+    /// <summary>Confirmation button label; only enabled for a valid preview.</summary>
+    public string ImportConfirmText => Text["settings.import.confirm"];
+
+    /// <summary>Label of the discard-preview action.</summary>
+    public string ImportDiscardText => Text["settings.import.discard"];
+
+    /// <summary>Whether the confirmed import will replace the editor with the validated candidate.</summary>
+    public bool CanConfirmImport => ImportPreviewValid && _importCandidate is not null;
+
+    /// <summary>Whether an import read or input error is visible.</summary>
+    public bool HasImportError => _importSourceError is not null;
+
+    /// <summary>Localized import read or input error.</summary>
+    public string ImportErrorText => _importSourceError is { } error
+        ? ConfigImportErrorText.Describe(Text, error)
+        : string.Empty;
+
+    /// <summary>Whether the last confirmed import notice is visible.</summary>
+    public bool HasImportNotice => _importNotice is not null;
+
+    /// <summary>Localized notice shown after the editor was replaced by a confirmed import.</summary>
+    public string ImportNoticeText => _importNotice is { } notice
+        ? Text.Format("settings.import.confirmed", notice.IsClipboard ? Text["settings.import.source.clipboard"] : notice.Name ?? string.Empty)
+        : string.Empty;
+
+    private string CurrentImportSourceName => _importFromClipboard
+        ? Text["settings.import.source.clipboard"]
+        : _importFileName ?? string.Empty;
 
     /// <summary>The validation lifecycle state for tests and derived presentation.</summary>
     public SettingsValidationState State => _state;
@@ -1044,6 +1439,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         _diagnostics = Array.Empty<ConfigDiagnostic>();
         _loadedFileName = null;
         _fileError = null;
+        ResetImportState();
         NotifyValidationStateChanged();
     }
 
@@ -1079,6 +1475,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         _editorText = result.Text ?? string.Empty;
         OnPropertyChanged(nameof(EditorText));
         RefreshCarrierEditor();
+        RefreshTunEditor();
         NotifyValidationStateChanged();
     }
 
@@ -1088,6 +1485,145 @@ public sealed class SettingsPageViewModel : PageViewModel
         _loadedFileName = null;
         _fileError = ConfigFileError.Unavailable;
         NotifyValidationStateChanged();
+    }
+
+    /// <summary>Opens the platform JSON picker and shows its validation preview without touching the editor.</summary>
+    public async Task ImportFromFileAsync(CancellationToken cancellationToken = default)
+    {
+        ConfigImportDocument result;
+        try
+        {
+            result = await _importPlatform.PickJsonFileAsync(ImportDialogTitle, ImportFileFilterName, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            result = ConfigImportDocument.Fail(ConfigImportSourceError.Generic);
+        }
+
+        HandleImportDocument(result, fromClipboard: false);
+    }
+
+    /// <summary>Reads clipboard text through the platform port and shows its validation preview.</summary>
+    public async Task ImportFromClipboardAsync(CancellationToken cancellationToken = default)
+    {
+        ConfigImportDocument result;
+        try
+        {
+            result = await _importPlatform.ReadClipboardTextAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            result = ConfigImportDocument.Fail(ConfigImportSourceError.Generic);
+        }
+
+        HandleImportDocument(result, fromClipboard: true);
+    }
+
+    /// <summary>Validates candidate text with the existing strict codec and replaces the preview only; the editor stays untouched.</summary>
+    public void PreviewImportText(string? text, string? fileName = null, bool fromClipboard = false)
+    {
+        ConfigImportSourceError error = ConfigImportText.Prepare(text, out string normalized);
+        _importNotice = null;
+        _importFileName = fromClipboard ? null : fileName;
+        _importFromClipboard = fromClipboard;
+        if (error != ConfigImportSourceError.None)
+        {
+            _importSourceError = error;
+            _importPreview = null;
+            _importCandidate = null;
+            NotifyImportStateChanged();
+            return;
+        }
+
+        ClientConfigValidation preview;
+        try
+        {
+            preview = _validation.Validate(normalized);
+        }
+        catch (Exception)
+        {
+            _importSourceError = ConfigImportSourceError.Generic;
+            _importPreview = null;
+            _importCandidate = null;
+            NotifyImportStateChanged();
+            return;
+        }
+
+        _importSourceError = null;
+        _importPreview = preview;
+        _importCandidate = preview.IsValid ? normalized : null;
+        NotifyImportStateChanged();
+    }
+
+    /// <summary>Replaces the editor with the valid preview and validates it so the runtime load action can proceed.</summary>
+    public void ConfirmImport()
+    {
+        if (!CanConfirmImport || _importCandidate is null)
+        {
+            return;
+        }
+
+        string candidate = _importCandidate;
+        (string? Name, bool IsClipboard) notice = (_importFileName, _importFromClipboard);
+        ResetImportState();
+        _fileError = null;
+        EditorText = candidate;
+        Validate();
+        _importNotice = notice;
+        NotifyImportStateChanged();
+    }
+
+    /// <summary>Discards the pending preview without changing the editor content.</summary>
+    public void DiscardImport()
+    {
+        ResetImportState();
+        NotifyImportStateChanged();
+    }
+
+    private void HandleImportDocument(ConfigImportDocument result, bool fromClipboard)
+    {
+        if (!result.IsSuccess)
+        {
+            if (result.Error == ConfigImportSourceError.Cancelled)
+            {
+                return;
+            }
+
+            _importSourceError = result.Error == ConfigImportSourceError.None ? ConfigImportSourceError.Generic : result.Error;
+            _importPreview = null;
+            _importCandidate = null;
+            _importNotice = null;
+            _importFileName = null;
+            _importFromClipboard = fromClipboard;
+            NotifyImportStateChanged();
+            return;
+        }
+
+        PreviewImportText(result.Text, result.FileName, fromClipboard);
+    }
+
+    private void ResetImportState()
+    {
+        _importPreview = null;
+        _importCandidate = null;
+        _importFileName = null;
+        _importFromClipboard = false;
+        _importSourceError = null;
+        _importNotice = null;
+    }
+
+    private void NotifyImportStateChanged()
+    {
+        OnAllPropertiesChanged();
+        ConfirmImportCommand.RaiseCanExecuteChanged();
     }
 
     private async Task LoadIntoRuntimeAsync()
@@ -1122,6 +1658,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     {
         OnAllPropertiesChanged();
         LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
+        ConfirmImportCommand.RaiseCanExecuteChanged();
     }
 
     private void OnRuntimeStateChanged()
@@ -1132,13 +1669,17 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     private void SetOptionPath(ref string field, string? value, string propertyName)
     {
-        if (!SetProperty(ref field, value ?? string.Empty, propertyName))
-        {
-            return;
-        }
-
+        if (!SetProperty(ref field, value ?? string.Empty, propertyName)) return;
         string invalid = FindInvalidOptionsKey();
         _invalidOptionsKey = invalid;
+        OnAllPropertiesChanged();
+        LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
+    }
+
+    private void SetOptionText(ref string field, string? value, string propertyName)
+    {
+        if (!SetProperty(ref field, value ?? string.Empty, propertyName)) return;
+        _invalidOptionsKey = FindInvalidOptionsKey();
         OnAllPropertiesChanged();
         LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
     }
@@ -1149,7 +1690,31 @@ public sealed class SettingsPageViewModel : PageViewModel
         if (invalid.Length == 0) invalid = InvalidOptionKey("dnsTrustRoot", _dnsTrustRootPath);
         if (invalid.Length == 0) invalid = InvalidOptionKey("secretFileRoot", _secretFileRoot);
         if (invalid.Length == 0) invalid = InvalidOptionKey("ruleSetStore", _ruleSetStorePath);
+        if (invalid.Length == 0) invalid = InvalidOptionKey("systemDnsStateDir", _systemDnsStateDirectory);
+        if (invalid.Length == 0) invalid = InvalidOptionKey("tunStateDir", _tunStateDirectory);
+        if (invalid.Length == 0) invalid = InvalidInterfaceKey(_tunInterface);
         return invalid;
+    }
+
+    private static string InvalidInterfaceKey(string value)
+    {
+        string candidate = value.Trim();
+        if (candidate.Length == 0)
+        {
+            return string.Empty;
+        }
+        if (candidate.Length > 127)
+        {
+            return "tunInterface";
+        }
+        foreach (char item in candidate)
+        {
+            if (char.IsWhiteSpace(item) || char.IsControl(item) || item is '|' or '/')
+            {
+                return "tunInterface";
+            }
+        }
+        return string.Empty;
     }
 
     private static string InvalidOptionKey(string fieldKey, string value)
@@ -1178,6 +1743,9 @@ public sealed class SettingsPageViewModel : PageViewModel
         "dnsTrustRoot" => "settings.options.dnsTrustRoot.label",
         "secretFileRoot" => "settings.options.secretFileRoot.label",
         "ruleSetStore" => "settings.options.ruleSetStore.label",
+        "systemDnsStateDir" => "settings.options.systemDns.stateDir.label",
+        "tunStateDir" => "settings.options.tun.stateDir.label",
+        "tunInterface" => "settings.options.tun.interface.label",
         _ => "settings.options.title",
     };
 
@@ -1187,6 +1755,12 @@ public sealed class SettingsPageViewModel : PageViewModel
         DnsTrustRootPath = NullIfBlank(_dnsTrustRootPath),
         SecretFileRoot = NullIfBlank(_secretFileRoot),
         RuleSetStorePath = NullIfBlank(_ruleSetStorePath),
+        EnableSystemDns = _systemDnsEnabled,
+        SystemDnsStateDirectory = NullIfBlank(_systemDnsStateDirectory),
+        SystemDnsInterface = NullIfBlank(_systemDnsInterface),
+        SystemDnsService = NullIfBlank(_systemDnsService),
+        TunInterface = NullIfBlank(_tunInterface),
+        TunStateDirectory = NullIfBlank(_tunStateDirectory),
     };
 
     private string CurrentOptionsKey() => string.Join(
@@ -1194,7 +1768,13 @@ public sealed class SettingsPageViewModel : PageViewModel
         _trustRootPath.Trim(),
         _dnsTrustRootPath.Trim(),
         _secretFileRoot.Trim(),
-        _ruleSetStorePath.Trim());
+        _ruleSetStorePath.Trim(),
+        _systemDnsEnabled ? "1" : "0",
+        _systemDnsStateDirectory.Trim(),
+        _systemDnsInterface.Trim(),
+        _systemDnsService.Trim(),
+        _tunInterface.Trim(),
+        _tunStateDirectory.Trim());
 
     private static string? NullIfBlank(string value)
     {
@@ -1206,27 +1786,126 @@ public sealed class SettingsPageViewModel : PageViewModel
     protected override void OnLanguageChangedCore()
     {
         RebuildCarrierOptions();
+        RebuildTunOptions();
+        OnAllPropertiesChanged();
         base.OnLanguageChangedCore();
+    }
+
+    private void RebuildTunOptions()
+    {
+        _tunModeOptions =
+        [
+            new("disabled", Text["enum.tun.disabled"]),
+            new("split", Text["enum.tun.split"]),
+            new("full", Text["enum.tun.full"]),
+        ];
+    }
+
+    private static string TunModeKey(TunMode mode) => mode switch
+    {
+        TunMode.Full => "full",
+        TunMode.Split => "split",
+        _ => "disabled",
+    };
+
+    private void RefreshTunEditor()
+    {
+        if (TunSettingsDocument.TryRead(_editorText, out TunDocumentState? state, out TunDocumentError error))
+        {
+            _tunState = state;
+            _tunError = TunDocumentError.None;
+            _tunRoutesText = state is null ? string.Empty : string.Join("\n", state.Routes);
+        }
+        else
+        {
+            _tunState = null;
+            _tunError = error;
+            _tunRoutesText = string.Empty;
+        }
+        ApplyTunRoutesCommand.RaiseCanExecuteChanged();
+    }
+
+    private static IEnumerable<string> ParseTunRoutes(string text)
+    {
+        string[] parts = text.Split([',', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (string part in parts)
+        {
+            if (part.Length > 0)
+            {
+                yield return part;
+            }
+        }
+    }
+
+    private void ChangeTunMode(string key)
+    {
+        if (_tunState is not { } state)
+        {
+            return;
+        }
+        bool ipv6 = state.IncludeIpv6;
+        ApplyTunEdit(tun =>
+        {
+            if (key == "disabled")
+            {
+                tun["mode"] = "disabled";
+                tun.Remove("includeIpv6");
+                tun.Remove("routes");
+                return;
+            }
+            if (key == "full")
+            {
+                tun["mode"] = "full";
+                tun.Remove("routes");
+            }
+            else
+            {
+                tun["mode"] = "split";
+                JsonArray routes = [];
+                foreach (string route in ParseTunRoutes(_tunRoutesText))
+                {
+                    routes.Add(route);
+                }
+                tun["routes"] = routes;
+            }
+            if (ipv6)
+            {
+                tun["includeIpv6"] = true;
+            }
+            else
+            {
+                tun.Remove("includeIpv6");
+            }
+        });
+    }
+
+    private void ApplyTunEdit(Action<JsonObject> edit)
+    {
+        if (!TunSettingsDocument.TryEdit(_editorText, edit, out string updated))
+        {
+            return;
+        }
+        if (string.Equals(updated, _editorText, StringComparison.Ordinal))
+        {
+            RefreshTunEditor();
+            OnAllPropertiesChanged();
+            return;
+        }
+        EditorText = updated;
     }
 
     private void RebuildCarrierOptions()
     {
         _carrierProfileOptions =
         [
-            new("streamCoreV1", Text["enum.carrier.profile.streamCoreV1"]),
-            new("tlsTcpV1", Text["enum.carrier.profile.tlsTcpV1"]),
-            new("http3Exit", Text["enum.carrier.profile.http3Exit"]),
+            new("streamCore", Text["enum.carrier.profile.streamCore"]),
+            new("tlsTcp", Text["enum.carrier.profile.tlsTcp"]),
         ];
         _carrierTlsBackendOptions =
         [
             new("auto", Text["enum.carrier.tlsBackend.auto"]),
             new("platform", Text["enum.carrier.tlsBackend.platform"]),
             new("portable", Text["enum.carrier.tlsBackend.portable"]),
-        ];
-        _carrierLookProfileOptions =
-        [
-            new("default", Text["enum.carrier.lookProfile.default"]),
-            new("u2Look", Text["enum.carrier.lookProfile.u2Look"]),
         ];
         _carrierTcpFallbackOptions =
         [
@@ -1252,9 +1931,8 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     private static string ProfileKey(QuicStreamProfile profile) => profile switch
     {
-        QuicStreamProfile.TlsTcpV1 => "tlsTcpV1",
-        QuicStreamProfile.Http3Exit => "http3Exit",
-        _ => "streamCoreV1",
+        QuicStreamProfile.TlsTcp => "tlsTcp",
+        _ => "streamCore",
     };
 
     private static string TlsBackendKey(QuicStreamTlsBackend backend) => backend switch
@@ -1263,9 +1941,6 @@ public sealed class SettingsPageViewModel : PageViewModel
         QuicStreamTlsBackend.Portable => "portable",
         _ => "auto",
     };
-
-    private static string LookProfileKey(QuicStreamLookProfile profile) =>
-        profile == QuicStreamLookProfile.U2Look ? "u2Look" : "default";
 
     private static string TcpFallbackKey(bool? value) => value switch
     {
@@ -1321,12 +1996,8 @@ public sealed class SettingsPageViewModel : PageViewModel
         ApplyCarrierEdit(quic =>
         {
             quic["profile"] = key;
-            if (key != "http3Exit")
-            {
-                quic.Remove("lookProfile");
-            }
 
-            if (key == "streamCoreV1")
+            if (key == "streamCore")
             {
                 return;
             }
@@ -1334,16 +2005,12 @@ public sealed class SettingsPageViewModel : PageViewModel
             quic.Remove("tlsBackend");
             quic.Remove("tcpFallback");
             quic.Remove("fastTcpFallback");
-            if (key == "http3Exit")
-            {
-                quic.Remove("tlsTcpFlowWindowBytes");
-            }
         });
     }
 
     private void ChangeTlsBackend(string key)
     {
-        if (_carrierState is not { Profile: QuicStreamProfile.StreamCoreV1 })
+        if (_carrierState is not { Profile: QuicStreamProfile.StreamCore })
         {
             return;
         }
@@ -1361,29 +2028,9 @@ public sealed class SettingsPageViewModel : PageViewModel
         });
     }
 
-    private void ChangeLookProfile(string key)
-    {
-        if (_carrierState is not { Profile: QuicStreamProfile.Http3Exit })
-        {
-            return;
-        }
-
-        ApplyCarrierEdit(quic =>
-        {
-            if (key == "default")
-            {
-                quic.Remove("lookProfile");
-            }
-            else
-            {
-                quic["lookProfile"] = "u2Look";
-            }
-        });
-    }
-
     private void ChangeTcpFallback(string key)
     {
-        if (_carrierState is not { Profile: QuicStreamProfile.StreamCoreV1 })
+        if (_carrierState is not { Profile: QuicStreamProfile.StreamCore })
         {
             return;
         }
@@ -1408,7 +2055,7 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     private void ChangeFastTcpMode(string key)
     {
-        if (_carrierState is not { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCoreV1 })
+        if (_carrierState is not { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCore })
         {
             return;
         }
@@ -1568,6 +2215,23 @@ internal static class ConfigFileErrorText
         ConfigFileError.NotUtf8 => text["settings.file.error.not_utf8"],
         ConfigFileError.Unavailable => text["settings.file.error.unavailable"],
         ConfigFileError.Generic => text.Format("settings.file.error.generic", text["settings.file.error.io_error"]),
+        _ => string.Empty,
+    };
+}
+
+internal static class ConfigImportErrorText
+{
+    public static string Describe(AppLocalizer text, ConfigImportSourceError error) => error switch
+    {
+        ConfigImportSourceError.EmptyClipboard => text["settings.import.error.emptyClipboard"],
+        ConfigImportSourceError.EmptyInput => text["settings.import.error.emptyInput"],
+        ConfigImportSourceError.TooLarge => text["settings.file.error.too_large"],
+        ConfigImportSourceError.NotUtf8 => text["settings.file.error.not_utf8"],
+        ConfigImportSourceError.NotFound => text["settings.file.error.not_found"],
+        ConfigImportSourceError.AccessDenied => text["settings.file.error.access_denied"],
+        ConfigImportSourceError.IoError => text["settings.file.error.io_error"],
+        ConfigImportSourceError.Unavailable => text["settings.import.error.unavailable"],
+        ConfigImportSourceError.Generic => text["settings.import.error.generic"],
         _ => string.Empty,
     };
 }

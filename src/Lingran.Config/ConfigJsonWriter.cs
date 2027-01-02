@@ -44,11 +44,6 @@ internal static class ConfigJsonWriter
                 writer.WritePropertyName("quicStream");
                 WriteServerQuicStream(writer, config.QuicStream);
             }
-            if (config.L3 is not null)
-            {
-                writer.WritePropertyName("l3");
-                WriteServerL3(writer, config.L3);
-            }
 
             writer.WriteEndObject();
         }
@@ -100,11 +95,6 @@ internal static class ConfigJsonWriter
             {
                 writer.WritePropertyName("quicStream");
                 WriteClientQuicStream(writer, config.QuicStream);
-            }
-            if (config.L3 is not null)
-            {
-                writer.WritePropertyName("l3");
-                WriteClientL3(writer, config.L3);
             }
             writer.WriteEndObject();
         }
@@ -161,6 +151,25 @@ internal static class ConfigJsonWriter
         writer.WriteNumber("maxConcurrentSessions", quicStream.MaxConcurrentSessions);
         writer.WriteNumber("maxConcurrentFlowsPerConnection", quicStream.MaxConcurrentFlowsPerConnection);
         writer.WriteNumber("maxConcurrentFlows", quicStream.MaxConcurrentFlows);
+        if (quicStream.FastTcpRaw is { } raw) WriteServerFastTcpRaw(writer, raw);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteServerFastTcpRaw(Utf8JsonWriter writer, ServerFastTcpRawConfig raw)
+    {
+        writer.WritePropertyName("fastTcpRaw");
+        writer.WriteStartObject();
+        if (raw.Enabled is bool enabled) writer.WriteBoolean("enabled", enabled);
+        if (raw.Port is int port) writer.WriteNumber("port", port);
+        if (raw.ProtocolProfile != FastTcpRawProtocolProfile.LossyWan)
+            writer.WriteString("protocolProfile", raw.ProtocolProfile == FastTcpRawProtocolProfile.Default ? "default" : raw.ProtocolProfile.ToString());
+        if (raw.AdmissionKeyEnv.Length != 0) writer.WriteString("admissionKeyEnv", raw.AdmissionKeyEnv);
+        if (raw.LinuxTunInterface is not null) writer.WriteString("linuxTunInterface", raw.LinuxTunInterface);
+        if (raw.WinDivertDllPath is not null) writer.WriteString("winDivertDllPath", raw.WinDivertDllPath);
+        if (raw.WinDivertFilter is not null) writer.WriteString("winDivertFilter", raw.WinDivertFilter);
+        if (!raw.ValidateOfficialWinDivertSupply) writer.WriteBoolean("validateOfficialWinDivertSupply", false);
+        if (raw.MtuBytes != 1500) writer.WriteNumber("mtuBytes", raw.MtuBytes);
+        if (raw.EnableTcpTimestamps) writer.WriteBoolean("enableTcpTimestamps", true);
         writer.WriteEndObject();
     }
 
@@ -170,8 +179,6 @@ internal static class ConfigJsonWriter
         writer.WriteString("profile", WriteQuicStreamProfile(quicStream.Profile));
         if (quicStream.TlsBackend != QuicStreamTlsBackend.Auto)
             writer.WriteString("tlsBackend", WriteQuicStreamTlsBackend(quicStream.TlsBackend));
-        if (quicStream.LookProfile != QuicStreamLookProfile.Default)
-            writer.WriteString("lookProfile", WriteQuicStreamLookProfile(quicStream.LookProfile));
         if (quicStream.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
             writer.WriteNumber("tlsTcpFlowWindowBytes", quicStream.TlsTcpFlowWindowBytes);
         if (quicStream.TcpFallback is bool tcpFallback)
@@ -179,6 +186,24 @@ internal static class ConfigJsonWriter
         if (quicStream.FastTcpFallback is bool fastTcpFallback)
             writer.WriteBoolean("fastTcpFallback", fastTcpFallback);
         if (quicStream.FastTcpRaw is { } raw) WriteClientFastTcpRaw(writer, raw);
+        if (quicStream.QualityFallback is { } quality) WriteClientQualityFallback(writer, quality);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteClientQualityFallback(Utf8JsonWriter writer, ClientQualityFallbackConfig quality)
+    {
+        writer.WritePropertyName("qualityFallback");
+        writer.WriteStartObject();
+        writer.WriteNumber("windowMs", quality.WindowMs);
+        writer.WriteNumber("lossThreshold", quality.LossThreshold);
+        writer.WriteNumber("minGoodputMbps", quality.MinGoodputMbps);
+        writer.WriteNumber("minDeliveryMbps", quality.MinDeliveryMbps);
+        writer.WriteNumber("ewmaAlpha", quality.EwmaAlpha);
+        writer.WriteNumber("degradedWindows", quality.DegradedWindows);
+        writer.WriteNumber("healthyWindows", quality.HealthyWindows);
+        writer.WriteNumber("initialCooldownSeconds", quality.InitialCooldownSeconds);
+        writer.WriteNumber("cooldownBackoffMultiplier", quality.CooldownBackoffMultiplier);
+        writer.WriteNumber("maxCooldownSeconds", quality.MaxCooldownSeconds);
         writer.WriteEndObject();
     }
 
@@ -186,9 +211,9 @@ internal static class ConfigJsonWriter
     {
         writer.WritePropertyName("fastTcpRaw");
         writer.WriteStartObject();
-        writer.WriteString("coverBaseUri", raw.CoverBaseUri.ToString());
-        writer.WriteString("localAddress", raw.LocalAddress);
-        writer.WriteString("serverAddress", raw.ServerAddress);
+        if (raw.CoverBaseUri is not null) writer.WriteString("coverBaseUri", raw.CoverBaseUri.ToString());
+        if (raw.LocalAddress.Length != 0) writer.WriteString("localAddress", raw.LocalAddress);
+        if (raw.ServerAddress.Length != 0) writer.WriteString("serverAddress", raw.ServerAddress);
         if (raw.ServerPort is int serverPort) writer.WriteNumber("serverPort", serverPort);
         if (raw.LinuxTunInterface is not null) writer.WriteString("linuxTunInterface", raw.LinuxTunInterface);
         if (raw.WinDivertDllPath is not null) writer.WriteString("winDivertDllPath", raw.WinDivertDllPath);
@@ -197,89 +222,21 @@ internal static class ConfigJsonWriter
         if (raw.WinDivertQueueCapacity != 1024) writer.WriteNumber("winDivertQueueCapacity", raw.WinDivertQueueCapacity);
         if (raw.ReceiveBatchSize != 32) writer.WriteNumber("receiveBatchSize", raw.ReceiveBatchSize);
         if (raw.PollMilliseconds != 50) writer.WriteNumber("pollMilliseconds", raw.PollMilliseconds);
-        writer.WriteString("admissionKeyEnv", raw.AdmissionKeyEnv);
+        if (raw.AdmissionKeyEnv.Length != 0) writer.WriteString("admissionKeyEnv", raw.AdmissionKeyEnv);
         if (!string.Equals(raw.BootstrapPath, ClientFastTcpRawConfig.DefaultBootstrapPath, StringComparison.Ordinal))
             writer.WriteString("bootstrapPath", raw.BootstrapPath);
         if (raw.MtuBytes != 1500) writer.WriteNumber("mtuBytes", raw.MtuBytes);
         if (raw.EnableTcpTimestamps) writer.WriteBoolean("enableTcpTimestamps", true);
-        if (raw.ProtocolProfile != FastTcpRawProtocolProfile.Default)
-            writer.WriteString("protocolProfile", raw.ProtocolProfile == FastTcpRawProtocolProfile.LossyWan ? "lossyWan" : raw.ProtocolProfile.ToString());
+        if (raw.ProtocolProfile != FastTcpRawProtocolProfile.LossyWan)
+            writer.WriteString("protocolProfile", raw.ProtocolProfile == FastTcpRawProtocolProfile.Default ? "default" : raw.ProtocolProfile.ToString());
         writer.WriteEndObject();
     }
 
-    private static void WriteClientL3(Utf8JsonWriter writer, ClientL3Config l3)
-    {
-        writer.WriteStartObject();
-        writer.WriteString("nodeId", l3.NodeId);
-        writer.WriteNumber("port", l3.Port);
-        writer.WritePropertyName("capture");
-        writer.WriteStartObject();
-        writer.WriteString("mode", l3.Capture.Mode == L3ClientCaptureMode.Full ? "full" : "split");
-        WriteStringArray(writer, "routes", l3.Capture.Routes);
-        writer.WriteEndObject();
-        if (l3.InterfaceName is not null) writer.WriteString("interfaceName", l3.InterfaceName);
-        writer.WriteNumber("requestedMtu", l3.RequestedMtu);
-        writer.WriteNumber("captureTable", l3.CaptureTable);
-        writer.WriteNumber("bypassRuleBasePriority", l3.BypassRuleBasePriority);
-        writer.WriteNumber("dispatchRulePriority", l3.DispatchRulePriority);
-        writer.WriteEndObject();
-    }
-
-    private static void WriteServerL3(Utf8JsonWriter writer, ServerL3Config l3)
-    {
-        writer.WriteStartObject();
-        writer.WriteString("bind", l3.Bind);
-        writer.WriteNumber("port", l3.Port);
-        writer.WriteString("tokenStoreDirectory", l3.TokenStoreDirectory);
-        writer.WritePropertyName("allow");
-        writer.WriteStartArray();
-        foreach (var rule in Enumerate(l3.Allow))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("cidr", rule.Cidr);
-            WriteStringArray(writer, "protocols", rule.Protocols);
-            writer.WritePropertyName("ports");
-            writer.WriteStartArray();
-            foreach (var port in Enumerate(rule.Ports)) writer.WriteNumberValue(port);
-            writer.WriteEndArray();
-            writer.WriteBoolean("anyPorts", rule.AnyPorts);
-            writer.WriteEndObject();
-        }
-        writer.WriteEndArray();
-        writer.WriteString("egressInterface", l3.EgressInterface);
-        writer.WriteString("stateDirectory", l3.StateDirectory);
-        if (l3.TunName is not null) writer.WriteString("tunName", l3.TunName);
-        if (l3.PfAnchorName is not null) writer.WriteString("pfAnchorName", l3.PfAnchorName);
-        writer.WriteString("nftTableName", l3.NftTableName);
-        writer.WriteNumber("routeTable", l3.RouteTable);
-        writer.WriteNumber("rulePriority", l3.RulePriority);
-        writer.WriteBoolean("includeIpv6", l3.IncludeIpv6);
-        writer.WriteString("ipv4Pool", l3.Ipv4Pool);
-        writer.WriteString("ipv4Gateway", l3.Ipv4Gateway);
-        if (l3.Ipv6Pool is not null) writer.WriteString("ipv6Pool", l3.Ipv6Pool);
-        if (l3.Ipv6Gateway is not null) writer.WriteString("ipv6Gateway", l3.Ipv6Gateway);
-        writer.WriteNumber("maxSessions", l3.MaxSessions);
-        writer.WriteNumber("mtu", l3.Mtu);
-        writer.WriteNumber("ttlSeconds", l3.TtlSeconds);
-        if (l3.IpCommandPath is not null) writer.WriteString("ipCommandPath", l3.IpCommandPath);
-        if (l3.NftCommandPath is not null) writer.WriteString("nftCommandPath", l3.NftCommandPath);
-        if (l3.WinDivertDllDirectory is not null) writer.WriteString("winDivertDllDirectory", l3.WinDivertDllDirectory);
-        if (l3.WinDivertExternalIpv4 is not null) writer.WriteString("winDivertExternalIpv4", l3.WinDivertExternalIpv4);
-        if (l3.WinDivertExternalIpv6 is not null) writer.WriteString("winDivertExternalIpv6", l3.WinDivertExternalIpv6);
-        writer.WriteNumber("winDivertUdpIdleSeconds", l3.WinDivertUdpIdleSeconds);
-        writer.WriteNumber("winDivertTcpIdleSeconds", l3.WinDivertTcpIdleSeconds);
-        writer.WriteNumber("winDivertIcmpIdleSeconds", l3.WinDivertIcmpIdleSeconds);
-        writer.WriteNumber("winDivertPortRangeStart", l3.WinDivertPortRangeStart);
-        writer.WriteNumber("winDivertPortRangeEnd", l3.WinDivertPortRangeEnd);
-        writer.WriteNumber("winDivertWfpSublayerWeight", l3.WinDivertWfpSublayerWeight);
-        writer.WriteEndObject();
-    }
 
     private static string WriteQuicStreamProfile(QuicStreamProfile profile) => profile switch
     {
-        QuicStreamProfile.Http3Exit => "http3Exit",
-        QuicStreamProfile.StreamCoreV1 => "streamCoreV1",
-        QuicStreamProfile.TlsTcpV1 => "tlsTcpV1",
+        QuicStreamProfile.StreamCore => "streamCore",
+        QuicStreamProfile.TlsTcp => "tlsTcp",
         _ => profile.ToString(),
     };
 
@@ -291,11 +248,6 @@ internal static class ConfigJsonWriter
         _ => backend.ToString(),
     };
 
-    private static string WriteQuicStreamLookProfile(QuicStreamLookProfile lookProfile) => lookProfile switch
-    {
-        QuicStreamLookProfile.U2Look => "u2Look",
-        _ => lookProfile.ToString(),
-    };
 
     private static void WriteAllowRules(Utf8JsonWriter writer, ImmutableArray<ExitAllowRuleConfig> allow)
     {

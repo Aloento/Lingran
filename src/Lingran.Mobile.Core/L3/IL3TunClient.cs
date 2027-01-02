@@ -7,9 +7,9 @@ public enum L3TunClientState
 {
     /// <summary>The client is configured and ready to accept a tunnel request.</summary>
     Ready,
-    /// <summary>The client is negotiating a lease; the TUN is created in beforeConfirm before CONFIRM.</summary>
+    /// <summary>The client is starting the VPN and creating the platform TUN device.</summary>
     Connecting,
-    /// <summary>The L3 lease is confirmed and the client owns the bound TUN device.</summary>
+    /// <summary>The tunnel is running and the client owns the bound TUN device.</summary>
     Running,
     /// <summary>The tunnel stopped; the TUN device and session resources have been released.</summary>
     Stopped,
@@ -17,19 +17,17 @@ public enum L3TunClientState
     Faulted,
 }
 
-/// <summary>Non-secret status of the shared L3 tunnel client.</summary>
+/// <summary>Non-secret status of a mobile VPN tunnel client.</summary>
 /// <param name="State">Lifecycle state.</param>
 /// <param name="Message">Human-readable detail; never contains credentials or packet payloads.</param>
 public sealed record L3TunClientStatus(L3TunClientState State, string Message);
 
 /// <summary>
-/// Shared seam between platform VPN services and the ts1-quic-l3/1 QUIC client. The
-/// <see cref="L3QuicTunClient"/> adapter owns the real <c>L3QuicClientSession</c> and calls
-/// <c>establishTun</c> from the session's <c>beforeConfirm</c> hook: after OFFER validation while
-/// the lease is still Reserved and before CONFIRM/ACTIVE. The platform callback builds its OS
-/// tunnel from the real <see cref="L3LeaseSnapshot"/> families/MTU/addresses (Android
-/// VpnService.Builder.establish()), wraps the fd in an <see cref="IL3TunDevice"/> and returns it.
-/// Returning normally lets the session confirm; throwing aborts the handshake without CONFIRM.
+/// Shared seam between platform VPN services and the mobile full-tunnel client. The client calls
+/// <c>establishTun</c> with the fixed full-tunnel interface description (dual-stack addresses and
+/// MTU); the platform callback builds its OS tunnel (Android VpnService.Builder.establish()), wraps
+/// the device in an <see cref="IL3TunDevice"/> and returns it. Returning normally lets the client
+/// start packet forwarding; throwing aborts the start.
 /// Ownership contract: if <c>establishTun</c> throws, the platform owns anything it created and
 /// must release it before throwing; if it returns a device and the start later fails, the client
 /// disposes that device before <see cref="StartAsync"/> throws. After a successful StartAsync the
@@ -45,7 +43,7 @@ public interface IL3TunClient : IAsyncDisposable
     /// <summary>Raised after <see cref="Status"/> changes. May fire on a worker thread.</summary>
     event Action<L3TunClientStatus>? StatusChanged;
 
-    /// <summary>Runs the connection handshake and starts moving packets; see the ownership contract on the type.</summary>
+    /// <summary>Starts the VPN and packet forwarding; see the ownership contract on the type.</summary>
     ValueTask StartAsync(
         Func<L3LeaseSnapshot, CancellationToken, ValueTask<IL3TunDevice>> establishTun,
         CancellationToken cancellationToken = default);

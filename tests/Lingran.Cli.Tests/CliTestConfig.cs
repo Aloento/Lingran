@@ -24,7 +24,7 @@ internal static class CliTestConfig
             ["version"] = 1,
             ["localProxy"] = new JsonObject { ["bind"] = "127.0.0.1", ["port"] = port },
             ["nodes"] = new JsonArray(Node(
-                "edge-a", "Edge A", "https://edge-a.example.com:8443/ts1", "edge-a.example.com",
+                "edge-a", "Edge A", "https://edge-a.example.com:8443/lingran", "edge-a.example.com",
                 "environment", EnvironmentNameA)),
             ["pools"] = new JsonArray(pool),
             ["policy"] = new JsonObject { ["defaultPool"] = "primary" },
@@ -38,9 +38,9 @@ internal static class CliTestConfig
             ["version"] = 1,
             ["localProxy"] = new JsonObject { ["bind"] = "127.0.0.1", ["port"] = LocalPort },
             ["nodes"] = new JsonArray(
-                Node("edge-a", "Edge A", "https://edge-a.example.com:8443/ts1", "edge-a.example.com",
+                Node("edge-a", "Edge A", "https://edge-a.example.com:8443/lingran", "edge-a.example.com",
                     "environment", EnvironmentNameA),
-                Node("edge-b", "Edge B", "https://edge-b.example.com:8443/ts1", "edge-b.example.com",
+                Node("edge-b", "Edge B", "https://edge-b.example.com:8443/lingran", "edge-b.example.com",
                     "environment", EnvironmentNameB)),
             ["pools"] = new JsonArray(
                 new JsonObject

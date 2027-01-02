@@ -22,8 +22,7 @@ internal struct OutgoingPacket
 /// </summary>
 internal sealed class StreamSender
 {
-    // Diagnostic override for local/A1 single-variable sweeps (removed once the winning quantum becomes the
-    // documented default): LINGRAN_STREAMCORE_DIAG_PACING_MS selects the pacer quantum in milliseconds.
+    // Diagnostic override: LINGRAN_STREAMCORE_DIAG_PACING_MS selects the pacer quantum in milliseconds.
     private static readonly double DiagnosticPacingQuantumMs = ParseDiagnosticPacingQuantumMs();
 
     private static double ParseDiagnosticPacingQuantumMs()
@@ -147,15 +146,23 @@ internal sealed class StreamSender
     private long _reportRepairTokensMax;
     private const uint MaxUntrustedReportSeqAdvance = 1u << 20;
     private readonly ReportAuthentication _reportAuth;
+    // True for report-authentication-gated sessions until the first authenticated REPORT proves the peer also
+    // entered the post-TLS report-auth phase. No REPORT/HARQ can repair a lost small block before that point, so
+    // partial blocks must keep full base parity. This deliberately outlives EnableReportAuthentication: the peer's
+    // nonce/TLS tail can still be buffered in the sender when the local key is installed, and sealing it after the
+    // local enable with scaled parity (1 row) lets two lost packets deadlock the whole handshake.
+    private bool _reportAuthenticationPending;
     private long _reportAuthenticationFailures;
     private long _reportAuthenticationPreKeyRejections;
     // Opt-in repair-scheduler trace (LINGRAN_STREAMCORE_DIAG_REPAIR=1); default off, diagnostics only.
     private static readonly bool DiagnosticRepairTrace = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_REPAIR"));
     private long _lastRepairTraceUs;
 
-    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, IRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null)
+    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, IRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null,
+        bool reportAuthenticationPending = false)
     {
         _cfg = config ?? throw new ArgumentNullException(nameof(config));
+        _reportAuthenticationPending = reportAuthenticationPending;
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         context.Validate();
@@ -194,19 +201,16 @@ internal sealed class StreamSender
     public long FlowWindowBlockedCount => _flowWindowBlockedCount;
     public int CurrentBaseParityRows => _adaptiveBaseRows;
     public double AdaptiveLossEwma => _adaptiveLossEwma;
-    // On confirmed low-RTT high-loss paths keep the legacy repair pacing (watermark updates and the 0.75*SRTT
-    // retry interval); on other paths use the fixed edffa355 behavior. Minimum RTT is stable across congestion
-    // bursts and HasRtt prevents classifying a high-RTT path before its first RTT sample arrives.
+    // On confirmed low-RTT high-loss paths keep the repair pacing to watermark updates and the 0.75*SRTT retry
+    // interval; elsewhere use the fixed interval. Minimum RTT is stable across congestion bursts, and HasRtt
+    // avoids classifying a path before its first RTT sample arrives.
     private bool UseLegacyLowRttHighLossRepairPacing => _controller is FateRateController fate
         && fate.HasRtt && fate.MinRttUs > 0 && fate.MinRttUs < 80_000 && _adaptiveLossEwma >= _cfg.AdaptiveMidLossBelow;
 
-    // BBR's recovery path uses the shorter hybrid repair retry interval (high-RTT SRTT + one report interval + 5ms,
-    // low-RTT 0.75*SRTT) while keeping the fixed edffa355 watermark behavior. Fate keeps the cond2 rules above
-    // (legacy low-RTT high-loss pacing, full-RTT feedback timeout elsewhere); the two controllers must not share
-    // the same retry interval blindly. Require an observed BBR loss baseline >= 1%: pure zero-loss startup queue
-    // drops (raw 0%/120 reports a baseline of 0.36-0.57%) must keep the full-RTT interval, while 5%/120 random
-    // loss (~2%) and low30 high loss (>=4%) use the shorter BBR interval. This prevents reintroducing the hybrid
-    // HARQ amplification on 0%/120 without affecting Fate.
+    // BBR's recovery path uses the shorter hybrid repair retry interval (high-RTT SRTT + one report interval + 5 ms,
+    // low-RTT 0.75*SRTT) with fixed watermark behavior. Fate keeps the rules above. Require an observed loss
+    // baseline >= 1% so zero-loss startup queue drops keep the full-RTT interval while random loss uses the
+    // shorter interval.
     private const double BbrHybridRetryMinLossBaseline = 0.01;
     private bool BbrUsesShortHybridRepairRetry => _controller is BbrRateController bbr
         && bbr.HasLossBaseline && bbr.LossBaseline >= BbrHybridRetryMinLossBaseline;
@@ -515,10 +519,14 @@ internal sealed class StreamSender
         // steady-state zero-loss blocks keep zero parity and pay no permanent overhead (Brutal is Fixed).
         if (_cfg.AdaptiveParity && _cfg.RateControlMode == RateControlMode.Bbr && baseRows == 0 && _cfg.AdaptiveProbeBaseParityRows > 0 && _controller.IsHighRateRegime)
             baseRows = Math.Min(_cfg.AdaptiveProbeBaseParityRows, _cfg.AdaptiveMaxBaseParityRows);
-        if (_cfg.AdaptiveParity && _cfg.AdaptivePartialBlockParityScaling && baseRows > 0 && dataCount < _cfg.K)
+        if (_cfg.AdaptiveParity && _cfg.AdaptivePartialBlockParityScaling && baseRows > 0 && dataCount < _cfg.K
+            && !_reportAuthenticationPending)
         {
             // A short block has proportionally fewer data symbols to protect. Keep at least one parity row when
             // the full-block policy asked for protection so a single missing symbol still decodes without HARQ.
+            // Until the first authenticated REPORT is accepted, no HARQ repair can be requested, so short blocks
+            // (including TLS/StreamCore admission/nonce handshake tails sealed just after local key installation) keep full base-row
+            // protection instead of scaling parity down toward one row that two losses can erase.
             baseRows = Math.Max(1, (baseRows * dataCount + _cfg.K - 1) / _cfg.K);
         }
         if (baseRows > 0)
@@ -752,6 +760,12 @@ internal sealed class StreamSender
         }
         _lastReportSeq = report.ReportSeq;
         _reportsReceived++;
+        if (authenticationEnabled)
+        {
+            // A verified report with an authenticated tag is proof the peer installed the shared post-TLS key.
+            // Only now are request-driven HARQ repairs possible, so partial-block parity scaling may resume.
+            _reportAuthenticationPending = false;
+        }
         if (endAck)
         {
             _peerEndAcknowledged = true;
@@ -777,9 +791,7 @@ internal sealed class StreamSender
                 if (deltaL >= _cfg.AdaptiveMinDeltaPackets)
                 {
                     // Keep the adaptive loss window anchored at its previous evaluated boundary until enough sequence
-                    // progress accumulated. Resetting it every report made deltaL the per-report packet count (about
-                    // 8 packets at 100 Mbps / 5 ms), so at steady cadence this branch never ran and parity stayed at
-                    // the initial 8 rows forever on A1 even with zero observed loss.
+                    // progress accumulates; resetting every report can leave parity at its initial rows even with no loss.
                     long lost = deltaL - (recvPackets - _prevLossRecvPackets);
                     if (lost < 0) lost = 0;
                     if (lost > deltaL) lost = deltaL;
@@ -1060,7 +1072,7 @@ internal sealed class StreamSender
         if (block is not null && _freeBlocks.Count < MaxPooledBlocks) _freeBlocks.Push(block);
     }
 
-    /// <summary>Called when REPORT authentication is first enabled after TLS/TS1Q establishment. Untrusted bootstrap
+    /// <summary>Called when REPORT authentication is first enabled after TLS/admission establishment. Untrusted bootstrap
     /// reports may have poisoned replay/ack/progress/estimator state; reset all control-plane-derived state while
     /// retaining actual sealed/sent data, slot lifetimes and packet sequence space. Already-released slots cannot be
     /// un-released, so future recovery relies on receiver reports and FEC/HARQ for still-active slots.</summary>
@@ -1086,6 +1098,9 @@ internal sealed class StreamSender
     internal void EnableReportAuthentication(ReadOnlySpan<byte> key)
     {
         _reportAuth.Enable(key);
+        // Keep _reportAuthenticationPending true until the first authenticated REPORT is accepted: any partial
+        // block sealed before that (including a nonce/TLS tail already queued when the key was installed) still
+        // has no authenticated HARQ fallback and keeps full base parity.
         ResetBootstrapControlState();
     }
 

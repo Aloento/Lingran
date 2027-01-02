@@ -12,7 +12,7 @@ public sealed class FastTcpRawCliConfigTests
         JsonObject document = CliTestConfig.SingleNode();
         document["quicStream"] = new JsonObject
         {
-            ["profile"] = "streamCoreV1",
+            ["profile"] = "streamCore",
             ["tcpFallback"] = false,
             ["fastTcpRaw"] = new JsonObject
             {
@@ -37,7 +37,7 @@ public sealed class FastTcpRawCliConfigTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StandardError);
         Assert.Contains("check-config: accepted", result.StandardOutput);
-        Assert.Contains("carrier: StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore over FastTCP raw packet carrier (explicit; no TLS-TCP fallback)", result.StandardOutput);
     }
 
     [Fact]
@@ -49,7 +49,7 @@ public sealed class FastTcpRawCliConfigTests
         using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         using var keyEnv = new CliEnvironmentScope(RawKeyEnv, admissionKey);
         string path = directory.WriteConfig(Document());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
         Assert.Equal(0, result.ExitCode);
@@ -62,7 +62,7 @@ public sealed class FastTcpRawCliConfigTests
     }
 
     [Fact]
-    public async Task Check_secrets_rejects_raw_device_config_for_the_wrong_platform_before_opening_it()
+    public async Task Check_secrets_rejects_unusable_raw_device_config_before_opening_it()
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
         using var directory = new CliTempDirectory();
@@ -77,7 +77,9 @@ public sealed class FastTcpRawCliConfigTests
         raw.Remove("winDivertFilter");
         if (OperatingSystem.IsWindows())
         {
-            raw["linuxTunInterface"] = "tun0";
+            // A wildcard local address cannot derive a narrow client WinDivert filter; composition must reject it
+            // before any native supply or device is opened.
+            raw["localAddress"] = "0.0.0.0";
         }
         else
         {
@@ -85,7 +87,7 @@ public sealed class FastTcpRawCliConfigTests
             raw["winDivertFilter"] = "tcp";
         }
         string path = directory.WriteConfig(document);
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
         Assert.Equal(1, result.ExitCode);
@@ -96,12 +98,36 @@ public sealed class FastTcpRawCliConfigTests
     }
 
     [Fact]
+    public async Task Check_secrets_accepts_windows_bundled_windivert_defaults_without_opening_device()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var directory = new CliTempDirectory();
+        string token = ClientHostTestData.CreateSyntheticToken();
+        string admissionKey = Convert.ToBase64String(Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray());
+        using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
+        using var keyEnv = new CliEnvironmentScope(RawKeyEnv, admissionKey);
+        JsonObject document = Document();
+        JsonObject raw = document["quicStream"]!["fastTcpRaw"]!.AsObject();
+        raw.Remove("linuxTunInterface");
+        raw.Remove("winDivertDllPath");
+        raw.Remove("winDivertFilter");
+        string path = directory.WriteConfig(document);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
+        CliHarnessResult result = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(string.Empty, result.StandardError);
+        Assert.Contains("secrets: resolved", result.StandardOutput);
+        Assert.Contains("composition: accepted", result.StandardOutput);
+    }
+
+    [Fact]
     public async Task Check_secrets_rejects_missing_or_short_raw_admission_key_fail_closed()
     {
         using var directory = new CliTempDirectory();
         string token = ClientHostTestData.CreateSyntheticToken();
         using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         string path = directory.WriteConfig(Document());
         using (new CliEnvironmentScope(RawKeyEnv, null))
         {

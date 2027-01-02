@@ -20,7 +20,7 @@ internal static class V5TestFixture
         var notice = Encoding.UTF8.GetBytes(NoticeText);
         var metadata = Encoding.UTF8.GetBytes(ReleaseMetadataText);
         File.WriteAllBytes(Path.Combine(sourceDirectory, "LICENSE"), license);
-        File.WriteAllBytes(Path.Combine(sourceDirectory, "NOTICE.md"), notice);
+        File.WriteAllBytes(Path.Combine(sourceDirectory, "NOTICE.txt"), notice);
         File.WriteAllBytes(Path.Combine(sourceDirectory, ReleaseMetadataFileName), metadata);
         return new SourceReleasePin(
             ReleaseLabel,

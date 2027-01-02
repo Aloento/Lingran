@@ -1,5 +1,5 @@
 using System.Globalization;
-using Lingran.L3.Hosts;
+
 
 namespace Lingran.ServerHost;
 
@@ -10,7 +10,7 @@ namespace Lingran.ServerHost;
 internal static class ServerServiceCommandLine
 {
     internal const int ServiceCommandTimeoutSeconds = 45;
-    private static IL3CommandRunner CreateRunner() => new L3ProcessCommandRunner(TimeSpan.FromSeconds(ServiceCommandTimeoutSeconds));
+    private static IServiceCommandRunner CreateRunner() => new ServiceProcessCommandRunner(TimeSpan.FromSeconds(ServiceCommandTimeoutSeconds));
 
     internal const string Usage =
         "Usage:\n" +
@@ -259,7 +259,7 @@ internal static class ServerServiceCommandLine
     private static async Task<int> StatusAsync(
         ServerServicePlatform platform, string name, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
-        L3CommandResult result;
+        ServiceCommandResult result;
         if (platform == ServerServicePlatform.Linux)
         {
             var layout = new LinuxSystemdLayout();

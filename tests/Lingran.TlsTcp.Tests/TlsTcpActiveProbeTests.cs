@@ -11,9 +11,8 @@ using Lingran.TlsTcp.Portable;
 namespace Lingran.TlsTcp.Tests;
 
 /// <summary>
-/// Offline active-probe checks against a real T1 listener using the pure-C# portable TLS 1.3 backend and
-/// real loopback TCP sockets. These tests record what an unauthenticated prober can observe; they are not a
-/// C1 capture, a public-Internet measurement or an anti-detection PASS claim.
+/// Offline active-probe checks against a real TLS-TCP listener using the portable TLS 1.3 backend and loopback
+/// TCP sockets. They record what an unauthenticated prober can observe.
 /// </summary>
 public sealed class TlsTcpActiveProbeTests
 {
@@ -80,7 +79,7 @@ public sealed class TlsTcpActiveProbeTests
         int read = await TryReadAsync(network, buffer, timeout.Token);
         string response = read > 0 ? Encoding.ASCII.GetString(buffer, 0, read) : string.Empty;
         Assert.DoesNotContain("HTTP/", response, StringComparison.OrdinalIgnoreCase);
-        Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().HandshakeFailures >= 1, TimeSpan.FromSeconds(5)));
+        Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().HandshakeFailures >= 1, TimeSpan.FromSeconds(5)));
         TlsTcpServerStats stats = server.Server.GetStats();
         Assert.Equal(0, stats.AcceptedSessions);
         Assert.Equal(0, stats.AdmissionFailures);
@@ -89,7 +88,7 @@ public sealed class TlsTcpActiveProbeTests
     }
 
     [Fact]
-    public async Task TLS12_only_probe_is_rejected_by_the_TLS13_listener_before_any_T1_admission()
+    public async Task TLS12_only_probe_is_rejected_by_the_TLS13_listener_before_any_TlsTcp_admission()
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PortableTlsTcpStreamFactory.Instance);
@@ -108,15 +107,17 @@ public sealed class TlsTcpActiveProbeTests
             }, timeout.Token);
         });
         Assert.NotNull(error);
-        Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().HandshakeFailures >= 1, TimeSpan.FromSeconds(5)));
+        Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().HandshakeFailures >= 1, TimeSpan.FromSeconds(5)));
         TlsTcpServerStats stats = server.Server.GetStats();
         Assert.Equal(0, stats.AcceptedSessions);
         Assert.Equal(0, stats.AdmissionFailures);
         Assert.Equal(0, server.Connector.Calls);
     }
 
-    [Fact]
-    public async Task TLS13_client_offering_a_different_ALPN_is_rejected_before_T1_admission()
+    [Theory]
+    [InlineData("http/1.1")]
+    [InlineData("ftp")]
+    public async Task TLS13_client_offering_a_different_ALPN_is_rejected_before_TlsTcp_admission(string offeredAlpn)
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PortableTlsTcpStreamFactory.Instance);
@@ -124,14 +125,47 @@ public sealed class TlsTcpActiveProbeTests
         using TcpClient tcp = await ConnectTcpAsync(server.EndPoint, timeout.Token);
         Exception? error = await Record.ExceptionAsync(async () =>
         {
-            await using Stream tls = await ConnectTlsAsync(tcp, cert, timeout.Token, alpn: "http/1.1");
+            await using Stream tls = await ConnectTlsAsync(tcp, cert, timeout.Token, alpn: offeredAlpn);
         });
         Assert.NotNull(error);
-        Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().HandshakeFailures >= 1, TimeSpan.FromSeconds(5)));
+        Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().HandshakeFailures >= 1, TimeSpan.FromSeconds(5)));
         TlsTcpServerStats stats = server.Server.GetStats();
         Assert.Equal(0, stats.AcceptedSessions);
         Assert.Equal(0, stats.AdmissionFailures);
         Assert.Equal(0, server.Connector.Calls);
+    }
+
+    [Fact]
+    public async Task Default_TLS13_client_offers_and_negotiates_only_standard_h2_alpn()
+    {
+        Assert.Equal("h2", TlsTcpProtocol.Alpn);
+        using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
+        ITlsTcpStreamFactory factory = TlsTcpTestData.RealStreamFactory;
+        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, factory);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using TcpClient tcp = await ConnectTcpAsync(server.EndPoint, timeout.Token);
+        var recording = new RecordingClientStream(tcp.GetStream());
+        Stream tls = await factory.AuthenticateAsClientAsync(recording, new TlsTcpClientAuthenticationOptions
+        {
+            TargetHost = "localhost",
+            TrustRoots = [cert.Root],
+        }, timeout.Token);
+        try
+        {
+            string negotiated = tls switch
+            {
+                SslStream ssl => ssl.NegotiatedApplicationProtocol.ToString(),
+                PortableTls13Stream portable => portable.NegotiatedApplicationProtocol,
+                _ => throw new InvalidOperationException("Unexpected TLS stream type " + tls.GetType().Name + "."),
+            };
+            Assert.Equal("h2", negotiated);
+            string[] offered = ClientHelloAlpnReader.Read(recording.RecordedBytes);
+            Assert.Equal(new[] { "h2" }, offered);
+        }
+        finally
+        {
+            await tls.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -148,7 +182,7 @@ public sealed class TlsTcpActiveProbeTests
         await malformedTls.FlushAsync(timeout.Token);
         byte[] reply = new byte[1];
         int malformedRead = await TryReadAsync(malformedTls, reply, timeout.Token);
-        Assert.True(malformedRead <= 0, "Malformed TS1Q must not receive an acceptance or rejection byte.");
+        Assert.True(malformedRead <= 0, "Malformed StreamCore admission must not receive an acceptance or rejection byte.");
         await DisposeQuietlyAsync(malformedTls);
 
         using TcpClient wrongTcp = await ConnectTcpAsync(server.EndPoint, timeout.Token);
@@ -156,14 +190,14 @@ public sealed class TlsTcpActiveProbeTests
         byte[] request = StreamCoreTlsAdmission.EncodeRequest(new string('A', 43));
         await wrongTls.WriteAsync(request, timeout.Token);
         await wrongTls.FlushAsync(timeout.Token);
-        byte[] rejection = await T1TestData.ReadExactlyAsync(wrongTls, 1, timeout.Token);
+        byte[] rejection = await TlsTcpTestData.ReadExactlyAsync(wrongTls, 1, timeout.Token);
         Assert.Equal(StreamCoreTlsAdmission.Rejected, rejection[0]);
         int afterRejection = await TryReadAsync(wrongTls, reply, timeout.Token);
-        Assert.True(afterRejection <= 0, "A rejected T1 admission must close without further bytes.");
+        Assert.True(afterRejection <= 0, "A rejected TLS-TCP admission must close without further bytes.");
         await DisposeQuietlyAsync(wrongTls);
 
-        Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().AdmissionFailures >= 2, TimeSpan.FromSeconds(5)));
-        Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().ActiveSessions == 0, TimeSpan.FromSeconds(5)));
+        Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().AdmissionFailures >= 2, TimeSpan.FromSeconds(5)));
+        Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().ActiveSessions == 0, TimeSpan.FromSeconds(5)));
         TlsTcpServerStats stats = server.Server.GetStats();
         Assert.Equal(0, stats.AcceptedSessions);
         Assert.Equal(0, stats.FlowsOpened);
@@ -172,7 +206,7 @@ public sealed class TlsTcpActiveProbeTests
     }
 
     [Fact]
-    public async Task Replayed_TS1Q_admission_frame_after_acceptance_is_a_protocol_violation_not_a_second_session()
+    public async Task Replayed_admission_frame_after_acceptance_is_a_protocol_violation_not_a_second_session()
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PortableTlsTcpStreamFactory.Instance);
@@ -182,16 +216,16 @@ public sealed class TlsTcpActiveProbeTests
         byte[] request = StreamCoreTlsAdmission.EncodeRequest(server.Token);
         await tls.WriteAsync(request, timeout.Token);
         await tls.FlushAsync(timeout.Token);
-        byte[] accepted = await T1TestData.ReadExactlyAsync(tls, 1, timeout.Token);
+        byte[] accepted = await TlsTcpTestData.ReadExactlyAsync(tls, 1, timeout.Token);
         Assert.Equal(StreamCoreTlsAdmission.Accepted, accepted[0]);
-        Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().AcceptedSessions == 1, TimeSpan.FromSeconds(5)));
+        Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().AcceptedSessions == 1, TimeSpan.FromSeconds(5)));
 
         await tls.WriteAsync(request, timeout.Token);
         await tls.FlushAsync(timeout.Token);
         int read = await TryReadAsync(tls, new byte[1], timeout.Token);
-        Assert.True(read <= 0, "A replayed TS1Q frame inside the mux must not receive further application bytes.");
+        Assert.True(read <= 0, "A replayed StreamCore admission frame inside the mux must not receive further application bytes.");
         await DisposeQuietlyAsync(tls);
-        Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().ProtocolViolations >= 1, TimeSpan.FromSeconds(5)));
+        Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().ProtocolViolations >= 1, TimeSpan.FromSeconds(5)));
         TlsTcpServerStats stats = server.Server.GetStats();
         Assert.Equal(1, stats.AcceptedSessions);
         Assert.Equal(0, stats.FlowsOpened);
@@ -216,13 +250,13 @@ public sealed class TlsTcpActiveProbeTests
             byte[] request = StreamCoreTlsAdmission.EncodeRequest(server.Token);
             await first.WriteAsync(request, timeout.Token);
             await first.FlushAsync(timeout.Token);
-            byte[] firstAccepted = await T1TestData.ReadExactlyAsync(first, 1, timeout.Token);
+            byte[] firstAccepted = await TlsTcpTestData.ReadExactlyAsync(first, 1, timeout.Token);
             Assert.Equal(StreamCoreTlsAdmission.Accepted, firstAccepted[0]);
             await second.WriteAsync(request, timeout.Token);
             await second.FlushAsync(timeout.Token);
-            byte[] secondAccepted = await T1TestData.ReadExactlyAsync(second, 1, timeout.Token);
+            byte[] secondAccepted = await TlsTcpTestData.ReadExactlyAsync(second, 1, timeout.Token);
             Assert.Equal(StreamCoreTlsAdmission.Accepted, secondAccepted[0]);
-            Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().AcceptedSessions == 2, TimeSpan.FromSeconds(5)));
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().AcceptedSessions == 2, TimeSpan.FromSeconds(5)));
             TlsTcpServerStats stats = server.Server.GetStats();
             Assert.Equal(0, stats.FlowsOpened);
             Assert.Equal(0, server.Connector.Calls);
@@ -233,6 +267,6 @@ public sealed class TlsTcpActiveProbeTests
             if (first is not null) await DisposeQuietlyAsync(first);
             if (second is not null) await DisposeQuietlyAsync(second);
         }
-        Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().ActiveSessions == 0, TimeSpan.FromSeconds(5)));
+        Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().ActiveSessions == 0, TimeSpan.FromSeconds(5)));
     }
 }

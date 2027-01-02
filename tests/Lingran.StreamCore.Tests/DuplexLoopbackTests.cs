@@ -124,7 +124,7 @@ public sealed class DuplexLoopbackTests
         serverT.Inject(MakeData(id, StreamCoreRole.Responder)); // wrong direction (server expects Initiator)
         byte[] wrongVersion = MakeData(id, StreamCoreRole.Initiator); wrongVersion[2] = 99;
         serverT.Inject(wrongVersion);
-        serverT.Inject(new byte[] { 0x54, 0x53 }); // truncated/wrong magic
+        serverT.Inject(new byte[] { 0x4C, 0x52 }); // truncated/wrong magic
         await Task.Delay(100);
         var s = server.GetStats();
         Assert.True(s.RejectedForeignPackets >= 1);
@@ -284,12 +284,9 @@ public sealed class DuplexLoopbackTests
     [Fact]
     public async Task WindowsLoopbackThroughputSmokeAtLeastOneGbpsClass()
     {
-        // This is the Windows-host loopback throughput smoke (the 1 Gbps class and zero
-        // recovery/invalid counters are Windows-runner budgets). Hosted Ubuntu and macOS
-        // runners are not provisioned for that budget: run 53141864976 measured 437.75 Mbps
-        // on Ubuntu and a zero-error-counter assertion failure (expected 0, actual 11) on macOS. Keep the test
-        // active on Windows; platform-independent correctness is covered by the other
-        // DuplexLoopback tests and the network-free fairness/perf runs.
+        // Windows-host loopback throughput smoke (1 Gbps class and zero recovery/invalid counters). Hosted
+        // Linux/macOS runners are not provisioned for this budget; platform-independent correctness is covered
+        // by the other DuplexLoopback tests.
         if (!OperatingSystem.IsWindows()) return;
         var cfg = new ProtocolConfig
         {

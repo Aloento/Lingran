@@ -392,7 +392,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     }
 
     /// <summary>When <paramref name="requireReportAuthentication"/> is true no REPORT is built or sent until
-    /// <see cref="EnableReportAuthentication"/> installs the post-TLS key. Used by the TLS/TS1Q security layer so
+    /// <see cref="EnableReportAuthentication"/> installs the post-TLS key. Used by the TLS/admission security layer so
     /// bootstrap reports never race the local key transition.</summary>
     internal StreamCoreDuplexSession(IStreamCoreDatagramTransport transport, StreamCoreSessionContext context, ProtocolConfig? config,
         bool leaveTransportOpen, bool requireReportAuthentication)
@@ -412,7 +412,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         _writeQueue = new ByteRingBuffer(_cfg.MaxSendBufferBytes);
         _readQueue = new ByteRingBuffer(_cfg.MaxReceiveBufferBytes);
         _controller = RateControllerFactory.Create(_cfg);
-        _sender = new StreamSender(_cfg, _writeQueue, _controller, context, _reportAuth);
+        _sender = new StreamSender(_cfg, _writeQueue, _controller, context, _reportAuth, requireReportAuthentication);
         _receiver = new StreamReceiver(_cfg, _readQueue, context);
         _stream = new StreamCoreStream(this, _writeQueue, _readQueue);
         _recvBuffer = new byte[Math.Max(2048, _cfg.PacketWireBytes + StreamCoreWire.ReportFixedBytes + StreamCoreWire.MaxReportEntries * StreamCoreWire.ReportEntryBytes + 64)];
@@ -634,7 +634,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     }
 
     /// <summary>Enables HMAC-SHA256 authentication of the REPORT control plane using a 32-byte key. Called by the
-    /// TLS 1.3/TS1Q security layer after the authenticated nonce exchange; also usable by engine tests. Resets all
+    /// TLS 1.3/admission security layer after the authenticated nonce exchange; also usable by engine tests. Resets all
     /// report-derived bootstrap state and discards any pending untagged report so no pre-enable state survives.</summary>
     internal void EnableReportAuthentication(ReadOnlySpan<byte> key)
     {
@@ -896,9 +896,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             ReceiveLoopSharedBatches(batchTransport);
             return;
         }
-        // Synchronous queued receive is deliberately NOT used on any product path: with it the full product stack
-        // dropped from ~83 to ~50 Mbps with ~2.1 s p95 on both A1 Linux and Windows, server CPU fell ~40% and the
-        // receive thread stalled in Monitor.Wait. Use ReceiveBlocking only for owned connected sockets, else ReceiveAsync.
+        // Synchronous queued receive is not used on product paths: it reduced throughput and stalled the receive
+        // thread in Monitor.Wait. Use ReceiveBlocking only for owned connected sockets, else ReceiveAsync.
         while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
         {
             int length;
@@ -970,8 +969,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     /// <summary>Shared-listener batch receive path: one synchronous wait drains up to 32 queued datagrams as pooled-buffer
     /// leases (no copy into _recvBuffer, no per-datagram async wait). Dispatch of the whole batch takes the session
     /// gate and timestamp once; each lease is released back to the carrier after dispatch. A single Monitor.Wait per
-    /// empty queue avoids the per-packet PulseAll/futex wakeup stall measured with the old synchronous single-packet
-    /// receive path (A1 Linux and Windows product A dropped ~83->50 Mbps with p95 ~2.1 s).</summary>
+    /// empty queue avoids the per-packet PulseAll/futex wakeup stall of synchronous single-packet receive.</summary>
     private void ReceiveLoopSharedBatches(IStreamCoreSyncBatchReceiveTransport transport)
     {
         while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)

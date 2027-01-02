@@ -2,10 +2,11 @@ using Lingran.Desktop.Core.Infrastructure;
 using Lingran.Desktop.Core.Localization;
 using Lingran.Desktop.Core.Presentation;
 using Lingran.Desktop.Core.State;
+using Lingran.Desktop.Runtime;
 
 namespace Lingran.Desktop.Core.ViewModels;
 
-/// <summary>Overview page: live runtime connection state, honest runtime metrics and the last validated summary.</summary>
+/// <summary>Overview page: live runtime connection state, runtime metrics and the last validated summary.</summary>
 public sealed class DashboardPageViewModel : PageViewModel
 {
     private readonly WorkspaceState _workspace;
@@ -148,18 +149,57 @@ public sealed class DashboardPageViewModel : PageViewModel
     /// <summary>Note that keeps the metric tiles from implying unmeasured data.</summary>
     public string MetricsNote => Text["dashboard.metrics.note"];
 
-    /// <summary>Four runtime metric tiles; unsupported measurements stay explicitly unmeasured.</summary>
+    /// <summary>Six runtime metric tiles backed by the live runtime projection and measured TCP traffic.</summary>
     public IReadOnlyList<MetricItem> Metrics =>
     [
         new MetricItem(
             Text["dashboard.metrics.carrier"],
             IsConnectionConnected ? _runtime?.CarrierText ?? Text["common.notMeasured"] : Text["runtime.awaitingConnection"]),
-        new MetricItem(Text["dashboard.metrics.health"], _runtime?.HealthText ?? Text["common.notMeasured"]),
         new MetricItem(
-            Text["dashboard.metrics.connections"],
-            IsConnectionConnected ? _runtime?.ActiveConnectionsText ?? Text["common.notMeasured"] : Text["common.notMeasured"]),
-        new MetricItem(Text["dashboard.metrics.traffic"], Text["common.notMeasuredPermanently"]),
+            Text["dashboard.metrics.health"],
+            IsConnectionConnected ? _runtime?.HealthText ?? Text["common.notMeasured"] : Text["runtime.awaitingConnection"]),
+        new MetricItem(Text["dashboard.metrics.activeFlows"], TrafficValue(traffic => traffic.ActiveFlows.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+        new MetricItem(Text["dashboard.metrics.uploaded"], TrafficValue(traffic => TrafficPresentation.Bytes(traffic.UploadedBytes))),
+        new MetricItem(Text["dashboard.metrics.downloaded"], TrafficValue(traffic => TrafficPresentation.Bytes(traffic.DownloadedBytes))),
+        new MetricItem(Text["dashboard.metrics.speed"], TrafficValue(traffic => TrafficPresentation.Speed(Text, traffic.UploadBytesPerSecond, traffic.DownloadBytesPerSecond))),
     ];
+
+    /// <summary>Heading for the per-node traffic distribution card.</summary>
+    public string TrafficTitle => Text["traffic.nodes.title"];
+
+    /// <summary>Measurement definition note for the per-node traffic distribution.</summary>
+    public string TrafficNote => Text["traffic.nodes.note"];
+
+    /// <summary>Column heading for the configured node identifier.</summary>
+    public string TrafficNodeHeader => Text["traffic.nodes.node"];
+
+    /// <summary>Column heading for cumulative upload and download totals.</summary>
+    public string TrafficTotalsHeader => Text["traffic.nodes.totals"];
+
+    /// <summary>Column heading for current windowed speeds.</summary>
+    public string TrafficSpeedHeader => Text["traffic.nodes.speed"];
+
+    /// <summary>Column heading for the active flow count.</summary>
+    public string TrafficFlowsHeader => Text["traffic.nodes.flows"];
+
+    /// <summary>Localized per-node traffic rows in configured node order.</summary>
+    public IReadOnlyList<TrafficNodeItem> TrafficNodes => TrafficPresentation.Nodes(CurrentTraffic, Text);
+
+    /// <summary>Whether at least one measured node row is available.</summary>
+    public bool HasTrafficNodes => TrafficNodes.Count > 0;
+
+    /// <summary>Whether the empty traffic text should be shown.</summary>
+    public bool ShowTrafficEmpty => !HasTrafficNodes;
+
+    /// <summary>Localized explanation shown before any node traffic is available.</summary>
+    public string TrafficEmptyText => IsConnectionConnected ? Text["traffic.nodes.empty"] : Text["traffic.nodes.disconnected"];
+
+    private DesktopRuntimeTrafficSnapshot? CurrentTraffic => IsConnectionConnected ? _runtime?.Snapshot.Traffic : null;
+
+    private string TrafficValue(Func<DesktopRuntimeTrafficSnapshot, string> format)
+        => CurrentTraffic is { } traffic
+            ? format(traffic)
+            : IsConnectionConnected ? Text["common.notMeasured"] : Text["runtime.awaitingConnection"];
 
     /// <summary>Heading for the last validated summary.</summary>
     public string ConfigTitle => Text["dashboard.config.title"];

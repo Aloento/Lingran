@@ -13,29 +13,17 @@ public enum ClientRuntimeState
 }
 
 /// <summary>
-/// Transport family bound to a configured client exit. Values are append-only so the default
-/// <see cref="QuicStream"/> keeps ordinal 0 for existing consumers; a new carrier must be
-/// selected explicitly by its owning host adapter and never silently mapped to QUIC-STREAM/1.
+/// Transport family bound to a configured client exit. Values are append-only so existing
+/// serialized values stay stable; a new carrier is selected explicitly by its owning host adapter.
 /// </summary>
 public enum ClientCarrierKind
 {
-    QuicStream = 0,
-
-    /// <summary>
-    /// Explicit StreamCoreV1 carrier (independent StreamCore+TLS session per proxied TCP flow,
-    /// no UDP exit/DATAGRAM/FEC). Appended so <see cref="QuicStream"/> keeps its serialized
-    /// ordinal 0; host adapters must branch explicitly rather than treating it as QUIC-STREAM/1.
-    /// </summary>
+    /// <summary>StreamCore carrier over UDP/TLS with native UDP and ICMP datagram lanes.</summary>
     StreamCore = 1,
 
-    /// <summary>
-    /// Explicit T1 carrier: one real TCP connection secured by TLS 1.3 (ALPN <c>ts1-tls-tcp/1</c>) carrying
-    /// TS1Q admission and length-framed, credit-windowed multiplexed TCP exit flows. Appended so existing
-    /// serialized values are unchanged; this carrier never carries UDP and never silently maps to QUIC.
-    /// </summary>
+    /// <summary>TLS-TCP carrier: a real TCP connection secured by TLS 1.3 carrying multiplexed TCP flows and bounded UDP/ICMP message streams.</summary>
     TlsTcp = 2,
 
-    /// <summary>Raw-packet FastTCP carrier: TUN/WinDivert raw IP packets carrying the OS-shaped appearance
-    /// transport and StreamCore+TLS 1.3+TS1Q per TCP flow. Appended so existing serialized values are unchanged.</summary>
+    /// <summary>FastTCP raw carrier carrying TCP flows plus native unreliable UDP and ICMP datagrams over the FastTCP appearance transport.</summary>
     FastTcpRaw = 3,
 }

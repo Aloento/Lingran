@@ -15,7 +15,7 @@ public class TunPipelineTests
         public readonly FakeDatagramTransport Direct = new();
         public readonly FakeDatagramTransport Proxy = new();
         public readonly FakeDnsInterceptor Dns = new();
-        public readonly FakeTcpTerminator Tcp = new();
+        public readonly TestTcpTerminator Tcp = new();
         public readonly FakeClock Clock = new();
         public readonly TunPipeline Pipeline;
         private readonly CancellationTokenSource _cts = new();

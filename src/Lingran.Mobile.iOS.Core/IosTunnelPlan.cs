@@ -12,26 +12,26 @@ public enum IosTunnelCaptureMode
 {
     /// <summary>Capture both families with the full default route and fail-closed IPv6/DNS settings.</summary>
     Full,
-    /// <summary>Install only the operator-configured CIDR routes from the client L3 configuration.</summary>
+    /// <summary>Install only the explicitly configured CIDR routes.</summary>
     Split,
 }
 
-/// <summary>Operator capture intent from the validated client L3 configuration.</summary>
+/// <summary>Capture intent for the packet tunnel.</summary>
 public sealed record IosTunnelCapture(IosTunnelCaptureMode Mode, IReadOnlyList<IosTunnelRoute>? Routes = null)
 {
     public static IosTunnelCapture Full { get; } = new(IosTunnelCaptureMode.Full);
 }
 
 /// <summary>
-/// iOS packet-tunnel plan derived from the real L3 OFFER (L3LeaseSnapshot) inside the shared client's
-/// beforeConfirm hook. Unlike Android there is no raw TUN fd: the plan is applied through
+/// iOS packet-tunnel plan derived from the tunnel interface description supplied by the mobile VPN
+/// client. Unlike Android there is no raw TUN fd: the plan is applied through
 /// NEPacketTunnelNetworkSettings (IPv4/IPv6 addresses, included routes, MTU and DNS) and packets move
 /// through NEPacketTunnelFlow. IPv4 is required. In full-capture mode IPv6 is always captured with the
 /// default route so IPv6 never leaks outside the tunnel (an offered IPv6 lease address or a local
 /// blackhole ULA when IPv6 was not offered) and DNS uses RFC 5737 documentation placeholder captured
 /// by the default route. In explicit split-capture mode only the configured routes are installed,
 /// DNS is left to the system (no custom DNS override), and IPv6 routes are rejected unless the
-/// negotiated lease actually offered IPv6. L3 has no DNS proxy; these placeholders never fall back to
+/// interface description actually includes IPv6. The tunnel has no DNS proxy; these placeholders never fall back to
 /// an underlying resolver in full mode.
 /// </summary>
 public sealed record IosTunnelPlan
@@ -55,30 +55,30 @@ public sealed record IosTunnelPlan
     public string SessionName { get; init; } = DefaultSessionName;
 
     /// <summary>
-    /// Virtual remote tunnel label required by NEPacketTunnelNetworkSettings. L3 leases carry no
+    /// Virtual remote tunnel label required by NEPacketTunnelNetworkSettings. The tunnel carries no
     /// gateway, so this RFC 5737 placeholder identifies the user-space tunnel, not a reachable peer.
     /// </summary>
     public string TunnelRemoteAddress { get; init; } = DefaultTunnelRemoteAddress;
 
-    /// <summary>Tunnel MTU applied to NEPacketTunnelNetworkSettings and the packet-flow device (accepted L3 OFFER MTU).</summary>
+    /// <summary>Tunnel MTU applied to NEPacketTunnelNetworkSettings and the packet-flow device.</summary>
     public int Mtu { get; init; } = L3Protocol.DefaultMtu;
 
-    /// <summary>IPv4 address assigned to the local tunnel interface (from the L3 OFFER).</summary>
+    /// <summary>IPv4 address assigned to the local tunnel interface.</summary>
     public IPAddress TunnelIPv4Address { get; init; } = IPAddress.Parse("192.0.2.2");
 
-    /// <summary>IPv4 interface prefix length; /32 because L3 pools are arbitrary and no on-link subnet is implied.</summary>
+    /// <summary>IPv4 interface prefix length; /32 because no on-link subnet is implied.</summary>
     public int IPv4PrefixLength { get; init; } = 32;
 
-    /// <summary>IPv6 address assigned to the local tunnel interface (offered lease or local blackhole ULA).</summary>
+    /// <summary>IPv6 address assigned to the local tunnel interface (tunnel address or local blackhole ULA).</summary>
     public IPAddress TunnelIPv6Address { get; init; } = BlackholeUla;
 
-    /// <summary>IPv6 interface prefix length; /128 because L3 pools are arbitrary and no on-link subnet is implied.</summary>
+    /// <summary>IPv6 interface prefix length; /128 because no on-link subnet is implied.</summary>
     public int IPv6PrefixLength { get; init; } = 128;
 
     /// <summary>In-tunnel fail-closed DNS placeholder in full mode; null in split mode leaves system DNS untouched.</summary>
     public IPAddress? DnsServer { get; init; } = FailClosedDnsPlaceholder;
 
-    /// <summary>Whether the offered lease actually carries IPv6; when false the IPv6 address is a blackhole only.</summary>
+    /// <summary>Whether the tunnel interface carries IPv6; when false the IPv6 address is a blackhole only.</summary>
     public bool Ipv6Offered { get; init; }
 
     /// <summary>Captures IPv6 into the tunnel in full mode as a fail-closed blackhole. Turning this off would leak IPv6 outside the VPN.</summary>
@@ -93,25 +93,25 @@ public sealed record IosTunnelPlan
     /// <summary>IPv6 routes installed as NEIPv6Settings.IncludedRoutes. Empty only in split mode when no IPv6 route is configured.</summary>
     public IReadOnlyList<IosTunnelRoute> IPv6IncludedRoutes { get; init; } = DefaultV6Routes;
 
-    /// <summary>Builds a full-capture validated iOS tunnel plan from a validated real L3 lease snapshot.</summary>
+    /// <summary>Builds a full-capture validated iOS tunnel plan from a validated tunnel interface description.</summary>
     public static IosTunnelPlan Create(L3LeaseSnapshot lease, string sessionName = DefaultSessionName) =>
         Create(lease, IosTunnelCapture.Full, sessionName);
 
-    /// <summary>Builds a validated iOS tunnel plan from a validated real L3 lease snapshot and operator capture intent.</summary>
+    /// <summary>Builds a validated iOS tunnel plan from a validated tunnel interface description and capture intent.</summary>
     public static IosTunnelPlan Create(L3LeaseSnapshot lease, IosTunnelCapture capture, string sessionName = DefaultSessionName)
     {
         ArgumentNullException.ThrowIfNull(capture);
         if (!L3AddressFamilies.IsValidMask(lease.FamilyMask))
             throw new ArgumentException("The lease carries an invalid address family mask.", nameof(lease));
         if ((lease.FamilyMask & L3AddressFamilies.IPv4) == 0)
-            throw new ArgumentException("iOS packet tunnel requires an IPv4 lease; an IPv6-only offer is rejected before CONFIRM.", nameof(lease));
+            throw new ArgumentException("The iOS packet tunnel requires an IPv4 address.", nameof(lease));
         if (lease.Mtu is < L3Protocol.MinMtu or > L3Protocol.MaxMtu)
-            throw new ArgumentException("The offered MTU must be between 1280 and 1500.", nameof(lease));
+            throw new ArgumentException("The tunnel MTU must be between 1280 and 1500.", nameof(lease));
         if (!IsUsableUnicast(lease.Ipv4Address, AddressFamily.InterNetwork))
-            throw new ArgumentException("The offered IPv4 address must be a unicast address.", nameof(lease));
+            throw new ArgumentException("The IPv4 tunnel address must be a unicast address.", nameof(lease));
         bool ipv6Offered = (lease.FamilyMask & L3AddressFamilies.IPv6) != 0;
         if (ipv6Offered && !IsUsableUnicast(lease.Ipv6Address, AddressFamily.InterNetworkV6))
-            throw new ArgumentException("An IPv6 family offer requires a unicast IPv6 address.", nameof(lease));
+            throw new ArgumentException("IPv6 capture requires a unicast IPv6 address.", nameof(lease));
 
         IosTunnelRoute[] v4Routes;
         IosTunnelRoute[] v6Routes;
@@ -136,7 +136,7 @@ public sealed record IosTunnelPlan
                 else v6.Add(route);
             }
             if (v6.Count > 0 && !ipv6Offered)
-                throw new ArgumentException("An IPv6 split route requires the L3 offer to include the IPv6 family; rejecting before CONFIRM.", nameof(lease));
+                throw new ArgumentException("An IPv6 split route requires the tunnel interface to include IPv6.", nameof(lease));
             v4Routes = v4.ToArray();
             v6Routes = v6.ToArray();
             if (v4Routes.Length > MaxSplitRoutesPerFamily || v6Routes.Length > MaxSplitRoutesPerFamily)
@@ -170,7 +170,7 @@ public sealed record IosTunnelPlan
         if (string.IsNullOrWhiteSpace(TunnelRemoteAddress) || TunnelRemoteAddress.Length > 253 || TunnelRemoteAddress.Any(char.IsWhiteSpace))
             throw new ArgumentException("The virtual remote tunnel label must be non-empty, whitespace-free, and at most 253 characters.", nameof(TunnelRemoteAddress));
         if (Mtu is < L3Protocol.MinMtu or > L3Protocol.MaxMtu)
-            throw new ArgumentException("The tunnel MTU must be between 1280 and 1500 (the L3 offer range).", nameof(Mtu));
+            throw new ArgumentException("The tunnel MTU must be between 1280 and 1500.", nameof(Mtu));
         if (!IsUsableUnicast(TunnelIPv4Address, AddressFamily.InterNetwork))
             throw new ArgumentException("The tunnel IPv4 address must be a unicast local interface address.", nameof(TunnelIPv4Address));
         if (IPv4PrefixLength is < 1 or > 32)
@@ -197,7 +197,7 @@ public sealed record IosTunnelPlan
             if (IPv4IncludedRoutes.Count == 0 && IPv6IncludedRoutes.Count == 0)
                 throw new ArgumentException("Split capture requires at least one included route.", nameof(IPv4IncludedRoutes));
             if (IPv6IncludedRoutes.Count > 0 && !Ipv6Offered)
-                throw new ArgumentException("An IPv6 split route requires the L3 offer to include IPv6.", nameof(IPv6IncludedRoutes));
+                throw new ArgumentException("An IPv6 split route requires the tunnel interface to include IPv6.", nameof(IPv6IncludedRoutes));
         }
         else
         {

@@ -10,17 +10,36 @@ using Lingran.TlsPortable;
 namespace Lingran.StreamCore.Security;
 
 /// <summary>
-/// TLS 1.3-only StreamCore security factories. Client and server always require TLS 1.3, ALPN
-/// ts1-streamcore/1, an authenticated TLS 1.3 connection (native SslStream or the portable pure C# backend)
-/// and an in-TLS TS1Q bearer admission exchange before returning a session. No plaintext or pre-TLS credential
+/// TLS 1.3-only StreamCore security factories. Client and server always require TLS 1.3, the standard
+/// ALPN h3, an authenticated TLS 1.3 connection (native SslStream or the portable pure C# backend)
+/// and an in-TLS StreamCore bearer admission exchange before returning a session. No plaintext or pre-TLS credential
 /// path and no TLS 1.2/1.1 fallback exists. <see cref="StreamCoreTlsClientOptions.TlsBackend"/> and
 /// <see cref="StreamCoreTlsServerOptions.TlsBackend"/> select Auto, Platform or Portable.
 /// </summary>
 public static class StreamCoreTlsSecurity
 {
     /// <summary>
+    /// Resolves the StreamCore cookie-handshake options used by <see cref="CreateClientAsync(Socket, StreamCoreTlsClientOptions, CancellationToken)"/>
+    /// and its arbitrary-transport overload. Explicit <see cref="StreamCoreTlsClientOptions.HandshakeOptions"/> win
+    /// unchanged. When they are null, the handshake deadline is derived from
+    /// <see cref="StreamCoreTlsClientOptions.HandshakeTimeout"/> (bounded to the 10 ms..120 s range accepted by
+    /// <see cref="StreamCoreHandshakeOptions"/>, finishing just inside the outer deadline) and the retransmission
+    /// cadence is 5..50 ms, so packet loss is retried across the full configured budget instead of a fixed 2 s/50 ms.
+    /// </summary>
+    internal static StreamCoreHandshakeOptions ResolveHandshakeOptions(StreamCoreTlsClientOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.HandshakeOptions is { } configured) return configured;
+        long totalMs = (long)Math.Ceiling(options.HandshakeTimeout.TotalMilliseconds);
+        const int DeadlineMarginMs = 25;
+        int timeoutMs = totalMs <= 10 ? 10 : (int)Math.Clamp(totalMs - DeadlineMarginMs, 10, 120_000);
+        int retransmitMs = (int)Math.Clamp(totalMs / 4, 5, 50);
+        return new StreamCoreHandshakeOptions { HandshakeTimeoutMs = timeoutMs, RetransmitMs = retransmitMs };
+    }
+
+    /// <summary>
     /// Creates a client session over an already-connected UDP socket: StreamCore cookie handshake,
-    /// StreamCoreDuplexSession creation, TLS 1.3 client authentication with explicit roots/SNI/ALPN, then TS1Q admission.
+    /// StreamCoreDuplexSession creation, TLS 1.3 client authentication with explicit roots/SNI/ALPN, then StreamCore admission.
     /// After argument/options validation, ownership of <paramref name="connectedUdpSocket"/> is transferred to this call;
     /// it is disposed if creation fails and when the returned session is disposed.
     /// </summary>
@@ -42,7 +61,7 @@ public static class StreamCoreTlsSecurity
                 streamCoreCts.CancelAfter(options.HandshakeTimeout);
                 try
                 {
-                    context = await StreamCoreHandshake.ConnectAsync(connectedUdpSocket, options.HandshakeOptions, streamCoreCts.Token).ConfigureAwait(false);
+                    context = await StreamCoreHandshake.ConnectAsync(connectedUdpSocket, ResolveHandshakeOptions(options), streamCoreCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -88,7 +107,7 @@ public static class StreamCoreTlsSecurity
 
     /// <summary>
     /// Creates a client session over an arbitrary per-session datagram transport: StreamCore cookie handshake,
-    /// StreamCoreDuplexSession creation, TLS 1.3 client authentication with explicit roots/SNI/ALPN, then TS1Q
+    /// StreamCoreDuplexSession creation, TLS 1.3 client authentication with explicit roots/SNI/ALPN, then StreamCore admission
     /// admission. Wire behavior mirrors <see cref="CreateClientAsync(Socket, StreamCoreTlsClientOptions, CancellationToken)"/>
     /// and every StreamCore datagram is passed whole through the transport. Ownership of
     /// <paramref name="transport"/> is transferred to this call; it is disposed if creation fails and when the returned
@@ -112,7 +131,7 @@ public static class StreamCoreTlsSecurity
                 streamCoreCts.CancelAfter(options.HandshakeTimeout);
                 try
                 {
-                    context = await StreamCoreHandshake.ConnectAsync(transport, options.HandshakeOptions, streamCoreCts.Token).ConfigureAwait(false);
+                    context = await StreamCoreHandshake.ConnectAsync(transport, ResolveHandshakeOptions(options), streamCoreCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -158,7 +177,7 @@ public static class StreamCoreTlsSecurity
 
     /// <summary>
     /// Creates a server session from a shared-socket demultiplexed transport and an accepted StreamCore session context:
-    /// owns the transport, constructs StreamCoreDuplexSession, performs TLS 1.3 server authentication, then TS1Q admission.
+    /// owns the transport, constructs StreamCoreDuplexSession, performs TLS 1.3 server authentication, then StreamCore admission.
     /// After argument/options validation, ownership of <paramref name="transport"/> is transferred to this call; it is disposed
     /// if creation fails and when the returned session is disposed.
     /// </summary>
@@ -515,7 +534,7 @@ public static class StreamCoreTlsSecurity
         }
         catch (OperationCanceledException exception) when (admissionCts.IsCancellationRequested)
         {
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.Timeout, "The TS1Q admission exchange timed out.", exception);
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.Timeout, "The StreamCore admission exchange timed out.", exception);
         }
         catch (StreamCoreTlsException)
         {
@@ -523,7 +542,7 @@ public static class StreamCoreTlsSecurity
         }
         catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
         {
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionTruncated, "The TS1Q admission exchange ended before a complete response arrived.", exception);
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionTruncated, "The StreamCore admission exchange ended before a complete response arrived.", exception);
         }
     }
 
@@ -544,7 +563,7 @@ public static class StreamCoreTlsSecurity
         }
         catch (OperationCanceledException exception) when (admissionCts.IsCancellationRequested)
         {
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.Timeout, "The TS1Q admission exchange timed out.", exception);
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.Timeout, "The StreamCore admission exchange timed out.", exception);
         }
         catch (StreamCoreTlsException)
         {
@@ -552,14 +571,14 @@ public static class StreamCoreTlsSecurity
         }
         catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
         {
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionTruncated, "The TS1Q admission exchange ended before admission completed.", exception);
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionTruncated, "The StreamCore admission exchange ended before admission completed.", exception);
         }
     }
 
-    private static readonly byte[] ReportAuthLabel = Encoding.ASCII.GetBytes("ts1-streamcore/report-auth/v1");
+    private static readonly byte[] ReportAuthLabel = Encoding.ASCII.GetBytes("lingran-streamcore/report-auth/v1");
 
     /// <summary>
-    /// Post-TLS, post-TS1Q control-plane key exchange over the already authenticated TLS stream. The client sends a
+    /// Post-TLS, post-admission control-plane key exchange over the already authenticated TLS stream. The client sends a
     /// fresh 32-byte nonce C then reads server nonce S; the server reads C then sends S. The 32-byte REPORT HMAC key
     /// is SHA-256(label || C || S || sessionId) and is enabled on the underlying StreamCore session on both sides.
     /// Writes and reads are sequential (client write->read, server read->write) so no full-duplex TLS deadlock occurs.

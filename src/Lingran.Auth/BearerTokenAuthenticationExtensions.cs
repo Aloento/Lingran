@@ -32,7 +32,7 @@ public static class BearerTokenAuthenticationExtensions
     /// authentication scheme as the default authentication scheme. Existing registrations for the store,
     /// <see cref="TimeProvider"/>, <see cref="BearerTokenService"/>, or <see cref="BearerTokenServiceOptions"/>
     /// are preserved. For a durable store, register <see cref="IBearerTokenStore"/> before calling this method;
-    /// the in-memory store is only suitable for single-process prototypes and tests.
+/// the in-memory store is only suitable for tests and single-process hosts.
     /// </summary>
     /// <remarks>
     /// The host MUST disable or reject TLS/QUIC 0-RTT early data on every listener that reaches authenticated

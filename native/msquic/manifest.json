@@ -12,7 +12,7 @@
     ],
     "reference": "src/Lingran.MsQuic.Hosting/MsQuicHostRuntime.cs"
   },
-  "provenance": "native/msquic/PROVENANCE.md",
+  "provenance": "docs/legal/msquic-PROVENANCE.md",
   "artifacts": {
     "win-x64": {
       "kind": "nuget",
@@ -180,7 +180,7 @@
         "libc.so"
       ],
       "build": {
-        "recipe": "native/msquic/PROVENANCE.md#android-source-build-arm64-v8a-x86_64",
+        "recipe": "docs/legal/msquic-PROVENANCE.md#android-source-build-arm64-v8a-x86_64",
         "script": "scripts/ci/build-msquic-android.sh",
         "verifier": "scripts/ci/verify-android-msquic.py",
         "ndk": "27.2.12479018",
@@ -239,7 +239,7 @@
         "libc.so"
       ],
       "build": {
-        "recipe": "native/msquic/PROVENANCE.md#android-source-build-arm64-v8a-x86_64",
+        "recipe": "docs/legal/msquic-PROVENANCE.md#android-source-build-arm64-v8a-x86_64",
         "script": "scripts/ci/build-msquic-android.sh",
         "verifier": "scripts/ci/verify-android-msquic.py",
         "ndk": "27.2.12479018",
@@ -294,7 +294,7 @@
       ],
       "build": {
         "platform": "ios",
-        "recipe": "native/msquic/PROVENANCE.md#ios-source-build-arm64-device-and-simulator",
+        "recipe": "docs/legal/msquic-PROVENANCE.md#ios-source-build-arm64-device-arm64-simulator",
         "script": "scripts/ci/build-msquic-ios.sh",
         "sdk": "iphoneos",
         "deploymentTarget": "15.0",
@@ -350,7 +350,7 @@
       ],
       "build": {
         "platform": "ios",
-        "recipe": "native/msquic/PROVENANCE.md#ios-source-build-arm64-device-and-simulator",
+        "recipe": "docs/legal/msquic-PROVENANCE.md#ios-source-build-arm64-device-arm64-simulator",
         "script": "scripts/ci/build-msquic-ios.sh",
         "sdk": "iphonesimulator",
         "deploymentTarget": "15.0",

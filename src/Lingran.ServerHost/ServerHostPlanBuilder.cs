@@ -1,12 +1,10 @@
 using System.Net;
 using System.Security.Authentication;
-using Microsoft.AspNetCore.Http;
 using Lingran.Auth;
 using Lingran.Config;
 using Lingran.Cover;
 using Lingran.Cover.Certificates;
 using Lingran.FastTcp.Appearance;
-using Lingran.MsQuic.Hosting;
 using Lingran.StreamCore;
 
 namespace Lingran.ServerHost;
@@ -17,9 +15,8 @@ internal sealed class ServerHostPlan
     public ServerHostOptions? Options { get; init; }
     public CoverServerOptions? CoverOptions { get; init; }
     public AcmeHostCertificateCoordinator? Acme { get; init; }
-    /// <summary>Test-only reservation held until the cover host binds its HTTP/3 port.</summary>
-    public IDisposable? TestingPortLease { get; init; }
     public IReadOnlyList<HostDiagnostic> Diagnostics { get; init; } = [];
+    public IReadOnlyList<string> Warnings { get; init; } = [];
     public bool Succeeded => CoverOptions is not null && Diagnostics.Count == 0;
 }
 
@@ -28,16 +25,35 @@ internal static class ServerHostPlanBuilder
 {
     public static async Task<ServerHostPlan> BuildAsync(
         ServerConfig configuration, ServerHostOptions? options, CancellationToken cancellationToken = default)
-        => await BuildAsync(configuration, options, http3TunnelHandler: null, cancellationToken).ConfigureAwait(false);
-
-    public static async Task<ServerHostPlan> BuildAsync(
-        ServerConfig configuration, ServerHostOptions? options,
-        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler,
-        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         options ??= new ServerHostOptions();
         cancellationToken.ThrowIfCancellationRequested();
+        var warnings = new List<string>();
+
+        if (options.FastTcpRaw is null && configuration.QuicStream is { } quicForRaw
+            && quicForRaw.Profile == QuicStreamProfile.StreamCore && quicForRaw.FastTcpRawEnabled)
+        {
+            ServerFastTcpRawConfig? configuredRaw = quicForRaw.FastTcpRaw;
+            bool required = configuredRaw?.Enabled == true;
+            ServerHostFastTcpRawResolution rawResolution = ServerHostFastTcpRawDefaults.Resolve(
+                configuration, configuredRaw, required,
+                options.RawEnvironmentReader, options.RawPlatformOverride,
+                options.RawWinDivertSearchRoots, options.RawLinuxSysClassNetRoot);
+            if (rawResolution.IsAvailable)
+            {
+                options = WithFastTcpRaw(options, rawResolution.Options!);
+            }
+            else if (required)
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.quicStream.fastTcpRaw",
+                    rawResolution.SkipReason ?? "Raw FastTCP is enabled but unavailable."));
+            }
+            else
+            {
+                warnings.Add(rawResolution.SkipReason ?? "Raw FastTCP was skipped; StreamCore and TLS-TCP remain available.");
+            }
+        }
 
         if (options.FastTcpRaw is { } rawOptions)
         {
@@ -57,10 +73,10 @@ internal static class ServerHostPlanBuilder
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                     "Raw FastTCP requires TLS 1.3-only listeners; TLS 1.2 compatibility is not permitted."));
             }
-            if (configuration.QuicStream is not { Profile: QuicStreamProfile.StreamCoreV1 })
+            if (configuration.QuicStream is not { Profile: QuicStreamProfile.StreamCore })
             {
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
-                    "Raw FastTCP requires quicStream.profile=streamCoreV1 so it can share the cover certificate, TS1Q admission and TCP exit policy."));
+                    "Raw FastTCP requires quicStream.profile=streamCore so it can share the cover certificate, StreamCore admission and TCP exit policy."));
             }
             if (options.FastTcpBootstrap is null)
             {
@@ -96,12 +112,12 @@ internal static class ServerHostPlanBuilder
             if (rawOptions.Port is int explicitRawPort && explicitRawPort == configuration.QuicStream.Port)
             {
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
-                    "fastTcpRaw.port must differ from quicStream.port so the raw FastTCP listener and the kernel UDP/T1 listeners stay separate."));
+                    "fastTcpRaw.port must differ from quicStream.port so the raw FastTCP listener and the kernel UDP/TLS-TCP listeners stay separate."));
             }
             if (configuration.QuicStream.TcpFallbackEnabled && rawOptions.Port is null)
             {
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
-                    "Raw FastTCP with quicStream.tcpFallback=true (three-tier StreamCoreV1 → FastTCP → T1) requires an explicit fastTcpRaw.port distinct from quicStream.port; legacy raw-only mode requires tcpFallback=false."));
+                    "Raw FastTCP with quicStream.tcpFallback=true (three-tier StreamCore → FastTCP → TLS-TCP) requires an explicit fastTcpRaw.port distinct from quicStream.port; legacy raw-only mode requires tcpFallback=false."));
             }
             if (options.UseEphemeralPortsForTesting)
             {
@@ -125,24 +141,12 @@ internal static class ServerHostPlanBuilder
         if (configuration.QuicStream is not null && options.AllowTls12Compatibility)
         {
             return Failure(new HostDiagnostic(HostErrorCodes.QuicStreamTls12Conflict, "$.quicStream",
-                "QUIC-STREAM/1 requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream."));
-        }
-        if (configuration.QuicStream?.Profile == QuicStreamProfile.Http3Exit)
-        {
-            try
-            {
-                Http3NativeRuntime.EnsureSupported();
-            }
-            catch (MsQuicHostRuntimeException exception)
-            {
-                return Failure(new HostDiagnostic(HostErrorCodes.QuicStreamRuntimeUnavailable, "$.quicStream",
-                    "The HTTP/3 exit profile requires the approved app-local MsQuic 2.6.5 OpenSSL runtime (" + exception.Code + ")."));
-            }
+                    "quicStream requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream."));
         }
 
         if (configuration.Certificate is AcmeCertificateConfig acmeConfig)
         {
-            return await BuildAcmePlanAsync(configuration, options, acmeConfig, http3TunnelHandler, cancellationToken).ConfigureAwait(false);
+            return await BuildAcmePlanAsync(configuration, options, acmeConfig, warnings, cancellationToken).ConfigureAwait(false);
         }
 
         var policy = CertificateMaterialPolicy.CheckExternalFilesAllowed(
@@ -204,20 +208,17 @@ internal static class ServerHostPlanBuilder
         }
 
         CoverServerOptions coverOptions;
-        IDisposable? testingPortLease = null;
         try
         {
-            coverOptions = CreateCoverOptions(configuration, options, source, http3TunnelHandler, out testingPortLease);
+            coverOptions = CreateCoverOptions(configuration, options, source);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            testingPortLease?.Dispose();
             await DisposeQuietlyAsync(source).ConfigureAwait(false);
             throw;
         }
         catch (Exception exception)
         {
-            testingPortLease?.Dispose();
             await DisposeQuietlyAsync(source).ConfigureAwait(false);
             return Failure(new HostDiagnostic(HostErrorCodes.CoverOptionsRejected, "$",
                 "The configuration could not be mapped to cover server options (" + exception.GetType().Name + ")."));
@@ -228,12 +229,28 @@ internal static class ServerHostPlanBuilder
             Configuration = configuration,
             Options = options,
             CoverOptions = coverOptions,
-            TestingPortLease = testingPortLease,
+            Warnings = warnings,
         };
     }
 
+    private static ServerHostOptions WithFastTcpRaw(ServerHostOptions options, ServerHostFastTcpRawOptions raw)
+        => CloneOptions(options, options.FastTcpBootstrap, raw);
+
     private static ServerHostOptions WithAutoBootstrap(ServerHostOptions options,
-        FakeTcpBootstrapTokenAuthority authority, int targetPort, Lingran.Auth.IBearerTokenStore bearerTokenStore)
+        FastTcpBootstrapTokenAuthority authority, int targetPort, Lingran.Auth.IBearerTokenStore bearerTokenStore)
+        => CloneOptions(options,
+            new ServerHostFastTcpBootstrapOptions
+            {
+                Authority = authority,
+                TargetPort = targetPort,
+                Path = Lingran.Auth.FastTcpBootstrapEndpoint.DefaultPath,
+                BearerTokenStore = bearerTokenStore,
+                AutoMounted = true,
+            },
+            options.FastTcpRaw);
+
+    private static ServerHostOptions CloneOptions(ServerHostOptions options,
+        ServerHostFastTcpBootstrapOptions? bootstrap, ServerHostFastTcpRawOptions? raw)
         => new()
         {
             AllowExternalCertificateFiles = options.AllowExternalCertificateFiles,
@@ -247,24 +264,19 @@ internal static class ServerHostPlanBuilder
             CertificateMaterialProvider = options.CertificateMaterialProvider,
             LoggerFactory = options.LoggerFactory,
             Acme = options.Acme,
-            L3GatewayBackendFactory = options.L3GatewayBackendFactory,
-            L3MacOsGatewayBackendFactory = options.L3MacOsGatewayBackendFactory,
-            L3WindowsGatewayBackendFactory = options.L3WindowsGatewayBackendFactory,
             StreamCoreSessionFactory = options.StreamCoreSessionFactory,
             TlsTcpStreamFactory = options.TlsTcpStreamFactory,
-            FastTcpBootstrap = new ServerHostFastTcpBootstrapOptions
-            {
-                Authority = authority,
-                TargetPort = targetPort,
-                Path = Lingran.Auth.FastTcpBootstrapEndpoint.DefaultPath,
-                BearerTokenStore = bearerTokenStore,
-            },
-            FastTcpRaw = options.FastTcpRaw,
+            FastTcpBootstrap = bootstrap,
+            FastTcpRaw = raw,
+            RawEnvironmentReader = options.RawEnvironmentReader,
+            RawPlatformOverride = options.RawPlatformOverride,
+            RawWinDivertSearchRoots = options.RawWinDivertSearchRoots,
+            RawLinuxSysClassNetRoot = options.RawLinuxSysClassNetRoot,
         };
 
     private static async Task<ServerHostPlan> BuildAcmePlanAsync(
         ServerConfig configuration, ServerHostOptions options, AcmeCertificateConfig acmeConfig,
-        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler, CancellationToken cancellationToken)
+        IReadOnlyList<string> warnings, CancellationToken cancellationToken)
     {
         AcmeHostCertificateCoordinator coordinator;
         try
@@ -287,28 +299,25 @@ internal static class ServerHostPlanBuilder
                 "The ACME certificate source could not be initialized (" + exception.GetType().Name + ")."));
         }
 
-        IDisposable? testingPortLease = null;
         try
         {
-            var coverOptions = CreateCoverOptions(configuration, options, coordinator, http3TunnelHandler, out testingPortLease);
+            var coverOptions = CreateCoverOptions(configuration, options, coordinator);
             return new ServerHostPlan
             {
                 Configuration = configuration,
                 Options = options,
                 CoverOptions = coverOptions,
                 Acme = coordinator,
-                TestingPortLease = testingPortLease,
+                Warnings = warnings,
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            testingPortLease?.Dispose();
             await DisposeQuietlyAsync(coordinator).ConfigureAwait(false);
             throw;
         }
         catch (Exception exception)
         {
-            testingPortLease?.Dispose();
             await DisposeQuietlyAsync(coordinator).ConfigureAwait(false);
             return Failure(new HostDiagnostic(HostErrorCodes.CoverOptionsRejected, "$",
                 "The configuration could not be mapped to cover server options (" + exception.GetType().Name + ")."));
@@ -352,147 +361,99 @@ internal static class ServerHostPlanBuilder
     }
 
     private static CoverServerOptions CreateCoverOptions(
-        ServerConfig configuration, ServerHostOptions options, ICertificateSource source,
-        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler,
-        out IDisposable? testingPortLease)
+        ServerConfig configuration, ServerHostOptions options, ICertificateSource source)
     {
-        testingPortLease = null;
-        var leases = new List<TestingDualProtocolPortLease>();
-        try
+        var mode = configuration.Cover.Mode switch
         {
-            var mode = configuration.Cover.Mode switch
-            {
-                CoverMode.Welcome => CoverSiteMode.Welcome,
-                CoverMode.Static => CoverSiteMode.Static,
-                CoverMode.Mirror => CoverSiteMode.Mirror,
-                _ => throw new ArgumentOutOfRangeException(nameof(configuration), "Unsupported cover mode."),
-            };
+            CoverMode.Welcome => CoverSiteMode.Welcome,
+            CoverMode.Static => CoverSiteMode.Static,
+            CoverMode.Mirror => CoverSiteMode.Mirror,
+            _ => throw new ArgumentOutOfRangeException(nameof(configuration), "Unsupported cover mode."),
+        };
 
-            WelcomeSiteOptions? welcome = null;
-            StaticSiteOptions? staticSite = null;
-            MirrorSiteOptions? mirror = null;
-            switch (configuration.Cover.Mode)
+        WelcomeSiteOptions? welcome = null;
+        StaticSiteOptions? staticSite = null;
+        MirrorSiteOptions? mirror = null;
+        switch (configuration.Cover.Mode)
+        {
+            case CoverMode.Welcome:
             {
-                case CoverMode.Welcome:
+                var configured = configuration.Cover.Welcome ?? throw new InvalidOperationException("The welcome cover section is missing.");
+                var defaults = new WelcomeSiteOptions();
+                welcome = new WelcomeSiteOptions
                 {
-                    var configured = configuration.Cover.Welcome ?? throw new InvalidOperationException("The welcome cover section is missing.");
-                    var defaults = new WelcomeSiteOptions();
-                    welcome = new WelcomeSiteOptions
-                    {
-                        BrandName = configured.BrandName ?? defaults.BrandName,
-                        Tagline = configured.Tagline ?? defaults.Tagline,
-                        Description = configured.Description ?? defaults.Description,
-                        ContactEmail = configured.ContactEmail ?? defaults.ContactEmail,
-                        HtmlLanguage = configured.Language ?? defaults.HtmlLanguage,
-                        AboutTitle = defaults.AboutTitle,
-                        AboutParagraphs = defaults.AboutParagraphs,
-                        FooterText = defaults.FooterText,
-                    };
-                    break;
-                }
-                case CoverMode.Static:
-                {
-                    var configured = configuration.Cover.Static ?? throw new InvalidOperationException("The static cover section is missing.");
-                    staticSite = new StaticSiteOptions { RootDirectory = configured.RootDirectory };
-                    break;
-                }
-                case CoverMode.Mirror:
-                {
-                    var configured = configuration.Cover.Mirror ?? throw new InvalidOperationException("The mirror cover section is missing.");
-                    mirror = new MirrorSiteOptions { Upstream = new Uri(configured.UpstreamUrl, UriKind.Absolute) };
-                    break;
-                }
+                    BrandName = configured.BrandName ?? defaults.BrandName,
+                    Tagline = configured.Tagline ?? defaults.Tagline,
+                    Description = configured.Description ?? defaults.Description,
+                    ContactEmail = configured.ContactEmail ?? defaults.ContactEmail,
+                    HtmlLanguage = configured.Language ?? defaults.HtmlLanguage,
+                    AboutTitle = defaults.AboutTitle,
+                    AboutParagraphs = defaults.AboutParagraphs,
+                    FooterText = defaults.FooterText,
+                };
+                break;
             }
+            case CoverMode.Static:
+            {
+                var configured = configuration.Cover.Static ?? throw new InvalidOperationException("The static cover section is missing.");
+                staticSite = new StaticSiteOptions { RootDirectory = configured.RootDirectory };
+                break;
+            }
+            case CoverMode.Mirror:
+            {
+                var configured = configuration.Cover.Mirror ?? throw new InvalidOperationException("The mirror cover section is missing.");
+                mirror = new MirrorSiteOptions { Upstream = new Uri(configured.UpstreamUrl, UriKind.Absolute) };
+                break;
+            }
+        }
 
             var listeners = new CoverListenerOptions[configuration.Listeners.Length];
-            bool http3Profile = configuration.QuicStream?.Profile == QuicStreamProfile.Http3Exit;
             for (var index = 0; index < listeners.Length; index++)
             {
                 var configured = configuration.Listeners[index];
-                IPAddress bindAddress = IPAddress.Parse(configured.Bind);
-                bool http3Listener = http3Profile && configuration.QuicStream is { } quicStream
-                    && quicStream.Port == configured.Port
-                    && IPAddress.TryParse(quicStream.Bind, out IPAddress? quicBind)
-                    && bindAddress.Equals(quicBind);
-                int listenPort = configured.Port;
-                if (options.UseEphemeralPortsForTesting)
-                {
-                    if (http3Listener)
-                    {
-                        TestingDualProtocolPortLease lease = TestingDualProtocolPortLease.Acquire(bindAddress);
-                        leases.Add(lease);
-                        listenPort = lease.Port;
-                    }
-                    else
-                    {
-                        listenPort = 0;
-                    }
-                }
                 listeners[index] = new CoverListenerOptions
                 {
                     Id = configured.Id,
-                    ListenAddress = bindAddress,
-                    ListenPort = listenPort,
+                    ListenAddress = IPAddress.Parse(configured.Bind),
+                    ListenPort = options.UseEphemeralPortsForTesting ? 0 : configured.Port,
                     Enabled = true,
                     EnableHttp1 = true,
                     EnableHttp2 = true,
-                    EnableHttp3 = http3Listener,
+                    EnableHttp3 = false,
                     PublicHostNames = [],
                 };
             }
 
-            var coverOptions = new CoverServerOptions
+        var coverOptions = new CoverServerOptions
+        {
+            Mode = mode,
+            Welcome = welcome,
+            Static = staticSite,
+            Mirror = mirror,
+            Listeners = listeners,
+            TlsProtocols = options.AllowTls12Compatibility
+                ? SslProtocols.Tls12 | SslProtocols.Tls13
+                : SslProtocols.Tls13,
+            Certificates = new CoverCertificateOptions
             {
-                Mode = mode,
-                Welcome = welcome,
-                Static = staticSite,
-                Mirror = mirror,
-                Listeners = listeners,
-                TlsProtocols = options.AllowTls12Compatibility
-                    ? SslProtocols.Tls12 | SslProtocols.Tls13
-                    : SslProtocols.Tls13,
-                Http3TunnelHandler = http3Profile ? http3TunnelHandler : null,
-                Certificates = new CoverCertificateOptions
-                {
-                    Source = source,
-                    Domains = configuration.Domains.ToArray(),
-                    ExplicitlyAllowSelfSigned = configuration.Certificate is SelfSignedCertificateConfig { AcknowledgeRisk: true },
-                },
-                ManagementPort = null,
-            };
-            if (options.FastTcpBootstrap is { } fastTcpBootstrap)
-            {
-                if (fastTcpBootstrap.Authority is null)
-                    throw new ArgumentException("FastTcpBootstrap.Authority must not be null.");
-                if (options.AllowTls12Compatibility && !fastTcpBootstrap.AllowTls12CompatibilityForTesting)
-                    throw new ArgumentException("FastTcpBootstrap requires a TLS 1.3-only listener; TLS 1.2 compatibility is not permitted for production front-door wiring.");
-                coverOptions = FastTcpBootstrapCoverFrontDoor.AddFastTcpBootstrap(
-                    coverOptions, fastTcpBootstrap.Authority, fastTcpBootstrap.TargetPort,
-                    fastTcpBootstrap.TimeProvider, fastTcpBootstrap.Path, fastTcpBootstrap.BearerTokenStore);
-            }
-            testingPortLease = leases.Count switch
-            {
-                0 => null,
-                1 => leases[0],
-                _ => new MultipleTestingPortLeases(leases.ToArray()),
-            };
+                Source = source,
+                Domains = configuration.Domains.ToArray(),
+                ExplicitlyAllowSelfSigned = configuration.Certificate is SelfSignedCertificateConfig { AcknowledgeRisk: true },
+            },
+            ManagementPort = null,
+        };
+        if (options.FastTcpBootstrap is { } fastTcpBootstrap)
+        {
+            if (fastTcpBootstrap.Authority is null)
+                throw new ArgumentException("FastTcpBootstrap.Authority must not be null.");
+            if (options.AllowTls12Compatibility && !fastTcpBootstrap.AllowTls12CompatibilityForTesting)
+                throw new ArgumentException("FastTcpBootstrap requires a TLS 1.3-only listener; TLS 1.2 compatibility is not permitted for production front-door wiring.");
+            coverOptions = FastTcpBootstrapCoverFrontDoor.AddFastTcpBootstrap(
+                coverOptions, fastTcpBootstrap.Authority, fastTcpBootstrap.TargetPort,
+                fastTcpBootstrap.TimeProvider, fastTcpBootstrap.Path, fastTcpBootstrap.BearerTokenStore);
+        }
             return coverOptions;
-        }
-        catch
-        {
-            foreach (TestingDualProtocolPortLease lease in leases) lease.Dispose();
-            throw;
-        }
     }
-
-    private sealed class MultipleTestingPortLeases(TestingDualProtocolPortLease[] leases) : IDisposable
-    {
-        public void Dispose()
-        {
-            foreach (TestingDualProtocolPortLease lease in leases) lease.Dispose();
-        }
-    }
-
     internal static async ValueTask DisposeQuietlyAsync(ICertificateSource source)
     {
         try { await source.DisposeAsync().ConfigureAwait(false); }

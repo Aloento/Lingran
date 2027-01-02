@@ -6,16 +6,15 @@ using Lingran.Auth;
 namespace Lingran.StreamCore.Security;
 
 /// <summary>
-/// TS1Q v1 bearer admission codec and in-band admission exchange. The wire format matches the existing
-/// product TS1Q admission used by QUIC-STREAM/1: an 8-byte header (ASCII "TS1Q", version 1, reserved 0,
-/// big-endian uint16 token length), the ASCII token body, and a one-byte response (0 Accepted, 1 Rejected).
-/// These helpers carry no transport security of their own; callers must run them only inside an
-/// authenticated TLS 1.3 <see cref="System.Net.Security.SslStream"/> session and never put credentials in plaintext.
+/// StreamCore admission codec and in-band admission exchange: an 8-byte header (ASCII "LRAQ",
+/// version 1, reserved 0, big-endian uint16 token length), the ASCII token body, and a one-byte
+/// response (0 Accepted, 1 Rejected). Callers must run these helpers inside an authenticated TLS 1.3
+/// <see cref="System.Net.Security.SslStream"/> session and never put credentials in plaintext.
 /// </summary>
 public static class StreamCoreTlsAdmission
 {
-    /// <summary>Four-byte ASCII magic: TS1Q.</summary>
-    public static ReadOnlySpan<byte> Magic => [0x54, 0x53, 0x31, 0x51];
+    /// <summary>Four-byte ASCII magic: StreamCore admission.</summary>
+    public static ReadOnlySpan<byte> Magic => [0x4C, 0x52, 0x41, 0x51];
 
     /// <summary>The only supported admission preamble version.</summary>
     public const byte Version = 1;
@@ -38,14 +37,14 @@ public static class StreamCoreTlsAdmission
     /// <summary>Response byte rejecting the credential. All rejection reasons use this same byte.</summary>
     public const byte Rejected = 1;
 
-    /// <summary>Encodes one canonical TS1Q admission request frame without sending it.</summary>
+    /// <summary>Encodes one canonical StreamCore admission request frame without sending it.</summary>
     /// <param name="token">Canonical 43-character Base64url bearer token.</param>
     /// <returns>The exact 8-byte header followed by the ASCII token bytes.</returns>
     public static byte[] EncodeRequest(string token)
     {
         ArgumentNullException.ThrowIfNull(token);
         if (token.Length is < 1 or > MaximumTokenBytes || !BearerTokenFormat.IsWellFormed(token.AsSpan()))
-            throw new ArgumentException("The TS1Q bearer credential must be a canonical 256-bit Base64url token.", nameof(token));
+            throw new ArgumentException("The StreamCore bearer credential must be a canonical 256-bit Base64url token.", nameof(token));
 
         byte[] frame = new byte[HeaderSize + token.Length];
         Magic.CopyTo(frame);
@@ -54,11 +53,11 @@ public static class StreamCoreTlsAdmission
         BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(6, 2), checked((ushort)token.Length));
         int written = Encoding.ASCII.GetBytes(token.AsSpan(), frame.AsSpan(HeaderSize));
         if (written != token.Length)
-            throw new InvalidOperationException("The TS1Q bearer credential could not be encoded as ASCII.");
+            throw new InvalidOperationException("The StreamCore bearer credential could not be encoded as ASCII.");
         return frame;
     }
 
-    /// <summary>Writes one TS1Q admission request to the stream. Must only be called inside TLS.</summary>
+    /// <summary>Writes one StreamCore admission request to the stream. Must only be called inside TLS.</summary>
     public static async ValueTask WriteRequestAsync(Stream stream, string token, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -74,34 +73,34 @@ public static class StreamCoreTlsAdmission
         }
     }
 
-    /// <summary>Reads one bounded TS1Q admission request from the stream and returns its canonical token.</summary>
+    /// <summary>Reads one bounded StreamCore admission request from the stream and returns its canonical token.</summary>
     /// <exception cref="StreamCoreTlsException">The frame is missing, truncated, oversized, malformed or non-canonical.</exception>
     public static async ValueTask<string> ReadRequestAsync(Stream stream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
         byte[] header = new byte[HeaderSize];
         if (!await ReadExactlyAsync(stream, header, cancellationToken).ConfigureAwait(false))
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionTruncated, "The TS1Q admission header ended before it was complete.");
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionTruncated, "The StreamCore admission header ended before it was complete.");
 
         if (!header.AsSpan(0, 4).SequenceEqual(Magic))
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionMalformed, "The TS1Q admission frame did not start with the TS1Q magic.");
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionMalformed, "The StreamCore admission frame did not start with the StreamCore admission magic.");
         if (header[4] != Version || header[5] != Reserved)
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionMalformed, "The TS1Q admission frame version or reserved byte is unsupported.");
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionMalformed, "The StreamCore admission frame version or reserved byte is unsupported.");
 
         int length = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(6, 2));
         if (length == 0)
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionMissingToken, "The TS1Q admission frame declared an empty bearer token.");
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionMissingToken, "The StreamCore admission frame declared an empty bearer token.");
         if (length > MaximumTokenBytes)
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionOversized, $"The TS1Q admission token length {length} exceeds the maximum {MaximumTokenBytes} bytes.");
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionOversized, $"The StreamCore admission token length {length} exceeds the maximum {MaximumTokenBytes} bytes.");
 
         byte[] body = new byte[length];
         try
         {
             if (!await ReadExactlyAsync(stream, body, cancellationToken).ConfigureAwait(false))
-                throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionTruncated, "The TS1Q admission token ended before it was complete.");
+                throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionTruncated, "The StreamCore admission token ended before it was complete.");
             string token = Encoding.ASCII.GetString(body);
             if (!BearerTokenFormat.IsWellFormed(token.AsSpan()))
-                throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionMalformed, "The TS1Q admission credential is not a canonical 256-bit Base64url token.");
+                throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionMalformed, "The StreamCore admission credential is not a canonical 256-bit Base64url token.");
             return token;
         }
         finally
@@ -110,31 +109,31 @@ public static class StreamCoreTlsAdmission
         }
     }
 
-    /// <summary>Writes the single-byte TS1Q admission response (Accepted or Rejected) and flushes it.</summary>
+    /// <summary>Writes the single-byte StreamCore admission response (Accepted or Rejected) and flushes it.</summary>
     public static async ValueTask WriteResponseAsync(Stream stream, byte response, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
         if (response is not (Accepted or Rejected))
-            throw new ArgumentOutOfRangeException(nameof(response), response, "The TS1Q admission response must be Accepted (0) or Rejected (1).");
+            throw new ArgumentOutOfRangeException(nameof(response), response, "The StreamCore admission response must be Accepted (0) or Rejected (1).");
         byte[] one = [response];
         await stream.WriteAsync(one, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Reads and validates the single-byte TS1Q admission response.</summary>
+    /// <summary>Reads and validates the single-byte StreamCore admission response.</summary>
     public static async ValueTask<byte> ReadResponseAsync(Stream stream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
         byte[] response = new byte[1];
         if (!await ReadExactlyAsync(stream, response, cancellationToken).ConfigureAwait(false))
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionTruncated, "The TS1Q admission response ended before it arrived.");
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionTruncated, "The StreamCore admission response ended before it arrived.");
         if (response[0] is not (Accepted or Rejected))
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionMalformed, "The TS1Q admission response byte is invalid.");
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionMalformed, "The StreamCore admission response byte is invalid.");
         return response[0];
     }
 
     /// <summary>
-    /// Client-side TS1Q exchange: sends the credential and reads the server response.
+    /// Client-side StreamCore admission exchange: sends the credential and reads the server response.
     /// A Rejected response raises <see cref="StreamCoreTlsException"/> with kind <see cref="StreamCoreTlsFailureKind.AdmissionRejected"/>;
     /// no admission reason is returned to the client.
     /// </summary>
@@ -144,11 +143,11 @@ public static class StreamCoreTlsAdmission
         await WriteRequestAsync(stream, token, cancellationToken).ConfigureAwait(false);
         byte response = await ReadResponseAsync(stream, cancellationToken).ConfigureAwait(false);
         if (response == Rejected)
-            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionRejected, "The TS1Q bearer credential was rejected by the peer.");
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AdmissionRejected, "The StreamCore bearer credential was rejected by the peer.");
     }
 
     /// <summary>
-    /// Server-side TS1Q exchange using the existing product bearer-token contract. Reads one bounded frame,
+    /// Server-side StreamCore admission exchange using the existing product bearer-token contract. Reads one bounded frame,
     /// invokes the authenticator, and writes Accepted (returning the identity) or Rejected (raising
     /// <see cref="StreamCoreTlsException"/> with <see cref="StreamCoreTlsException.AdmissionFailureReason"/>).
     /// Malformed/missing/oversized/truncated frames fail closed without invoking the authenticator and without
@@ -195,7 +194,7 @@ public static class StreamCoreTlsAdmission
             }
             throw new StreamCoreTlsException(
                 StreamCoreTlsFailureKind.AdmissionRejected,
-                "The TS1Q bearer credential was rejected.",
+                "The StreamCore bearer credential was rejected.",
                 innerException: null,
                 admissionFailureReason: result.FailureReason);
         }
@@ -204,7 +203,7 @@ public static class StreamCoreTlsAdmission
         return result.Identity;
     }
 
-    /// <summary>Server-side TS1Q exchange backed directly by the existing <see cref="BearerTokenService"/>.</summary>
+    /// <summary>Server-side StreamCore admission exchange backed directly by the existing <see cref="BearerTokenService"/>.</summary>
     public static ValueTask<BearerTokenIdentity> AcceptAsync(Stream stream, BearerTokenService authenticator, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(authenticator);

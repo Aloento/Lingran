@@ -221,7 +221,7 @@ public sealed class CliTrustRootTests
         Assert.DoesNotContain("invalid-trust-root.pem", result.AllOutput);
     }
 
-    [ThinQuicFact]
+    [Fact]
     public async Task Check_secrets_accepts_a_valid_trust_root_without_opening_sockets()
     {
         using var directory = new CliTempDirectory();
@@ -240,7 +240,8 @@ public sealed class CliTrustRootTests
         Assert.Contains("composition: accepted", result.StandardOutput);
         Assert.DoesNotContain(token, result.AllOutput);
         Assert.DoesNotContain("error:", result.StandardError);
-        Assert.Equal("", result.StandardError);
+        Assert.Contains("warning: cli.fasttcp_raw_skipped", result.StandardError, StringComparison.Ordinal);
+        Assert.Contains("StreamCore/TLS-TCP", result.StandardError, StringComparison.Ordinal);
     }
 
     private static X509Certificate2 CreateCertificate(string commonName)

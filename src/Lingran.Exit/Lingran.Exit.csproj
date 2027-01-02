@@ -7,7 +7,6 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="Lingran.QuicStreams" />
-    <InternalsVisibleTo Include="Lingran.QuicStreams.Tests" />
+    <InternalsVisibleTo Include="Lingran.Exit.Tests" />
   </ItemGroup>
 </Project>

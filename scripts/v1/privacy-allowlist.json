@@ -4,87 +4,87 @@
     {
       "rule": "ip.private",
       "cidr": "10.9.0.0/16",
-      "reason": "Synthetic RFC 1918 fixtures used by unit tests, bench netns harness, interop scripts or docs examples; not deployed hosts"
+      "reason": "Synthetic RFC 1918 fixtures used by tests and scripts; not deployed hosts"
     },
     {
       "rule": "ip.private",
       "cidr": "10.250.0.0/16",
-      "reason": "Synthetic RFC 1918 fixtures used by unit tests, bench netns harness, interop scripts or docs examples; not deployed hosts"
+      "reason": "Synthetic RFC 1918 fixtures used by tests and scripts; not deployed hosts"
     },
     {
       "rule": "ip.private",
       "cidr": "10.251.0.0/16",
-      "reason": "Synthetic RFC 1918 fixtures used by unit tests, bench netns harness, interop scripts or docs examples; not deployed hosts"
+      "reason": "Synthetic RFC 1918 fixtures used by tests and scripts; not deployed hosts"
     },
     {
       "rule": "ip.private",
       "cidr": "10.252.0.0/16",
-      "reason": "Synthetic RFC 1918 fixtures used by unit tests, bench netns harness, interop scripts or docs examples; not deployed hosts"
+      "reason": "Synthetic RFC 1918 fixtures used by tests and scripts; not deployed hosts"
     },
     {
       "rule": "ip.private",
       "cidr": "10.253.0.0/16",
-      "reason": "Synthetic RFC 1918 fixtures used by unit tests, bench netns harness, interop scripts or docs examples; not deployed hosts"
+      "reason": "Synthetic RFC 1918 fixtures used by tests and scripts; not deployed hosts"
     },
     {
       "rule": "ip.private",
       "cidr": "10.111.222.0/23",
-      "reason": "Documented product setup defaults and synthetic per-node example ranges in docs, source and tests"
+      "reason": "Product setup defaults and synthetic per-node example ranges in source and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.0.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.1.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.2.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.10.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.20.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.30.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.40.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.44.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.50.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.77.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
       "cidr": "10.99.0.0/16",
-      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and tests"
     },
     {
       "rule": "ip.private",
@@ -99,37 +99,37 @@
     {
       "rule": "ip.private",
       "cidr": "172.16.0.0/16",
-      "reason": "RFC 1918 test fixture range in interop tests, scanner range constants and network docs"
+      "reason": "RFC 1918 test fixture range in interop tests, scanner range constants and network tests"
     },
     {
       "rule": "ip.private",
       "cidr": "192.168.0.0/24",
-      "reason": "RFC 1918 LAN example and test fixture range used in docs, Mesh CLI examples and unit tests"
+      "reason": "RFC 1918 LAN example and test fixture range used in examples and unit tests"
     },
     {
       "rule": "ip.private",
       "cidr": "192.168.1.0/24",
-      "reason": "RFC 1918 LAN example and test fixture range used in docs, Mesh CLI examples and unit tests"
+      "reason": "RFC 1918 LAN example and test fixture range used in examples and unit tests"
     },
     {
       "rule": "ip.private",
       "cidr": "fd00::/16",
-      "reason": "Synthetic IPv6 unique-local fixture range used by docs, VPN setup defaults or unit tests"
+      "reason": "Synthetic IPv6 unique-local fixture range used by VPN setup defaults or unit tests"
     },
     {
       "rule": "ip.private",
       "cidr": "fd09::/16",
-      "reason": "Synthetic IPv6 unique-local fixture range used by docs, VPN setup defaults or unit tests"
+      "reason": "Synthetic IPv6 unique-local fixture range used by VPN setup defaults or unit tests"
     },
     {
       "rule": "ip.private",
       "cidr": "fd99::/16",
-      "reason": "Synthetic IPv6 unique-local fixture range used by docs, VPN setup defaults or unit tests"
+      "reason": "Synthetic IPv6 unique-local fixture range used by VPN setup defaults or unit tests"
     },
     {
       "rule": "ip.private",
       "cidr": "fd74:7375:6261::/48",
-      "reason": "Synthetic IPv6 unique-local fixture range used by docs, VPN setup defaults or unit tests"
+      "reason": "Synthetic IPv6 unique-local fixture range used by VPN setup defaults or unit tests"
     },
     {
       "rule": "ip.private",
@@ -347,11 +347,6 @@
       "reason": "Claim type identifier literal ends in _id and contains token; it is not a credential"
     },
     {
-      "rule": "secret.auth",
-      "path": "src/Lingran.Auth/README.md",
-      "reason": "Documentation names the standard authentication header scheme without a credential"
-    },
-    {
       "rule": "ip.public",
       "path": "src/Lingran.Acme/AcmeCertificates.cs",
       "reason": "ASN.1 subject alternative name object identifier is misdetected as a dotted public address"
@@ -360,11 +355,6 @@
       "rule": "domain.url",
       "path": "src/Lingran.Acme/CloudflareDns01Provider.cs",
       "reason": "Official public DNS provider API base URL is a documented service endpoint, not a private deployment"
-    },
-    {
-      "rule": "domain.url",
-      "path": "src/Lingran.Acme/README.md",
-      "reason": "Library documentation describes the official DNS provider API endpoint; no private identifier"
     },
     {
       "rule": "secret.assignment",
@@ -397,16 +387,6 @@
       "reason": "ASN.1 subject alternative name object identifier in mock CA code is misdetected as a public IPv4 address"
     },
     {
-      "rule": "domain.url",
-      "path": "src/Lingran.RuleSets/README.md",
-      "reason": "Public official documentation links for the independently implemented ruleset decoder; no private endpoint or deployment data"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "src/Lingran.Nodes/README.md",
-      "reason": "Schema example field credentialId and its synthetic profile name are misdetected as a secret"
-    },
-    {
       "rule": "secret.assignment",
       "path": "tests/Lingran.Nodes.Tests/SchemaTests.cs",
       "reason": "Synthetic credentialId parameter and fixture identifiers in pure serialization tests, not a secret"
@@ -427,164 +407,14 @@
       "reason": "Documents the same pinned public Microsoft package-feed URLs for official MsQuic 2.6.5 Linux runtime provenance; no private endpoint or deployment data"
     },
     {
-      "rule": "ip.cgnat",
-      "path": "src/Lingran.L3/L3LeaseManager.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "src/Lingran.L3/L3SpecialAddresses.cs",
-      "reason": "IANA special-use IPv6 boundary constants and synthetic L3 classifier fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "src/Lingran.L3/README.md",
-      "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicLifecycleTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicLoopbackTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicPmtuTests.cs",
-      "reason": "Synthetic shared-address-space L3 lease pool fixtures for downstream PMTU loopback tests; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicNegativeTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicNegativeTests.cs",
-      "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicReviewRegressionTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicSmokeTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/RawL3Peer.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/ControlCodecTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/FuzzTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/PmtuSignalTests.cs",
-      "reason": "Synthetic shared-address-space L3 lease pool fixtures for downstream PMTU signal unit tests; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/IpPacketTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/LeaseManagerTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
-      "reason": "IANA special-use IPv6 boundary constants and synthetic L3 classifier fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
-      "reason": "Synthetic L3 IPv6 unique-local protocol/classifier fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
-      "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/TestHelpers.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
       "rule": "email.address",
       "value": "dev@lingran.local",
-      "reason": "Synthetic project-local .local worktree identity used by three already-merged QuicLook commits; not a personal mailbox and the .local domain is non-routable."
+      "reason": "Synthetic project-local .local worktree identity; not a personal mailbox and the .local domain is non-routable."
     },
     {
       "rule": "email.address",
       "value": "agent@lingran.local",
-      "reason": "Synthetic project-local .local worktree identity used by two already-merged QUIC-FEC commits; not a personal mailbox and the .local domain is non-routable."
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/BackendLifecycleTests.cs",
-      "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/NetlinkAndAdapterTests.cs",
-      "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/NftAndOptionsTests.cs",
-      "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/TestDoubles.cs",
-      "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Hosts.Tests/TestDoubles.cs",
-      "reason": "Synthetic L3 host gateway fixtures using documentation-only public test addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Hosts.Tests/NetlinkAndAdapterTests.cs",
-      "reason": "Synthetic L3 host gateway fixtures using documentation-only public test addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
-      "reason": "Synthetic L3 netns kernel gate fixtures for the default shared-address-space lease pool; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
-      "reason": "Synthetic L3 netns kernel gate fixtures for private/ULA/mandatory-drop boundary checks; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "tests/Lingran.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
-      "reason": "Synthetic L3 netns kernel gate fixtures for link-local/metadata mandatory-drop checks; not deployed endpoints"
+      "reason": "Synthetic project-local .local worktree identity; not a personal mailbox and the .local domain is non-routable."
     },
     {
       "rule": "ip.linklocal",
@@ -599,12 +429,7 @@
     {
       "rule": "ip.cgnat",
       "path": ".github/workflows/l3-macos-gateway.yml",
-      "reason": "Pre-fix macOS gateway workflow fixture uses the shared-address-space L3 test pool; not a deployed endpoint"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "src/Lingran.L3.Hosts/README.md",
-      "reason": "L3.Hosts README documents the synthetic shared-address-space test pool used by gateway gates; not deployed endpoints"
+      "reason": "macOS gateway workflow fixture uses the shared-address-space L3 test pool; not a deployed endpoint"
     },
     {
       "rule": "ip.cgnat",
@@ -622,76 +447,6 @@
       "reason": "Synthetic shared-address-space L3 client/server E2E fixtures over loopback; not deployed endpoints"
     },
     {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
-      "reason": "Pre-fix macOS gateway backend unit fixtures for the shared-address-space test pool/conntrack parser; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayCleanerTests.cs",
-      "reason": "Pre-fix macOS PF cleaner unit fixtures for the shared-address-space test pool; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
-      "reason": "Pre-fix macOS gateway integration gate fixtures for the shared-address-space test pool; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
-      "reason": "Pre-fix macOS gateway parser/probe unit fixtures for the shared-address-space test pool; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
-      "reason": "Pre-fix macOS gateway backend unit fixtures using synthetic LAN/egress subnet addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayCleanerTests.cs",
-      "reason": "Pre-fix macOS PF cleaner parser fixtures using synthetic LAN/egress addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
-      "reason": "Pre-fix macOS gateway integration fixtures including metadata-copy/private mandatory-drop test addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
-      "reason": "Pre-fix macOS gateway parser/probe fixtures using synthetic LAN/egress addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
-      "reason": "Pre-fix macOS gateway integration fixtures using link-local/metadata mandatory-drop test addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
-      "reason": "Pre-fix macOS gateway parser/probe fixtures using synthetic IPv4/IPv6 link-local addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
-      "reason": "Pre-fix macOS gateway fixture uses a synthetic globally scoped IPv6 egress address; not a deployed endpoint"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
-      "reason": "Pre-fix macOS gateway probe fixture uses a synthetic globally scoped IPv6 egress address; not a deployed endpoint"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
-      "reason": "Pre-fix macOS gateway parser unit fixtures assign synthetic numeric PF enable tokens; not credentials"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayDualStackIntegrationTests.cs",
-      "reason": "Synthetic shared-address-space macOS gateway dual-stack real-kernel gate fixtures (dedicated test pool and host routes only); not deployed endpoints"
-    },
-    {
       "rule": "ip.public",
       "path": "scripts/v1/l3-linux-e2e-target.py",
       "reason": "Disposable netns E2E target helper binds synthetic public documentation-test destination addresses on loopback; not deployed endpoints"
@@ -700,21 +455,6 @@
       "rule": "ip.public",
       "path": "scripts/v1/l3-linux-e2e-test.sh",
       "reason": "Disposable netns E2E gate topology assigns synthetic public documentation-test destination addresses on target loopback; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "src/Lingran.L3.Hosts/README.md",
-      "reason": "L3.Hosts README documents the disposable Linux E2E gate's synthetic destination/egress addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
-      "reason": "Synthetic policy destination/egress fixtures for the disposable Linux L3 E2E gate; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
-      "reason": "Synthetic shared-address-space L3 lease pool fixture for the disposable Linux E2E gate; not a deployed endpoint"
     },
     {
       "rule": "ip.linklocal",
@@ -745,6 +485,16 @@
       "rule": "domain.url",
       "path": "tests/Lingran.StreamCore.Blackbox.Tests/run-qa.ps1",
       "reason": "Official Microsoft Visual Studio TeamTest TRX XML namespace URI used for parsing local test results; not a network endpoint or deployed domain"
+    },
+    {
+      "rule": "ip.public",
+      "path": "src/Lingran.FastTcp/Appearance/FastTcpBootstrapCertificateValidator.cs",
+      "reason": "ASN.1 extended key usage object identifier (serverAuth) is misdetected as a public IPv4 address; not a network endpoint"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/Lingran.FastTcp.Tests/FastTcpBootstrapHttpClientTrustTests.cs",
+      "reason": "Synthetic bearer header assertion for a loopback-only portable TLS test server; not a credential"
     }
   ]
 }

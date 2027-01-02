@@ -13,17 +13,29 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     private readonly IClientRuntimeService _service;
     private readonly AppLocalizer _text;
     private readonly IUiDispatcher _dispatcher;
+    private readonly IDesktopPrivilegeService _privilege;
     private DesktopRuntimeSnapshot _snapshot;
     private long _configurationVersion;
     private bool _unexpectedFailure;
+    private string? _lastConfigurationJson;
+    private DesktopRuntimeLoadOptions? _lastLoadOptions;
+    private string? _privilegeFailureKind;
+    private string? _privilegeFailureReasons;
+    private string? _privilegeFailureDetail;
+    private bool _suppressRelaunch;
     private int _disposed;
 
     /// <summary>Creates the shared runtime session around an injected runtime port.</summary>
-    public RuntimeSessionViewModel(IClientRuntimeService service, AppLocalizer text, IUiDispatcher? dispatcher = null)
+    public RuntimeSessionViewModel(
+        IClientRuntimeService service,
+        AppLocalizer text,
+        IUiDispatcher? dispatcher = null,
+        IDesktopPrivilegeService? privilege = null)
     {
         _service = service ?? throw new ArgumentNullException(nameof(service));
         _text = text ?? throw new ArgumentNullException(nameof(text));
         _dispatcher = dispatcher ?? new ImmediateUiDispatcher();
+        _privilege = privilege ?? NoDesktopPrivilegeService.Instance;
         _snapshot = _service.Snapshot;
         ConnectCommand = new AsyncRelayCommand(ConnectAsync, () => CanConnect);
         DisconnectCommand = new AsyncRelayCommand(DisconnectAsync, () => CanDisconnect);
@@ -31,6 +43,9 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
         _service.Changed += OnRuntimeChanged;
         _text.LanguageChanged += OnLanguageChanged;
     }
+
+    /// <summary>Raised after a UAC-restarted instance has been launched; the original window should close.</summary>
+    public event EventHandler? ElevationStarted;
 
     /// <summary>Starts the real carrier for the loaded configuration.</summary>
     public AsyncRelayCommand ConnectCommand { get; }
@@ -93,7 +108,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     public bool CanRetry => State == DesktopRuntimeState.Failed && HasConfiguration;
 
     /// <summary>Whether the latest snapshot, or a recovered host failure, needs explaining.</summary>
-    public bool HasError => _snapshot.Error is not null || _unexpectedFailure;
+    public bool HasError => _snapshot.Error is not null || _unexpectedFailure || _privilegeFailureKind is not null;
 
     /// <summary>Whether the current state should be presented as a failure.</summary>
     public bool IsFailed => HasError;
@@ -139,6 +154,11 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     {
         get
         {
+            if (_privilegeFailureKind is not null)
+            {
+                return _text["runtime.error.title.privilege"];
+            }
+
             if (_snapshot.Error is { } error)
             {
                 return _text["runtime.error.title." + ErrorKindName(error.Kind)];
@@ -153,6 +173,11 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     {
         get
         {
+            if (_privilegeFailureKind is not null)
+            {
+                return PrivilegeErrorDetail;
+            }
+
             if (_snapshot.Error is { } error)
             {
                 return AppLocalizerCatalog.Texts.ContainsKey(error.Code) ? _text[error.Code] : error.Message;
@@ -167,6 +192,11 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     {
         get
         {
+            if (_privilegeFailureKind is not null)
+            {
+                return "desktop_runtime.privilege_required";
+            }
+
             if (_snapshot.Error is not { } error)
             {
                 return string.Empty;
@@ -206,6 +236,22 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     public string ActiveConnectionsText => _snapshot.LocalProxyActiveConnections is { } count
         ? count.ToString(CultureInfo.InvariantCulture)
         : "—";
+
+    /// <summary>Whether this connection has a system DNS takeover status to display.</summary>
+    public bool HasSystemDnsStatus => _snapshot.SystemDns is { Enabled: true };
+
+    /// <summary>Active or inactive system DNS takeover status for this connection.</summary>
+    public string SystemDnsStatusText => _snapshot.SystemDns is { Enabled: true } status
+        ? status.Active
+            ? _text.Format("runtime.systemDns.active", status.Target ?? "—")
+            : _text["runtime.systemDns.inactive"]
+        : string.Empty;
+
+    /// <summary>Runtime-provided explanation or warning for the system DNS takeover attempt.</summary>
+    public string SystemDnsDetailText => _snapshot.SystemDns is { Enabled: true, Message: { Length: > 0 } message } ? message : string.Empty;
+
+    /// <summary>Whether the runtime provided a system DNS warning or explanation to display.</summary>
+    public bool HasSystemDnsDetail => !string.IsNullOrEmpty(SystemDnsDetailText);
 
     /// <summary>Elapsed connected time; the window's one-second tick refreshes this without polling the network.</summary>
     public string UptimeText => _snapshot.Uptime is { } uptime
@@ -262,6 +308,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(configurationJson);
         _unexpectedFailure = false;
+        ClearPrivilegeFailure();
         DesktopRuntimeOperationResult result;
         try
         {
@@ -273,8 +320,37 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
             result = new DesktopRuntimeOperationResult { Succeeded = false };
         }
 
+        if (result.Succeeded)
+        {
+            _lastConfigurationJson = configurationJson;
+            _lastLoadOptions = options;
+        }
         ApplySnapshot(_service.Snapshot);
         return result;
+    }
+
+    /// <summary>Loads and connects the configuration passed by an elevated relaunch before the window is shown.</summary>
+    public async Task<bool> RestoreElevatedSessionAsync(
+        string configurationJson,
+        DesktopRuntimeLoadOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(configurationJson);
+        _suppressRelaunch = true;
+        try
+        {
+            DesktopRuntimeOperationResult loaded = await LoadConfigurationAsync(configurationJson, options, cancellationToken).ConfigureAwait(true);
+            if (!loaded.Succeeded)
+            {
+                return false;
+            }
+            await ConnectAsync().ConfigureAwait(true);
+            return IsConnected;
+        }
+        finally
+        {
+            _suppressRelaunch = false;
+        }
     }
 
     private async Task ConnectAsync()
@@ -285,9 +361,23 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
         }
 
         _unexpectedFailure = false;
+        ClearPrivilegeFailure();
+        bool privilegeBlocked = false;
         try
         {
-            await _service.ConnectAsync().ConfigureAwait(true);
+            DesktopRuntimePrivilegeRequirement requirement = await GetPrivilegeRequirementAsync().ConfigureAwait(true);
+            if (requirement.Required && !requirement.SatisfiedByCurrentProcess)
+            {
+                await HandlePrivilegeRequirementAsync(requirement).ConfigureAwait(true);
+                if (_privilegeFailureKind is not null || !IsConnected)
+                {
+                    privilegeBlocked = true;
+                }
+            }
+            if (!privilegeBlocked && !IsConnected)
+            {
+                await _service.ConnectAsync().ConfigureAwait(true);
+            }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -295,6 +385,108 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
         }
 
         ApplySnapshot(_service.Snapshot);
+    }
+
+    private async Task<DesktopRuntimePrivilegeRequirement> GetPrivilegeRequirementAsync()
+    {
+        try
+        {
+            return await _service.GetPrivilegeRequirementAsync().ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return DesktopRuntimePrivilegeRequirement.NotRequired;
+        }
+    }
+
+    private async Task HandlePrivilegeRequirementAsync(DesktopRuntimePrivilegeRequirement requirement)
+    {
+        string reasons = string.Join(",", requirement.Reasons);
+        ClearPrivilegeFailure();
+        if (_suppressRelaunch)
+        {
+            SetPrivilegeFailure("restartNotElevated", reasons, null);
+            return;
+        }
+        if (!_privilege.CanAutoElevate || _lastConfigurationJson is null)
+        {
+            SetPrivilegeFailure("manual", reasons, _privilege.ManualLaunchCommand);
+            return;
+        }
+        DesktopPrivilegeRelaunchResult result;
+        try
+        {
+            result = await _privilege.RelaunchElevatedAsync(_lastConfigurationJson, _lastLoadOptions).ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            result = new DesktopPrivilegeRelaunchResult(false, false, exception.Message);
+        }
+        if (result.Started)
+        {
+            ClearPrivilegeFailure();
+            NotifyAll();
+            ElevationStarted?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+        if (result.Cancelled)
+        {
+            SetPrivilegeFailure("cancelled", reasons, null);
+        }
+        else
+        {
+            SetPrivilegeFailure("startFailed", reasons, result.Error ?? _privilege.ManualLaunchCommand);
+        }
+    }
+
+    private string FormatPrivilegeReasons(string rawReasons)
+    {
+        string[] reasons = rawReasons.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (reasons.Length == 0)
+            return _text["runtime.privilege.reason.unknown"];
+        var parts = new List<string>(reasons.Length);
+        foreach (string reason in reasons)
+        {
+            parts.Add(reason switch
+            {
+                "tun" => _text["runtime.privilege.reason.tun"],
+                "system-dns" => _text["runtime.privilege.reason.systemDns"],
+                "fast-tcp-raw" => _text["runtime.privilege.reason.fastTcpRaw"],
+                "fast-tcp-raw-only" => _text["runtime.privilege.reason.fastTcpRawOnly"],
+                _ => reason,
+            });
+        }
+        return string.Join(", ", parts);
+    }
+
+    private void SetPrivilegeFailure(string kind, string reasons, string? detail)
+    {
+        _privilegeFailureKind = kind;
+        _privilegeFailureReasons = reasons;
+        _privilegeFailureDetail = detail;
+        NotifyAll();
+    }
+
+    private void ClearPrivilegeFailure()
+    {
+        _privilegeFailureKind = null;
+        _privilegeFailureReasons = null;
+        _privilegeFailureDetail = null;
+    }
+
+    private string PrivilegeErrorDetail
+    {
+        get
+        {
+            string prefix = _text.Format("runtime.privilege.required", FormatPrivilegeReasons(_privilegeFailureReasons ?? string.Empty));
+            return _privilegeFailureKind switch
+            {
+                "cancelled" => prefix + " " + _text["runtime.privilege.uacCancelled"],
+                "startFailed" => prefix + " " + _text.Format("runtime.privilege.startFailed", _privilegeFailureDetail ?? string.Empty),
+                "restartNotElevated" => prefix + " " + _text["runtime.privilege.restartNotElevated"],
+                _ => prefix + " " + _text.Format("runtime.privilege.manual", _privilegeFailureDetail ?? string.Empty),
+            };
+        }
     }
 
     private async Task DisconnectAsync()
@@ -366,6 +558,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
         if (snapshot.Revision != _snapshot.Revision)
         {
             _unexpectedFailure = false;
+            ClearPrivilegeFailure();
         }
 
         if (!ReferenceEquals(_snapshot.Configuration, snapshot.Configuration))

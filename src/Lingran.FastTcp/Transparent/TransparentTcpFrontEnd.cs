@@ -8,7 +8,7 @@ namespace Lingran.FastTcp.Transparent;
 /// <summary>One intercepted packet and the platform capture hint that matters for injecting its replies.</summary>
 public readonly record struct CapturedPacket(byte[] Data, bool Loopback);
 
-/// <summary>Platform packet interception/injection channel (WinDivert on Windows, a TUN device on Linux in this prototype).</summary>
+/// <summary>Platform packet interception/injection channel (WinDivert on Windows, a TUN device on Linux).</summary>
 public interface IPacketChannel : IAsyncDisposable
 {
     /// <summary>Waits for the next packet leaving the kernel TCP stack that matches the channel's filter.</summary>
@@ -21,7 +21,7 @@ public interface IPacketChannel : IAsyncDisposable
 /// <summary>
 /// Platform-neutral transparent front end: drains captured packets into <see cref="FastTcpTransparentTerminator"/>, pumps
 /// emitted segments back into the packet channel, and lets the host consume accepted <see cref="FastTcpClient"/> streams.
-/// It does not modify packets: the platform filter must scope capture to this prototype's own target port and the engine
+/// It does not modify packets: the platform filter must scope capture to the configured target port and the engine
 /// answers using the original destination address/port from the intercepted SYN.
 /// </summary>
 public sealed class TransparentTcpFrontEnd : IAsyncDisposable

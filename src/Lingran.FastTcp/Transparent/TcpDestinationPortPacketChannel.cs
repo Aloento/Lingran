@@ -1,7 +1,7 @@
 namespace Lingran.FastTcp.Transparent;
 
 /// <summary>
-/// Narrows an <see cref="IPacketChannel"/> to TCP segments whose destination port matches the prototype port.
+/// Narrows an <see cref="IPacketChannel"/> to TCP segments whose destination port matches the configured port.
 /// Packets for any other destination port, and non-TCP or malformed packets seen on the interface, are counted and
 /// dropped before the FastTcp engine so the harness never answers traffic outside its own target port.
 /// </summary>

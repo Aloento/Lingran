@@ -142,12 +142,12 @@ public sealed class StreamCoreClientHostComposerTests
     }
 
     [Theory]
-    [InlineData("http://edge-a.example.com:8443/ts1", null, "streamcore.endpoint_not_https")]
-    [InlineData("https://user@edge-a.example.com:8443/ts1", null, "streamcore.endpoint_userinfo_forbidden")]
-    [InlineData("https://edge-a.example.com:8443/ts1?x=1", null, "streamcore.endpoint_query_forbidden")]
-    [InlineData("https://edge-a.example.com:8443/ts1#frag", null, "streamcore.endpoint_fragment_forbidden")]
-    [InlineData("https://edge-a.example.com:8443/ts1", "bad name", "streamcore.server_name_invalid")]
-    [InlineData("https://edge-a.example.com:8443/ts1", "bad\u0001name", "streamcore.server_name_invalid")]
+    [InlineData("http://edge-a.example.com:8443/lingran", null, "streamcore.endpoint_not_https")]
+    [InlineData("https://user@edge-a.example.com:8443/lingran", null, "streamcore.endpoint_userinfo_forbidden")]
+    [InlineData("https://edge-a.example.com:8443/lingran?x=1", null, "streamcore.endpoint_query_forbidden")]
+    [InlineData("https://edge-a.example.com:8443/lingran#frag", null, "streamcore.endpoint_fragment_forbidden")]
+    [InlineData("https://edge-a.example.com:8443/lingran", "bad name", "streamcore.server_name_invalid")]
+    [InlineData("https://edge-a.example.com:8443/lingran", "bad\u0001name", "streamcore.server_name_invalid")]
     public async Task Composer_rejects_invalid_endpoint_and_server_name(string endpoint, string? serverName, string expectedCode)
     {
         using X509Certificate2 root = CreateTrustRoot();
@@ -208,7 +208,7 @@ public sealed class StreamCoreClientHostComposerTests
     }
 
     // OpenTcpExitAsync stops trying further addresses as soon as IsSecurityFailure returns true, so
-    // ControlAuthenticationFailed (post-TS1Q REPORT nonce failure) must be classified as a security failure.
+    // ControlAuthenticationFailed (post-admission REPORT nonce failure) must be classified as a security failure.
     [Theory]
     [InlineData(StreamCoreTlsFailureKind.AlpnMismatch)]
     [InlineData(StreamCoreTlsFailureKind.CertificateUntrusted)]
@@ -272,7 +272,7 @@ public sealed class StreamCoreClientHostComposerTests
         int port = ClientHostTestData.ReserveLoopbackPort();
         ClientHostPlan loaded = ClientHostTestData.LoadPlan(port);
         var plan = ReplaceNodes(loaded, new ClientHostNode(
-            ClientHostTestData.NodeId, "Edge A", new Uri($"https://127.0.0.1:{port}/ts1"), null, loaded.Nodes[0].Credential));
+            ClientHostTestData.NodeId, "Edge A", new Uri($"https://127.0.0.1:{port}/lingran"), null, loaded.Nodes[0].Credential));
         var resolver = new TestOnlySecretResolver();
         ClientHostSecretResult resolved = await ClientHostSecretLoader.ResolveAsync(plan, resolver, timeout.Token);
         Assert.True(resolved.IsValid);

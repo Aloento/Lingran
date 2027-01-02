@@ -11,10 +11,10 @@ internal sealed class MsQuicHostProtocolException : Exception
     public MsQuicHostProtocolException(string message) : base(message) { }
 }
 
-/// <summary>Bounded bearer admission preamble exchanged on the QUIC stream before any TS1 frame or session.</summary>
+/// <summary>Bounded bearer admission preamble exchanged on the QUIC stream before any tunnel frame or session.</summary>
 internal static class MsQuicHostProtocol
 {
-    internal static readonly byte[] AdmissionMagic = [0x54, 0x53, 0x31, 0x51]; // ASCII TS1Q
+    internal static readonly byte[] AdmissionMagic = [0x4C, 0x52, 0x41, 0x51]; // ASCII LRAQ
     internal const byte AdmissionVersion = 1;
     internal const byte AdmissionReserved = 0;
     internal const int AdmissionHeaderSize = 8;
@@ -50,20 +50,20 @@ internal static class MsQuicHostProtocol
         if (!await ReadExactlyAsync(stream, header, cancellationToken).ConfigureAwait(false))
             throw new MsQuicHostProtocolException("The QUIC stream ended before the bounded admission header was complete.");
         if (!header.AsSpan(0, 4).SequenceEqual(AdmissionMagic))
-            throw new MsQuicHostProtocolException("The QUIC stream did not start with the direct TS1 admission preamble.");
+            throw new MsQuicHostProtocolException("The QUIC stream did not start with the direct admission preamble.");
         if (header[4] != AdmissionVersion || header[5] != AdmissionReserved)
-            throw new MsQuicHostProtocolException("The direct TS1 admission preamble version or reserved flags are unsupported.");
+            throw new MsQuicHostProtocolException("The direct Lingran admission preamble version or reserved flags are unsupported.");
 
         int length = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(6, 2));
         if (length is < 1 or > MaximumTokenBytes)
-            throw new MsQuicHostProtocolException("The direct TS1 admission preamble length is outside the bounded range.");
+            throw new MsQuicHostProtocolException("The direct Lingran admission preamble length is outside the bounded range.");
 
         byte[] body = new byte[length];
         if (!await ReadExactlyAsync(stream, body, cancellationToken).ConfigureAwait(false))
             throw new MsQuicHostProtocolException("The QUIC stream ended before the bounded admission credential was complete.");
         string token = Encoding.ASCII.GetString(body);
         if (!BearerTokenFormat.IsWellFormed(token.AsSpan()))
-            throw new MsQuicHostProtocolException("The direct TS1 admission credential is not a canonical 256-bit bearer token.");
+            throw new MsQuicHostProtocolException("The direct Lingran admission credential is not a canonical 256-bit bearer token.");
         return token;
     }
 
@@ -78,9 +78,9 @@ internal static class MsQuicHostProtocol
     {
         byte[] response = new byte[1];
         if (!await ReadExactlyAsync(stream, response, cancellationToken).ConfigureAwait(false))
-            throw new MsQuicHostProtocolException("The QUIC stream ended before the direct TS1 admission response arrived.");
+            throw new MsQuicHostProtocolException("The QUIC stream ended before the direct admission response arrived.");
         if (response[0] is not (Accepted or Rejected))
-            throw new MsQuicHostProtocolException("The direct TS1 admission response is invalid.");
+            throw new MsQuicHostProtocolException("The direct Lingran admission response is invalid.");
         return response[0];
     }
 

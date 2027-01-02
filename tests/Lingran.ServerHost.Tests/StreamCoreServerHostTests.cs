@@ -9,7 +9,6 @@ using Lingran.Auth;
 using Lingran.Config;
 using Lingran.Cover.Certificates;
 using Lingran.Exit;
-using Lingran.QuicStreams;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Carrier;
 using Lingran.StreamCore.Security;
@@ -49,7 +48,7 @@ public sealed class StreamCoreServerHostTests
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: 18443), store, bind: "127.0.0.1", port: 4443, exitPort);
         JsonObject quic = document["quicStream"]!.AsObject();
-        quic["profile"] = "streamCoreV1";
+        quic["profile"] = "streamCore";
         quic["maxConcurrentFlows"] = 64;
         if (certificateJson is not null) document["certificate"] = JsonNode.Parse(certificateJson);
         return document;
@@ -76,10 +75,9 @@ public sealed class StreamCoreServerHostTests
         Assert.Equal(0, exit);
         Assert.Equal(string.Empty, stderr);
         Assert.Contains("check-config: accepted", stdout, StringComparison.Ordinal);
-        Assert.Contains("profile: streamCoreV1", stdout, StringComparison.Ordinal);
-        Assert.Contains("carrier: StreamCoreV1", stdout, StringComparison.Ordinal);
-        Assert.Contains("streamcore: bind=127.0.0.1 port=4443 alpn=ts1-streamcore/1 tls=TLS 1.3 allowRules=1 maxConcurrentFlows=64 tlsBackend=auto", stdout, StringComparison.Ordinal);
-        Assert.DoesNotContain("carrier: QUIC-STREAM/1", stdout, StringComparison.Ordinal);
+        Assert.Contains("profile: streamCore", stdout, StringComparison.Ordinal);
+        Assert.Contains("carrier: StreamCore", stdout, StringComparison.Ordinal);
+        Assert.Contains("streamcore: bind=127.0.0.1 port=4443 alpn=h3 tls=TLS 1.3 allowRules=1 maxConcurrentFlows=64 tlsBackend=auto", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain(store, stdout + stderr, StringComparison.Ordinal);
         Assert.DoesNotContain(token, stdout + stderr, StringComparison.Ordinal);
     }
@@ -98,7 +96,7 @@ public sealed class StreamCoreServerHostTests
         Assert.Equal(0, exit);
         Assert.Equal(string.Empty, stderr);
         Assert.Contains("port=" + port, stdout, StringComparison.Ordinal);
-        Assert.Contains("carrier: StreamCoreV1", stdout, StringComparison.Ordinal);
+        Assert.Contains("carrier: StreamCore", stdout, StringComparison.Ordinal);
         Assert.Contains("check-config: accepted", stdout, StringComparison.Ordinal);
     }
 
@@ -114,7 +112,7 @@ public sealed class StreamCoreServerHostTests
         Assert.Equal(0, bbrExit);
         Assert.Equal(string.Empty, bbrErr);
         Assert.Contains("check-config: accepted", bbrOut, StringComparison.Ordinal);
-        Assert.Contains("carrier: StreamCoreV1", bbrOut, StringComparison.Ordinal);
+        Assert.Contains("carrier: StreamCore", bbrOut, StringComparison.Ordinal);
 
         (int brutalExit, string brutalOut, string brutalErr) = await CheckConfigAsync(workspace, document,
             "--streamcore-rate-control", "brutal", "--streamcore-rate-mbps", "50");
@@ -289,7 +287,7 @@ public sealed class StreamCoreServerHostTests
         using var workspace = new TestDirectory();
         (string store, _) = await CreateStoreAsync(workspace);
         ServerConfig streamCore = HostConfigJson.Parse(StreamCoreDocument(store, 443));
-        ServerConfig nonStreamCore = streamCore with { QuicStream = streamCore.QuicStream! with { Profile = QuicStreamProfile.TlsTcpV1 } };
+        ServerConfig nonStreamCore = streamCore with { QuicStream = streamCore.QuicStream! with { Profile = QuicStreamProfile.TlsTcp } };
 
         await Assert.ThrowsAsync<ArgumentException>(() => StreamCoreServerHost.StartAsync(nonStreamCore));
         var conflict = await Assert.ThrowsAsync<InvalidOperationException>(() => StreamCoreServerHost.StartAsync(
@@ -371,7 +369,7 @@ public sealed class StreamCoreServerHostTests
     [Theory]
     [InlineData("auto")]
     [InlineData("portable")]
-    public async Task StreamCore_tls13_loopback_admits_ts1q_and_relays_tcp_exit_end_to_end(string tlsBackend)
+    public async Task StreamCore_tls13_loopback_runs_admission_and_relays_tcp_exit_end_to_end(string tlsBackend)
     {
         using var workspace = new TestDirectory();
         await using var echo = new EchoTcpServer();
@@ -420,7 +418,7 @@ public sealed class StreamCoreServerHostTests
         Assert.Equal(TcpExitProtocolError.None, error);
         Assert.Equal(TcpExitStatus.Success, status);
 
-        byte[] payload = Encoding.ASCII.GetBytes("StreamCoreV1 TLS 1.3 + TS1Q + TcpExit loopback payload");
+        byte[] payload = Encoding.ASCII.GetBytes("StreamCore TLS 1.3 + admission + TcpExit loopback payload");
         await session.WriteAsync(payload, cts.Token);
         await session.FlushAsync(cts.Token);
         await session.CompleteWritingAsync(cts.Token);
@@ -618,7 +616,7 @@ public sealed class StreamCoreServerHostTests
     }
 
     [Fact]
-    public async Task StreamCore_host_binds_udp_and_t1_fallback_on_the_same_numeric_port_and_honors_explicit_disable()
+    public async Task StreamCore_host_binds_udp_and_tls_tcp_fallback_on_the_same_numeric_port_and_honors_explicit_disable()
     {
         using var workspace = new TestDirectory();
         (string store, _) = await CreateStoreAsync(workspace);
@@ -806,4 +804,3 @@ public sealed class StreamCoreServerHostTests
         }
     }
 }
-

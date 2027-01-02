@@ -1,28 +1,28 @@
-# Windows TUN (explicit opt-in)
+# Windows TUN and Wintun
 
 **English** | [简体中文](../zh-CN/windows-tun.md) · [Documentation index](index.md) · [Protocols](protocols.md)
 
 > [!IMPORTANT]
-> This is a foreground, opt-in development slice — not a Windows service, installer, VPN client, or complete host. All automated TUN tests use injected platform, device, and TCP-flow doubles. No live Wintun adapter, elevated Windows route mutation, system TUN capture, or real remote-node run is claimed.
+> Windows proxy TUN captures TCP, UDP and ICMPv4/ICMPv6 echo for global (`full`) or split traffic through Wintun. It is a foreground host started by `run` when `tun.mode` is `split` or `full`; it is not a Windows service, installer or background daemon. Windows x64 archives include the official Wintun 0.14.1 `wintun.dll`; use `--tun-wintun-dll` only to override it. Opening the adapter and applying routes need Administrator elevation.
 
 ## What it does
 
-`run --tun-adapter <name> --tun-state-dir <dir>` attaches the CLI to a Wintun adapter. Accepted IPv4 TCP packets are terminated by the bounded TCP stack and dispatched through the same `ClientHost` policy and selected connected StreamCoreV1/T1 client-host exit as proxy flows. There is no second policy engine, no direct fallback, and no new carrier.
+`run` composes the shared proxy TUN host on Windows when the client configuration enables TUN. Wintun delivers IPv4 packets, plus IPv6 packets when `tun.includeIpv6` is enabled, for the planned capture routes. TCP is terminated by the in-process user-space TCP stack; UDP and ICMPv4/ICMPv6 echo use bounded proxy adapters. All three flow types are dispatched through the same `ClientHost` policy, fresh exit health and selected connected carrier as proxy flows — StreamCore, FastTCP raw or TLS-TCP. There is no second policy engine, no direct fallback and no extra carrier.
 
 ```text
-IPv4 TCP packet in Wintun
-  → TunPipeline (IPv4 only; checksums checked; fragments/IPv6/protected destinations dropped)
-  → TCP terminator
+IPv4/IPv6 packet in Wintun
+  → TunPipeline (capture gate; checksums checked; unsupported/fragmented packets dropped)
+  → TCP user-space stack or bounded UDP / ICMP echo adapter
   → ClientHost policy evaluation + fresh exit health + selected exit
-  → selected ClientHost exit (StreamCoreV1 over UDP, or same-port T1 fallback)
+  → StreamCore (UDP), FastTCP raw (next port) or TLS-TCP fallback
 ```
 
-The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fragments, IPv6, and protected destinations are dropped or rejected. The loopback proxy still runs in the same process for TCP exits only; UDP ASSOCIATE and TUN UDP/DNS are not supported, and removed LegacyV0 DATAGRAM fields are rejected by current configuration validation.
+The loopback proxy still runs in the same process and uses the same carriers. Captured TCP, UDP and ICMPv4/ICMPv6 echo flows all fail closed when the selected carrier and its fallbacks are unavailable. Existing flows are not migrated to another carrier, and no direct transport is used.
 
 ## Requirements and usage
 
-1. **Windows** with the official Wintun **0.14.1** `wintun.dll` for the process architecture next to the executable, or its absolute path in `--tun-wintun-dll <file>`. The repository does not install a driver.
-2. A valid client configuration (default `quicStream.profile: streamCoreV1`, `tcpFallback: true`) with a StreamCoreV1 node, credential, trust root for `run`, and a `tun` section:
+1. **Windows x64** with the official Wintun **0.14.1** `wintun.dll` for the process architecture next to the executable (included in the Windows x64 archive), or another official copy through its absolute path in `--tun-wintun-dll <file>`. The application does not run a separate installer.
+2. A valid client configuration (default `quicStream.profile: streamCore`, `tcpFallback: true`) with a node, credential, trust root for `run`, and an enabled `tun` section:
 
    ```json
    "tun": {
@@ -32,48 +32,56 @@ The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fr
    }
    ```
 
-   `split` requires 1–128 IPv4 CIDR routes; `full` maps to the explicit IPv4 capture `0.0.0.0/0`. In the CLI TUN slice `includeIpv6` must be `false`. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store` before startup.
-3. An **absolute, non-root state directory** for the exclusive host lock and durable route-transaction journals. The host creates it if needed and rejects a filesystem root, an existing file, or a reparse-point journal directory.
-4. Run from an **elevated terminal** when creating an adapter or changing adapter/route state. The CLI does not self-elevate or request UAC. The route backend uses the Windows NetTCPIP cmdlets.
+   `split` requires 1–128 CIDR routes; `full` accepts no custom `routes` and captures all IPv4 and, when `includeIpv6` is true, IPv6. For an enabled `tun` section `includeIpv6` defaults to `true`; IPv6 routes require it. TUN rejects custom DNS, `systemProxy.enabled`, `--rule-set-store` and `--system-dns` before startup.
+3. An optional **absolute, non-root state directory** for the exclusive host lock and durable route-transaction journals, passed as `--tun-state-dir <dir>`. When omitted it defaults to LocalApplicationData/Lingran/tun with a safe temporary fallback. If supplied it must be an absolute non-reparse path; the host creates it when needed and rejects a filesystem root, an existing file or a reparse-point journal directory.
+4. An **elevated Administrator token** to open or create Wintun and to change adapter, address, MTU, route or scoped ICMP firewall state. For an interactive run that needs it, the CLI requests UAC on demand; non-interactive runs print a copy-pasteable elevated command, and `LINGRAN_NO_ELEVATION=1` disables automatic requests. The route backend uses the Windows NetTCPIP cmdlets through a PowerShell worker.
 
 ```powershell
-lingran run --config client.json --trust-root ./pki/ca.pem `
-  --tun-adapter ts-tun0 --tun-state-dir C:\ProgramData\Lingran\tun `
-  --tun-create --tun-wintun-dll C:\path\to\wintun.dll
+lingran run --config client.json --trust-root C:\ProgramData\Lingran\pki\ca.pem
 ```
 
-Omit `--tun-create` to open an existing Wintun adapter with that name. `--tun-adapter` and `--tun-state-dir` must be supplied together and are accepted only by `run`. Plain `run` and `check-config` reject a configuration containing `tun` (`client_host.unsupported_capability`).
+No separate TUN opt-in flag is required: `tun.mode` `split` or `full` makes `run` enter the proxy TUN host automatically, while `check-config` validates the same configuration without opening a device, creating the state directory, changing routes or elevating. `--tun-adapter <name>` selects the Wintun adapter name (default `Lingran`); omit `--tun-create` to open an existing adapter or pass it to create the adapter. `--tun-state-dir` is optional on every platform; `--tun-adapter`, `--tun-create` and `--tun-wintun-dll` are Windows-only optional controls and are rejected on Linux and macOS. Supplying any of them without an enabled `tun` section fails with `cli.tun_config_required`.
 
-On success the CLI prints the usual listening/carrier lines plus `tun: starting ...`, `tun: ready adapter=... mtu=... capture-routes=... bypass-routes=...`, and `tun-data-path: IPv4 TCP only; UDP and DNS rejected; IPv6 not captured`. It runs in the foreground until Ctrl+C.
+On success the CLI prints the usual listening, carrier and TUN status lines (`tun: configured`, `tun: ready`, `run: listening on 127.0.0.1:7890`, `carrier: ...`). It runs in the foreground until Ctrl+C.
 
 ## Capture and protection
 
-- The host protects actual connected relay endpoints (reported by the live exit), local host addresses and subnet broadcasts, the tunnel `/32`, loopback, link-local, multicast, broadcast, and configured platform-reserved prefixes. If no connected relay endpoint exists, startup is refused (`cli.tun_relay_unavailable`).
-- Private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`) are bypassed by default in `split` mode and become opt-in only where an explicit capture route covers them. `full` maps to `0.0.0.0/0`, so it opts in non-protected private IPv4 as well as public IPv4; mandatory protections stay bypassed.
-- Capture routes are fragmented around protected prefixes; bypass routes are emitted for protected, private-default, and out-of-scope destinations. If nothing effective remains after protection, startup is refused (`tun.no_effective_capture`).
-- IPv6 capture, DNS interception, Fake-IP, domain resolution, a local DNS listener, LAN sharing, firewall/WFP rules, and system-proxy management are not provided on this path. Destinations must be numeric IPv4 addresses covered by policy.
+- The host protects actual connected relay endpoints reported by the live exit, local host addresses and subnet broadcasts, the tunnel addresses, loopback, link-local, multicast, broadcast and configured platform-reserved prefixes. If no connected direct relay endpoint exists, startup is refused (`cli.tun_relay_unavailable`).
+- Private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`) are bypassed by default in `split` mode and become opt-in only where an explicit capture route covers them. `full` opts in non-protected private addresses as well as public addresses; mandatory protections stay bypassed.
+- Capture routes are fragmented around protected prefixes; bypass routes are emitted for protected, private-default and out-of-scope destinations. If nothing effective remains after protection, startup is refused (`tun.no_effective_capture`).
+- No DNS interception, Fake-IP, domain resolution, local DNS listener, LAN sharing or system-proxy management is provided by the TUN host. Destinations are numeric addresses covered by policy. DNS sent to UDP/53 is ordinary tunneled UDP payload. Windows adapter/address/MTU/route changes and scoped inbound ICMP firewall allowances belong to the TUN transaction and journal; Lingran does not modify system DNS, system proxy, WFP or foreign firewall rules.
 
-## Lifecycle, journal, and cleanup
+## Lifecycle, journal and cleanup
 
-1. Startup validates options, opens or creates Wintun, recovers stale transactions, builds the split-TUN plan, applies the journaled adapter/route transaction, then starts the packet pipeline and TCP terminator.
-2. Recovery runs while the adapter exists, newest first and scoped to the current adapter alias when the backend supports it. Incomplete journals are restored; leftover `Applied` journals for that adapter are rolled back; `Prepared` journals that never wrote state are marked rolled back. Unresolved recovery fails startup (`tun.recovery_failed`) and retains the journal.
-3. `<state-dir>/tun-host.lock` is held exclusively for the host lifetime (`tun.state_locked` for a second host). Journals live under `journals/` with canonical SHA-256(transaction id) names, validated content, a size bound of 8 MiB, and atomic replacement. Malformed, oversized, non-canonical, or duplicate-key journals fail closed (`tun.journal_corrupt`).
-4. On normal stop, Ctrl+C/cancellation, or unexpected pipeline exit, the host stops the pipeline, disposes the terminator, rolls the route transaction back **while the adapter is still open**, then disposes the pipeline and device. A clean Ctrl+C exits 0; an unexpected pipeline fault exits nonzero.
-5. Start failures clean up acquired resources and roll back applied routes. If rollback fails, the host enters `Faulted`, keeps the durable journal, and exits nonzero. There is no service, watchdog, crash auto-restore, or background daemon: if the process is killed, routes remain until a later explicit run with the same state directory recovers the journal while the adapter exists.
+1. Startup validates options, opens or creates Wintun, recovers stale transactions, builds the capture plan, applies the journaled adapter/address/route transaction, then starts the packet pipeline and proxy adapters.
+2. Recovery runs while the adapter exists, newest first and scoped to the current adapter when the backend supports it. Incomplete journals are restored; leftover applied journals for that adapter are rolled back; prepared journals that never wrote state are marked rolled back. Unresolved recovery fails startup and retains the journal.
+3. An exclusive lock in the state directory is held for the host lifetime; a second host using the same directory is refused. Journals are content-validated, size-bounded and atomically replaced. Malformed, oversized, non-canonical or duplicate-key journals fail closed.
+4. On normal stop, Ctrl+C/cancellation or unexpected pipeline exit, the host stops the pipeline and rolls the route transaction back **while the adapter is still open**, then disposes the pipeline and device. A clean Ctrl+C exits 0; an unexpected pipeline fault exits nonzero.
+5. Start failures clean up acquired resources and roll back applied routes. If rollback fails, the host enters `Faulted`, keeps the durable journal and exits nonzero. There is no service, watchdog, crash auto-restore or background daemon: if the process is killed, routes remain until a later explicit run with the same state directory recovers the journal while the adapter exists.
 
 ## Bounds and backpressure
 
-- `TunPipeline` uses one read buffer, processes one packet at a time, and serializes device writes; it does not queue packets without bound.
-- TCP terminator defaults: at most 256 concurrent flows, an emitted-packet queue of 512 packets / 2 MiB, 16 KiB relay buffers per direction, and a 30 s handler timeout. Overflow is drop-on-full and counted in host status.
-- TUN dispatch calls `ClientHost.DispatchTunTcpAsync` directly and does not inherit the loopback listener's connection limits. TUN concurrency is bounded by the terminator bounds above and the client policy flow limits.
+- The pipeline processes packets through bounded queues; it does not queue packets without bound. Defaults include MTU 1500 (range 1280–1500), tunnel IPv4 address `10.77.0.1` and IPv6 address `fd00::1`, at most 1024 UDP flows, a 1024-entry UDP receive queue, at most 64 concurrent ICMP echoes with a 5 s ICMP timeout, and a 10 s flow-open timeout.
+- TCP is terminated by the bounded in-process user-space stack and relayed over the selected carrier. Overflow or timeout is handled fail-closed or by drop according to the flow type; there is no unbounded buffering and no direct fallback.
+- TUN dispatch uses the shared `ClientHost` policy and flow limits. The loopback proxy listener remains available on loopback only.
 
-## Evidence and remaining gaps
+## Wintun and WinDivert
 
-Automated tests inject a fake route backend, Wintun device, and TCP-flow opener into the real host, policy planner, journal state machine, packet pipeline, and TCP terminator. They cover split/full protection planning, apply-failure rollback, rollback-failure journal retention and next-start recovery, adapter-scoped newest-first recovery, normal cancellation cleanup, TCP handshake and data relay, and UDP/protected-destination drops. CLI tests cover option parsing, plain-run rejection, configuration gates, and error mappings.
+Windows x64 archives include both Wintun 0.14.1 (`wintun.dll`) and WinDivert 2.2.2 (`WinDivert.dll` and `WinDivert64.sys`). Wintun creates the TUN virtual adapter used by proxy TUN (and the mobile Windows runtime); proxy TUN loads only Wintun. WinDivert captures and re-injects packets without an adapter and backs the raw FastTCP client/server carrier for TCP, UDP and ICMP echo; it is not used by proxy TUN. They serve different data paths and neither replaces the other. See [Install and runtime requirements](install.md) for bundled WinDivert licensing, source offer and elevation requirements.
 
-Not demonstrated: any live Wintun session, real Windows adapter/route/MTU/address mutation, driver installation or elevation flow, live system capture, a real remote StreamCoreV1/T1 connection over TUN, throughput, IPv6 capture, UDP/DNS/Fake-IP support, Desktop or ServerHost TUN integration, a Windows service, installer, packaging, or automatic crash recovery. The Windows route backend remains fake-runner tested plus a read-only snapshot probe.
+## Limits
 
-See [Status and limits](status.md) for the overall delivery boundary and [Troubleshooting](troubleshooting.md#tun-system-proxy-and-tuning) for error codes.
+- Windows proxy TUN carries numeric IPv4 and, when enabled, IPv6 traffic for TCP, UDP and ICMPv4/ICMPv6 echo covered by policy. It provides no DNS proxy, Fake-IP, domain resolution, LAN sharing or system-proxy management; DNS to UDP/53 is ordinary tunneled UDP payload.
+- It does not install or sign a driver, register a Windows service or run in the background. There is no automatic crash recovery or watchdog; journals must be recovered explicitly with the adapter present.
+- Windows Wintun, NetTCPIP route and firewall backend code is covered by unit and fake-backend tests; real elevation and real-device TUN/VPN paths have not been validated end to end. For shared TUN/VPN behavior, other platforms and status see [TUN and VPN](tun.md).
+
+## Related pages
+
+- [Client configuration](client.md) for policy, nodes, trust and the `tun` section.
+- [Protocols and modes](protocols.md) for StreamCore, FastTCP raw and TLS-TCP fallback.
+- [Security and trust](security.md) for permissions and trust boundaries.
+- [TUN and VPN](tun.md) for the cross-platform TUN pipeline and mobile full tunnel.
+- [Troubleshooting](troubleshooting.md#tun-system-proxy-system-dns-and-tuning) for TUN error codes.
 
 ---
 

@@ -83,13 +83,6 @@ public sealed class CoverServerOptions
     /// <summary>Optional route hook invoked before the configured cover site on public requests.</summary>
     public CoverRequestPreprocessor? Preprocessor { get; init; }
 
-    /// <summary>
-    /// Optional HTTP/3-only tunnel seam invoked before <see cref="Preprocessor"/> and the cover site.
-    /// Returning false must leave the request and response untouched so the normal cover pipeline
-    /// handles it byte-for-byte like a cover-only host.
-    /// </summary>
-    public Func<HttpContext, CancellationToken, ValueTask<bool>>? Http3TunnelHandler { get; set; }
-
 
     /// <summary>
     /// Optional callback that adds services to the cover host's private dependency-injection container before it

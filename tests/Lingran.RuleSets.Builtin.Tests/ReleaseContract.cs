@@ -7,8 +7,8 @@ namespace Lingran.RuleSets.Builtin.Tests;
 internal static class ReleaseContract
 {
     internal const string ReleaseId = "v20261227";
-    internal const string ManifestSha256 = "c8a6dea347b96fe02196e850d97b8e0d7670d613bbb6b9a2d86a370e63399061";
-    internal const int ManifestBytes = 11711;
+    internal const string ManifestSha256 = "600d4839684af46d671d226766d070f01f6737b76866c3baa4c87999e3840794";
+    internal const int ManifestBytes = 11712;
     internal const int TotalRules = 38;
     internal const int TotalConditions = 66;
     internal const int TotalEntries = 320135;
@@ -22,8 +22,8 @@ internal static class ReleaseContract
     internal const int TotalIpCidr = 59384;
     internal const string EncodingProfile = "lingran.rules-v5-canonical/1";
     internal const string UpstreamManifestSha256 = "d71edde080b3de37e237e55cbbd491fc9d6aacdc80569af6314394c0fb49779e";
-    internal const string LicenseSha256 = "f3a23f4aaa81b5dacee51088ed3fbe79d7b5d79087ccf650b17571054883b076";
-    internal const int LicenseBytes = 1158;
+    internal const string LicenseSha256 = "83ec140fdd39e1635f85710faceb577bbb1d54c1b699a48e143811d1d204a6d5";
+    internal const int LicenseBytes = 1159;
     internal const string NoticeSha256 = "2daccaa06fb9e34ba8f52af6bb3ac70cd02d52ef857388da80c39de50fd0a35b";
     internal const int NoticeBytes = 1188;
 

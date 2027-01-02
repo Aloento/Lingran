@@ -59,6 +59,23 @@ internal sealed class TcpExitAllowlistAuthorizer : ITcpExitAuthorizer
         return false;
     }
 
+    /// <summary>True only when the numeric address is inside one of the configured canonical CIDR prefixes.</summary>
+    public bool IsAddressAllowed(IPAddress address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        var candidate = address.GetAddressBytes();
+        foreach (var rule in _rules)
+        {
+            if (rule.Network.Length == candidate.Length
+                && PrefixMatches(rule.Network, rule.PrefixLength, candidate))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public ValueTask<bool> AuthorizeAsync(
         TcpExitAuthorizationContext context,
         CancellationToken cancellationToken = default)

@@ -38,9 +38,10 @@ public sealed class FastTcpRawDeviceException : Exception
 
 /// <summary>
 /// Explicit opt-in raw-packet device configuration. Linux requires an existing TUN interface name (the operator
-/// creates the interface/routes and grants root or CAP_NET_ADMIN); Windows requires an operator-supplied official
-/// WinDivert directory/DLL, an explicit filter and an elevated Administrator token. Neither provider is bundled,
-/// opened by default, or able to run without its native privilege. Providers are opened only by
+/// creates the interface/routes and grants root or CAP_NET_ADMIN); Windows uses the bundled official WinDivert 2.2.2
+/// x64 files unless an explicit directory/DLL is configured, and requires an elevated Administrator token. Windows
+/// archives carry the verified DLL and driver; no provider is opened by default or able to run without its native
+/// privilege. Providers are opened only by
 /// <see cref="FastTcpRawDeviceFactory.Open"/>; configuration validation performs no I/O.
 /// </summary>
 public sealed class FastTcpRawDeviceOptions
@@ -48,10 +49,12 @@ public sealed class FastTcpRawDeviceOptions
     /// <summary>Existing Linux TUN interface name (for example tun0). Required when LinuxTun is selected.</summary>
     public string? LinuxTunInterface { get; init; }
 
-    /// <summary>Path to WinDivert.dll or to the operator-supplied directory containing it. Required on Windows.</summary>
+    /// <summary>Optional explicit path to WinDivert.dll or to the directory containing it. When omitted on Windows,
+    /// the verified WinDivert 2.2.2 x64 files beside the application (or in its 'windivert' subdirectory) are used.</summary>
     public string? WinDivertDllPath { get; init; }
 
-    /// <summary>Explicit WinDivert network-layer filter. Required on Windows; never defaults to a catch-all filter.</summary>
+    /// <summary>Optional WinDivert network-layer filter. Client and server composition derive a narrow filter from
+    /// the endpoint addresses and ports when omitted; a catch-all filter is never selected automatically.</summary>
     public string? WinDivertFilter { get; init; }
 
     public short WinDivertPriority { get; init; }
@@ -59,6 +62,22 @@ public sealed class FastTcpRawDeviceOptions
     /// <summary>Validate official WinDivert 2.2.2 hashes and driver signature before loading (default true).</summary>
     public bool ValidateOfficialWinDivertSupply { get; init; } = true;
     public int WinDivertQueueCapacity { get; init; } = 1024;
+
+    /// <summary>Returns a copy of these options with the given WinDivert filter and all other settings unchanged.</summary>
+    public FastTcpRawDeviceOptions WithWinDivertFilter(string filter) => new()
+    {
+        LinuxTunInterface = LinuxTunInterface,
+        WinDivertDllPath = WinDivertDllPath,
+        WinDivertFilter = filter,
+        WinDivertPriority = WinDivertPriority,
+        WinDivertFlags = WinDivertFlags,
+        ValidateOfficialWinDivertSupply = ValidateOfficialWinDivertSupply,
+        WinDivertQueueCapacity = WinDivertQueueCapacity,
+        ReceiveBatchSize = ReceiveBatchSize,
+        PollMilliseconds = PollMilliseconds,
+        NativeProviderFactory = NativeProviderFactory,
+        PacketDeviceFactory = PacketDeviceFactory,
+    };
 
     /// <summary>Maximum raw packets per adapter batch (1..4096).</summary>
     public int ReceiveBatchSize { get; init; } = 32;
@@ -97,12 +116,6 @@ public sealed class FastTcpRawDeviceOptions
                     throw new ArgumentException("LinuxTunInterface must be a single interface name of at most 15 characters.", nameof(LinuxTunInterface));
                 break;
             case FastTcpRawPlatform.Windows:
-                if (string.IsNullOrWhiteSpace(WinDivertDllPath))
-                    throw new FastTcpRawDeviceException(FastTcpRawDeviceErrorCodes.WinDivertSupplyRequired,
-                        "Raw FastTCP on Windows requires an operator-supplied WinDivert.dll path or directory; nothing was opened.");
-                if (string.IsNullOrWhiteSpace(WinDivertFilter))
-                    throw new FastTcpRawDeviceException(FastTcpRawDeviceErrorCodes.WinDivertFilterRequired,
-                        "Raw FastTCP on Windows requires an explicit WinDivert filter; nothing was opened.");
                 break;
             default:
                 throw new FastTcpRawDeviceException(FastTcpRawDeviceErrorCodes.PlatformUnsupported,
@@ -184,10 +197,16 @@ public static class FastTcpRawDeviceFactory
         if (OperatingSystem.IsLinux()) return new LinuxTunPacketProvider(options.LinuxTunInterface!);
         if (OperatingSystem.IsWindows())
         {
+            if (string.IsNullOrWhiteSpace(options.WinDivertFilter))
+            {
+                throw new FastTcpRawDeviceException(FastTcpRawDeviceErrorCodes.WinDivertFilterRequired,
+                    "Raw FastTCP on Windows requires a WinDivert filter; the configured endpoints could not be used to derive one and nothing was opened.");
+            }
+            string directory = WinDivertBundledSupply.ResolveDirectory(options.WinDivertDllPath, AppContext.BaseDirectory);
             return new WinDivertPacketProvider(new WinDivertPacketProviderOptions
             {
-                DllPath = options.WinDivertDllPath!,
-                Filter = options.WinDivertFilter!,
+                DllPath = directory,
+                Filter = options.WinDivertFilter,
                 Priority = options.WinDivertPriority,
                 Flags = options.WinDivertFlags,
                 ValidateOfficialSupply = options.ValidateOfficialWinDivertSupply,
@@ -206,9 +225,11 @@ public static class FastTcpRawDeviceFactory
         UnauthorizedAccessException => PermissionDenied(exception),
         FileNotFoundException or DirectoryNotFoundException or DllNotFoundException or BadImageFormatException
             => new FastTcpRawDeviceException(FastTcpRawDeviceErrorCodes.SupplyUnavailable,
-                "The operator-supplied WinDivert supply could not be located or loaded; verify the explicit DLL directory and official files.", exception),
+                "The WinDivert supply could not be located or loaded; verify the explicit DLL directory or reinstall the Windows archive with the official files.", exception),
+        WinDivertSupplyException => new FastTcpRawDeviceException(FastTcpRawDeviceErrorCodes.SupplyUnavailable,
+            "The WinDivert supply could not be located or verified: " + exception.Message, exception),
         WinDivertException { Win32Error: 2 } => new FastTcpRawDeviceException(FastTcpRawDeviceErrorCodes.SupplyUnavailable,
-            "The operator-supplied WinDivert.dll was not found; nothing was opened.", exception),
+            "WinDivert.dll was not found; nothing was opened.", exception),
         _ => new FastTcpRawDeviceException(FastTcpRawDeviceErrorCodes.ProviderOpenFailed,
             "The raw FastTCP native packet provider could not be opened (" + exception.GetType().Name + "); no fallback was started.", exception),
     };

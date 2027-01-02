@@ -9,7 +9,7 @@ public static class ConfigDiagnosticCheckIds
 {
     public const string DnsFakeIp = "config.dns-fake-ip";
     public const string EncryptedDns = "config.encrypted-dns";
-    public const string Ts1Auth = "config.ts1-auth";
+    public const string LingranAuth = "config.lingran-auth";
     public const string LocalPortsAcl = "config.local-ports-acl";
     public const string SystemProxy = "config.system-proxy";
 
@@ -18,7 +18,7 @@ public static class ConfigDiagnosticCheckIds
     [
         DnsFakeIp,
         EncryptedDns,
-        Ts1Auth,
+        LingranAuth,
         LocalPortsAcl,
         SystemProxy,
     ];
@@ -37,7 +37,7 @@ public sealed class ConfigDiagnosticProbes
         Options = options;
         DnsFakeIp = new DnsFakeIpDiagnosticProbe(options.Client, options.FakeIp);
         EncryptedDns = new EncryptedDnsDiagnosticProbe(options.Client, options.EncryptedDns);
-        Ts1Auth = new Ts1AuthDiagnosticProbe(options.Client, options.Ts1Auth);
+        LingranAuth = new LingranAuthDiagnosticProbe(options.Client, options.LingranAuth);
         LocalPortsAcl = new LocalPortsAclDiagnosticProbe(options.Client, options.LocalPortsAcl);
         SystemProxy = new SystemProxyDiagnosticProbe(options.Client, options.SystemProxy);
     }
@@ -47,7 +47,7 @@ public sealed class ConfigDiagnosticProbes
 
     public IDiagnosticProbe DnsFakeIp { get; }
     public IDiagnosticProbe EncryptedDns { get; }
-    public IDiagnosticProbe Ts1Auth { get; }
+    public IDiagnosticProbe LingranAuth { get; }
     public IDiagnosticProbe LocalPortsAcl { get; }
     public IDiagnosticProbe SystemProxy { get; }
 
@@ -68,7 +68,7 @@ public sealed class ConfigDiagnosticProbes
         {
             FakeIp = options.FakeIp ?? new FakeIpPlanFacts(),
             EncryptedDns = options.EncryptedDns ?? new EncryptedDnsFacts(),
-            Ts1Auth = options.Ts1Auth ?? new Ts1AuthFacts(),
+            LingranAuth = options.LingranAuth ?? new LingranAuthFacts(),
             LocalPortsAcl = options.LocalPortsAcl ?? new LocalPortsAclFacts(),
             SystemProxy = options.SystemProxy ?? new SystemProxyFacts(),
         };
@@ -81,7 +81,7 @@ public sealed class ConfigDiagnosticProbes
         ArgumentNullException.ThrowIfNull(registry);
         registry.RegisterProbe(ConfigDiagnosticCheckIds.DnsFakeIp, DnsFakeIp);
         registry.RegisterProbe(ConfigDiagnosticCheckIds.EncryptedDns, EncryptedDns);
-        registry.RegisterProbe(ConfigDiagnosticCheckIds.Ts1Auth, Ts1Auth);
+        registry.RegisterProbe(ConfigDiagnosticCheckIds.LingranAuth, LingranAuth);
         registry.RegisterProbe(ConfigDiagnosticCheckIds.LocalPortsAcl, LocalPortsAcl);
         registry.RegisterProbe(ConfigDiagnosticCheckIds.SystemProxy, SystemProxy);
     }

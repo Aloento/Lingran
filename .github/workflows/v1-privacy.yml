@@ -1,10 +1,9 @@
-name: v1 privacy gate
+name: Privacy gate
 
 on:
   pull_request:
   push:
     branches:
-      - "v1/**"
       - main
   workflow_dispatch:
 

@@ -33,6 +33,26 @@ public sealed record ClientHostCompositeSnapshot(
 
     /// <summary>Per-tier maintenance attempt counters (probes/failover starts after initial startup) in preference order.</summary>
     public IReadOnlyList<long> TierAttemptCounts { get; init; } = [];
+
+    /// <summary>True when an explicit quality-triggered fallback policy is attached to the composite.</summary>
+    public bool QualityMonitoringEnabled { get; init; }
+
+    /// <summary>Observable quality state: disabled, waiting_for_telemetry, steady, trial, or fail_closed.</summary>
+    public string QualityState { get; init; } = "disabled";
+    /// <summary>Smoothed carrier loss EWMA from the last measured active window on the current tier; null without telemetry.</summary>
+    public double? QualityLossEwma { get; init; }
+    /// <summary>Smoothed wire delivery rate in Mbps from the last measured active windows; null without telemetry.</summary>
+    public double? QualityDeliveryMbps { get; init; }
+    /// <summary>Smoothed application goodput in Mbps from the last measured active windows; null without telemetry.</summary>
+    public double? QualityGoodputMbps { get; init; }
+    /// <summary>Consecutive degraded active windows counted toward the failover threshold.</summary>
+    public int QualityDegradedWindows { get; init; }
+    /// <summary>Consecutive healthy active windows counted toward recovery of a trial tier.</summary>
+    public int QualityHealthyWindows { get; init; }
+    /// <summary>Number of tier demotions caused by sustained measured quality degradation.</summary>
+    public long QualityFailoverCount { get; init; }
+    /// <summary>Last quality-related transition code (for example primary_quality_degraded or primary_quality_recovered).</summary>
+    public string? QualityLastReason { get; init; }
 }
 
 /// <summary>Bounded failover and recovery policy for <see cref="ClientHostCompositeExit"/>.</summary>
@@ -54,6 +74,11 @@ public sealed class ClientHostCompositeExitOptions
     public Action<ClientHostCompositeEvent>? Observer { get; init; }
     /// <summary>Carrier kind reported before first activation (the fallback is the final safety net).</summary>
     public ClientCarrierKind InitialCarrierKindHint { get; init; } = ClientCarrierKind.TlsTcp;
+    /// <summary>
+    /// Explicit opt-in quality-triggered fallback policy. Null disables quality monitoring entirely,
+    /// preserving the legacy behavior in which tiers switch only when a carrier leaves Connected.
+    /// </summary>
+    public ClientHostQualityPolicy? Quality { get; init; }
 
     public void Validate()
     {
@@ -68,5 +93,6 @@ public sealed class ClientHostCompositeExitOptions
         if (AttemptTimeout <= TimeSpan.Zero || AttemptTimeout > TimeSpan.FromMinutes(10))
             throw new ArgumentOutOfRangeException(nameof(AttemptTimeout));
         if (TimeProvider is null) throw new ArgumentNullException(nameof(TimeProvider));
+        Quality?.Validate();
     }
 }

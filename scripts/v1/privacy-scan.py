@@ -132,7 +132,7 @@ BUILTIN_ALLOWED_HOSTS: Dict[str, str] = {
     "www.fsf.org": "Public Free Software Foundation site",
     "creativecommons.org": "Public Creative Commons license site",
     "www.wintun.net": "Public Wintun driver project site",
-    "git.zx2c4.com": "Public WireGuard-related project hosting",
+    "git.zx2c4.com": "Public upstream project hosting",
     "go.dev": "Public Go language documentation",
     "pkg.go.dev": "Public Go package documentation",
     "proxy.golang.org": "Public Go module proxy",

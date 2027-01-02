@@ -4,7 +4,7 @@ using System.Text;
 namespace Lingran.FastTcp.Linux;
 
 /// <summary>
-/// Pure, host-independent validation of the Linux TUN prototype addressing. The operator creates a dedicated
+/// Pure, host-independent validation of the Linux TUN addressing. The operator creates a dedicated
 /// TUN interface and connected subnet inside an isolated network namespace; these checks reject ambiguous names
 /// and non-unicast/loopback addresses before any P/Invoke touches /dev/net/tun.
 /// </summary>

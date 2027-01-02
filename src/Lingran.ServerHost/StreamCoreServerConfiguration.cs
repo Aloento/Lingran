@@ -8,7 +8,7 @@ using Lingran.StreamCore.Security;
 
 namespace Lingran.ServerHost;
 
-/// <summary>Validated, value-free mapping of the streamCoreV1 quicStream profile into host-owned services.</summary>
+/// <summary>Validated, value-free mapping of the streamCore quicStream profile into host-owned services.</summary>
 internal sealed class StreamCoreServerSettings
 {
     internal required IPAddress BindAddress { get; init; }
@@ -21,6 +21,11 @@ internal sealed class StreamCoreServerSettings
     internal required BearerTokenService Authenticator { get; init; }
     internal required ITcpExitAuthorizer Authorizer { get; init; }
     internal required ITcpExitConnector Connector { get; init; }
+    internal IUdpExitAuthorizer UdpAuthorizer { get; init; } = DenyAllUdpExitAuthorizer.Instance;
+    internal IUdpExitConnector? UdpConnector { get; init; }
+    internal IIcmpExitAuthorizer IcmpAuthorizer { get; init; } = DenyAllIcmpExitAuthorizer.Instance;
+    internal IIcmpExitConnector? IcmpConnector { get; set; }
+    internal StreamCoreUdpAssociationServerOptions? AssociationOptions { get; set; }
     internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
@@ -40,19 +45,19 @@ internal sealed record StreamCoreConfiguredSettings(
 }
 
 /// <summary>
-/// Maps the explicit server quicStream profile streamCoreV1 to the shared UDP StreamCore listener. The
-/// token store must already exist and be readable; bearer admission, destination allow-list and TCP
-/// exit connector are the existing unchanged services. QUIC-only opt-ins (UDP exit, DATAGRAM, QUIC-FEC/1,
-/// QUIC-UDP-FEC/1, HTTP/3 cover, u2 look, TLS 1.2) are rejected fail-closed. Diagnostics are value-free.
+/// Maps the server quicStream profile streamCore to the shared UDP StreamCore listener. The token
+/// store must exist and be readable; bearer admission, destination allow-list and TCP exit connector
+/// are the existing services. Unsupported options are rejected fail-closed; diagnostics are value-free.
 /// </summary>
 internal static class StreamCoreServerConfiguration
 {
-    internal const string CarrierName = "StreamCoreV1";
-    internal const string AlpnText = "ts1-streamcore/1";
+    internal const string CarrierName = "StreamCore";
+    internal const string AlpnText = StreamCoreTlsProtocol.AlpnText;
     internal const int MaxSessions = 1024;
 
     internal static async Task<StreamCoreConfiguredSettings> CreateAsync(
-        ServerConfig configuration, ServerHostOptions options, CancellationToken cancellationToken = default)
+        ServerConfig configuration, ServerHostOptions options, CancellationToken cancellationToken = default,
+        IIcmpExitConnector? icmpConnectorOverride = null, StreamCoreUdpAssociationServerOptions? associationOptionsOverride = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(options);
@@ -62,67 +67,67 @@ internal static class StreamCoreServerConfiguration
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
                 "A quicStream server configuration section is required.");
         }
-        if (configured.Profile != QuicStreamProfile.StreamCoreV1)
+        if (configured.Profile != QuicStreamProfile.StreamCore)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.profile",
-                "The StreamCoreV1 server configuration requires quicStream.profile=streamCoreV1.");
+                "The StreamCore server configuration requires quicStream.profile=streamCore.");
         }
         if (!Enum.IsDefined(configured.TlsBackend))
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.tlsBackend",
-                "The StreamCoreV1 TLS backend must be auto, platform or portable.");
+                "The StreamCore TLS backend must be auto, platform or portable.");
         }
         StreamCoreTlsBackend tlsBackend = configured.TlsBackend switch
         {
             QuicStreamTlsBackend.Auto => StreamCoreTlsBackend.Auto,
             QuicStreamTlsBackend.Platform => StreamCoreTlsBackend.Platform,
             QuicStreamTlsBackend.Portable => StreamCoreTlsBackend.Portable,
-            _ => throw new InvalidOperationException("Unknown StreamCoreV1 TLS backend."),
+            _ => throw new InvalidOperationException("Unknown StreamCore TLS backend."),
         };
         if (options.AllowTls12Compatibility)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamTls12Conflict, "$.quicStream",
-                "StreamCoreV1 requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream.");
+                "StreamCore requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream.");
         }
         if (configured.TcpFallback == false && configured.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.tlsTcpFlowWindowBytes",
-                "tlsTcpFlowWindowBytes is only consumed when streamCoreV1 TCP fallback is enabled.");
+                "tlsTcpFlowWindowBytes is only consumed when streamCore TCP fallback is enabled.");
         }
         if (configured.MaxConcurrentSessions is < ConfigLimits.MinQuicStreamConcurrentSessions or > ConfigLimits.MaxQuicStreamConcurrentSessions)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.maxConcurrentSessions",
-                "The StreamCoreV1 maxConcurrentSessions value is outside the supported range.");
+                "The StreamCore maxConcurrentSessions value is outside the supported range.");
         }
         if (configured.MaxConcurrentFlowsPerConnection is < ConfigLimits.MinQuicStreamFlowsPerConnection or > ConfigLimits.MaxQuicStreamFlowsPerConnection)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.maxConcurrentFlowsPerConnection",
-                "The StreamCoreV1 maxConcurrentFlowsPerConnection value is outside the supported range.");
+                "The StreamCore maxConcurrentFlowsPerConnection value is outside the supported range.");
         }
         if (configured.TcpFallbackEnabled)
         {
             if (configured.TlsTcpFlowWindowBytes is < ConfigLimits.MinTlsTcpFlowWindowBytes or > ConfigLimits.MaxTlsTcpFlowWindowBytes)
             {
                 return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.tlsTcpFlowWindowBytes",
-                    "The T1 fallback flow receive window must be in 4096..16777216 bytes.");
+                    "The TLS-TCP fallback flow receive window must be in 4096..16777216 bytes.");
             }
             long effectiveFlows = Math.Min(configured.MaxConcurrentFlows, (long)configured.MaxConcurrentSessions * configured.MaxConcurrentFlowsPerConnection);
-            long t1Budget = Math.Min(configured.ReceiveWindowBudgetBytes, 256L * 1024 * 1024);
-            if (effectiveFlows * configured.TlsTcpFlowWindowBytes > t1Budget)
+            long tlsTcpBudget = Math.Min(configured.ReceiveWindowBudgetBytes, 256L * 1024 * 1024);
+            if (effectiveFlows * configured.TlsTcpFlowWindowBytes > tlsTcpBudget)
             {
                 return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.receiveWindowBudgetBytes",
-                    "The T1 fallback flow receive-window budget is exceeded by max concurrent flows x tlsTcpFlowWindowBytes (T1 server budget is capped at 256 MiB).");
+                    "The TLS-TCP fallback flow receive-window budget is exceeded by max concurrent flows x tlsTcpFlowWindowBytes (TLS-TCP server budget is capped at 256 MiB).");
             }
         }
         if (configured.Port is < 1 or > 65535)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.port",
-                "The StreamCoreV1 listener port must be in 1..65535.");
+                "The StreamCore listener port must be in 1..65535.");
         }
         if (configured.MaxConcurrentFlows is < 1 or > MaxSessions)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.maxConcurrentFlows",
-                "StreamCoreV1 admits one proxied TCP flow per transport session; maxConcurrentFlows must be in 1..1024.");
+                "StreamCore admits one proxied TCP flow per transport session; maxConcurrentFlows must be in 1..1024.");
         }
 
         JsonFileBearerTokenStore store;
@@ -152,7 +157,7 @@ internal static class StreamCoreServerConfiguration
         if (!IPAddress.TryParse(configured.Bind, out IPAddress? address) || address is null)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.bind",
-                "The StreamCoreV1 listener address must be an IP literal.");
+                "The StreamCore listener address must be an IP literal.");
         }
         try
         {
@@ -161,9 +166,9 @@ internal static class StreamCoreServerConfiguration
             if (options.StreamCoreBrutalRateMbps is not null && rateMode != RateControlMode.Brutal)
             {
                 return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.rateControl",
-                    "The StreamCoreV1 fixed rate requires rate-control mode brutal.");
+                    "The StreamCore fixed rate requires rate-control mode brutal.");
             }
-            // Diagnostic env overrides for local/A1 single-variable sweeps; unset reproduces product defaults.
+                // Diagnostic environment overrides; unset reproduces product defaults.
             string? diagSymbolRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_SYMBOL");
             int? diagSymbol = int.TryParse(diagSymbolRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSymbol) ? parsedSymbol : null;
             string? diagFactorRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_FLOW_FACTOR");
@@ -189,6 +194,7 @@ internal static class StreamCoreServerConfiguration
             int relaySocketBufferBytes = int.TryParse(diagRelayRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedRelayKib) && parsedRelayKib is >= 4 and <= 16384
                 ? parsedRelayKib * 1024
                 : 128 * 1024;
+            var exitAllowlist = new UdpExitAllowlistAuthorizer(configured.Allow);
             var settings = new StreamCoreServerSettings
             {
                 BindAddress = address,
@@ -201,20 +207,26 @@ internal static class StreamCoreServerConfiguration
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(relaySocketBufferBytes),
+                UdpAuthorizer = exitAllowlist,
+                UdpConnector = new SocketUdpExitConnector(),
+                IcmpAuthorizer = exitAllowlist,
+                IcmpConnector = new SystemIcmpExitConnector(),
                 ProtocolConfig = protocolConfig,
                 TlsBackend = tlsBackend,
             };
+            if (icmpConnectorOverride is not null) settings.IcmpConnector = icmpConnectorOverride;
+            if (associationOptionsOverride is not null) settings.AssociationOptions = associationOptionsOverride;
             if (settings.BindAddress.AddressFamily is not (System.Net.Sockets.AddressFamily.InterNetwork or System.Net.Sockets.AddressFamily.InterNetworkV6))
             {
                 return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.bind",
-                    "The StreamCoreV1 listener address must be IPv4 or IPv6.");
+                    "The StreamCore listener address must be IPv4 or IPv6.");
             }
             return new StreamCoreConfiguredSettings(settings, []);
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or NotSupportedException)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
-                "The StreamCoreV1 options were rejected (" + exception.GetType().Name + ").");
+                "The StreamCore options were rejected (" + exception.GetType().Name + ").");
         }
     }
 }

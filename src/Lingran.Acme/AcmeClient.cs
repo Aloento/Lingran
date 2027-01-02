@@ -139,8 +139,8 @@ public sealed class AcmeClient
         if (directory.ExternalAccountRequired)
         {
             throw new AcmeProtocolException(
-                "The ACME CA requires external account binding, which this prototype does not implement.",
-                new AcmeProblem { Type = AcmeProblemTypes.ExternalAccountRequired, Detail = "External account binding is not supported by this prototype." },
+                "The ACME CA requires external account binding, which is not supported.",
+                new AcmeProblem { Type = AcmeProblemTypes.ExternalAccountRequired, Detail = "External account binding is not supported." },
                 200,
                 null,
                 directory.NewAccount.ToString());

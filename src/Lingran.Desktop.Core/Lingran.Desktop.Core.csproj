@@ -5,6 +5,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Lingran.Privileges\Lingran.Privileges.csproj" />
     <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
     <ProjectReference Include="..\Lingran.Diagnostics\Lingran.Diagnostics.csproj" />
     <ProjectReference Include="..\Lingran.Desktop.Runtime\Lingran.Desktop.Runtime.csproj" />

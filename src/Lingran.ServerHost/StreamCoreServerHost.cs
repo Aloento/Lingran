@@ -110,7 +110,7 @@ internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
             if (snapshot is null)
             {
                 return _current ?? throw new InvalidOperationException(
-                    "The cover host has no current server certificate to use for the StreamCoreV1 listener.");
+                    "The cover host has no current server certificate to use for the StreamCore listener.");
             }
             if (_current is not null
                 && string.Equals(_current.Fingerprint, snapshot.Sha256Fingerprint, StringComparison.OrdinalIgnoreCase))
@@ -122,7 +122,7 @@ internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
                 || leaf is null || context is null)
             {
                 return _current ?? throw new InvalidOperationException(
-                    "The cover host has no current server certificate to use for the StreamCoreV1 listener.");
+                    "The cover host has no current server certificate to use for the StreamCore listener.");
             }
             StreamCoreServerCertificate candidate;
             try
@@ -173,12 +173,11 @@ internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
 }
 
 /// <summary>
-/// Explicit opt-in host composition of the real <see cref="ServerHostType"/> with a shared-UDP StreamCoreV1 TCP-exit
-/// listener (ALPN <c>ts1-streamcore/1</c>, TLS 1.3 with TS1Q admission inside TLS). The listener is separate from
-/// the cover HTTPS endpoint: it has no HTTP/3 cover, no mux, no UDP exit, DATAGRAM, QUIC-FEC/1 or QUIC-UDP-FEC/1,
-/// and starts only when this wrapper is constructed. Each admitted StreamCore session maps to exactly one proxied
-/// TCP flow using the existing TcpExit protocol, bearer authentication, destination allow-list and TCP connector.
-/// The default is off: nothing in the ordinary server host starts this listener.
+/// Host composition of <see cref="ServerHostType"/> with a shared-UDP StreamCore TCP-exit listener
+/// (standard ALPN <c>h3</c>, TLS 1.3 with StreamCore admission inside TLS). The listener is separate
+/// from the cover HTTPS endpoint and starts only when this wrapper is constructed. Each admitted
+/// StreamCore session maps to one proxied TCP flow using the existing TcpExit protocol, bearer
+/// authentication, destination allow-list and TCP connector.
 /// </summary>
 public sealed class StreamCoreServerHost : IAsyncDisposable
 {
@@ -186,16 +185,19 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
     private readonly TlsTcpServer? _tlsTcpFallback;
     private readonly TlsTcpCoverCertificateSource? _tlsTcpCertificateSource;
     private readonly FastTcpRawServerRuntime? _fastTcpRaw;
+    private readonly StreamCoreUdpAssociationServer _udpAssociations;
     private readonly CancellationTokenSource _stopCts = new();
     private readonly Task _runTask;
     private int _disposed;
 
     private StreamCoreServerHost(
         ServerHostType host, StreamCoreUdpServer udpServer, StreamCoreCoverCertificateSource certificateSource,
-        TlsTcpServer? tlsTcpFallback, TlsTcpCoverCertificateSource? tlsTcpCertificateSource, FastTcpRawServerRuntime? fastTcpRaw)
+        TlsTcpServer? tlsTcpFallback, TlsTcpCoverCertificateSource? tlsTcpCertificateSource, FastTcpRawServerRuntime? fastTcpRaw,
+        StreamCoreUdpAssociationServer udpAssociations)
     {
         Host = host;
         UdpServer = udpServer;
+        _udpAssociations = udpAssociations;
         _certificateSource = certificateSource;
         _tlsTcpFallback = tlsTcpFallback;
         _tlsTcpCertificateSource = tlsTcpCertificateSource;
@@ -212,19 +214,19 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
     /// <summary>The actual bound StreamCore UDP endpoint.</summary>
     public IPEndPoint TunnelEndpoint => UdpServer.LocalEndPoint;
 
-    /// <summary>Whether the T1/TLS-TCP fallback listener is enabled for this host.</summary>
+    /// <summary>Whether the TLS-TCP fallback listener is enabled for this host.</summary>
     public bool IsTlsTcpFallbackEnabled => _tlsTcpFallback is not null;
 
-    /// <summary>The T1/TLS-TCP fallback listener, or null when quicStream.tcpFallback=false.</summary>
+    /// <summary>The TLS-TCP fallback listener, or null when quicStream.tcpFallback=false.</summary>
     public TlsTcpServer? TlsTcpFallbackServer => _tlsTcpFallback;
 
-    /// <summary>The actual bound T1/TLS-TCP fallback endpoint, or null when it is not enabled.</summary>
+    /// <summary>The actual bound TLS-TCP fallback endpoint, or null when it is not enabled.</summary>
     public IPEndPoint? TlsTcpFallbackEndpoint => _tlsTcpFallback?.LocalEndPoint;
 
-    /// <summary>Engine-owned T1 fallback listener and session counters, or null when it is not enabled.</summary>
+    /// <summary>Engine-owned TLS-TCP fallback listener and session counters, or null when it is not enabled.</summary>
     public TlsTcpServerStats? GetTlsTcpFallbackStats() => _tlsTcpFallback?.GetStats();
 
-    /// <summary>Whether the explicit raw-packet FastTCP listener is running beside the UDP/T1 listeners.</summary>
+    /// <summary>Whether the explicit raw-packet FastTCP listener is running beside the UDP/TLS-TCP listeners.</summary>
     public bool IsFastTcpRawEnabled => _fastTcpRaw is not null;
 
     internal FastTcpRawServerRuntime? FastTcpRaw => _fastTcpRaw;
@@ -242,26 +244,42 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
     /// <summary>Engine-owned shared-listener and per-session counters for diagnostics and tests.</summary>
     public StreamCoreUdpServerStats GetStats() => UdpServer.GetStats();
 
+    internal StreamCoreUdpAssociationStats? GetUdpAssociationStats() => _udpAssociations?.GetStats();
+
     /// <summary>
-    /// Validates the explicit streamCoreV1 configuration (token store, bind, port, flow limit, rejected
+    /// Validates the explicit streamCore configuration (token store, bind, port, flow limit, rejected
     /// QUIC-only opt-ins), starts the cover host, clones its current certificate snapshot and starts the
     /// shared UDP listener. A failure cleans up both.
     /// </summary>
-    public static async Task<StreamCoreServerHost> StartAsync(
+    public static Task<StreamCoreServerHost> StartAsync(
         ServerConfig configuration, ServerHostOptions? hostOptions = null, CancellationToken cancellationToken = default)
+        => StartCoreAsync(configuration, hostOptions, null, null, cancellationToken);
+
+    internal static Task<StreamCoreServerHost> StartAsync(
+        ServerConfig configuration, ServerHostOptions hostOptions, IIcmpExitConnector icmpConnectorOverride, CancellationToken cancellationToken = default)
+        => StartCoreAsync(configuration, hostOptions, icmpConnectorOverride, null, cancellationToken);
+
+    internal static Task<StreamCoreServerHost> StartAsync(
+        ServerConfig configuration, ServerHostOptions hostOptions, IIcmpExitConnector? icmpConnectorOverride,
+        StreamCoreUdpAssociationServerOptions? associationOptionsOverride, CancellationToken cancellationToken = default)
+        => StartCoreAsync(configuration, hostOptions, icmpConnectorOverride, associationOptionsOverride, cancellationToken);
+
+    private static async Task<StreamCoreServerHost> StartCoreAsync(
+        ServerConfig configuration, ServerHostOptions? hostOptions, IIcmpExitConnector? icmpConnectorOverride,
+        StreamCoreUdpAssociationServerOptions? associationOptionsOverride, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         hostOptions ??= new ServerHostOptions();
-        if (configuration.QuicStream is not { Profile: QuicStreamProfile.StreamCoreV1 })
+        if (configuration.QuicStream is not { Profile: QuicStreamProfile.StreamCore })
         {
-            throw new ArgumentException("The server configuration must contain a quicStream section with profile streamCoreV1.",
+            throw new ArgumentException("The server configuration must contain a quicStream section with profile streamCore.",
                 nameof(configuration));
         }
         StreamCoreConfiguredSettings mapped = await StreamCoreServerConfiguration.CreateAsync(
-            configuration, hostOptions, cancellationToken).ConfigureAwait(false);
+            configuration, hostOptions, cancellationToken, icmpConnectorOverride, associationOptionsOverride).ConfigureAwait(false);
         if (!mapped.Succeeded)
         {
-            throw new InvalidOperationException("The StreamCoreV1 server configuration was rejected: "
+            throw new InvalidOperationException("The StreamCore server configuration was rejected: "
                 + string.Join(" | ", mapped.Diagnostics.Select(static d => d.Code + ": " + d.Message)));
         }
         StreamCoreServerSettings settings = mapped.Settings!;
@@ -280,6 +298,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         TlsTcpServer? tlsTcpFallback = null;
         TlsTcpCoverCertificateSource? tlsTcpCertificateSource = null;
         FastTcpRawServerRuntime? fastTcpRaw = null;
+        StreamCoreUdpAssociationServer? udpAssociations = null;
         try
         {
             await host.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -289,19 +308,22 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             // (for example a non-exportable CNG key or an unsupported RSA/ECDSA key on the portable backend).
             // ArgumentException carries the explicit credential error to the caller/CLI.
             StreamCoreTlsSecurity.ValidateServerOptions(SessionProcessor.CreateTlsOptions(settings, startupCertificate));
-            var processor = new SessionProcessor(settings, certificateSource, effectiveOptions.StreamCoreSessionFactory);
+            udpAssociations = new StreamCoreUdpAssociationServer(
+                settings.UdpAuthorizer, settings.UdpConnector,
+                settings.IcmpAuthorizer, settings.IcmpConnector, settings.ConnectTimeout, settings.AssociationOptions);
+            var processor = new SessionProcessor(settings, certificateSource, effectiveOptions.StreamCoreSessionFactory, udpAssociations);
             if (effectiveOptions.FastTcpRaw is { } rawOptions)
             {
                 int rawPort = rawOptions.Port ?? settings.Port;
                 if (settings.TlsTcpFallbackEnabled && rawOptions.Port is null)
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
-                        "Raw FastTCP with quicStream.tcpFallback=true requires an explicit fastTcpRaw.port distinct from quicStream.port; the raw TUN/WinDivert listener and the kernel T1/TCP listener cannot share the same TCP port."));
+                        "Raw FastTCP with quicStream.tcpFallback=true requires an explicit fastTcpRaw.port distinct from quicStream.port; the raw TUN/WinDivert listener and the kernel TLS-TCP/TCP listener cannot share the same TCP port."));
                 }
                 if (rawOptions.Port is int explicitRawPort && explicitRawPort == settings.Port)
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
-                        "fastTcpRaw.port must differ from quicStream.port so the raw FastTCP listener and the kernel UDP/T1 listeners stay separate."));
+                        "fastTcpRaw.port must differ from quicStream.port so the raw FastTCP listener and the kernel UDP/TLS-TCP listeners stay separate."));
                 }
                 if (effectiveOptions.FastTcpBootstrap is null || !ReferenceEquals(effectiveOptions.FastTcpBootstrap.Authority, rawOptions.Authority))
                 {
@@ -311,47 +333,25 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 if (effectiveOptions.FastTcpBootstrap.TargetPort != rawPort)
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
-                        "The bootstrap target port must equal the raw FastTCP streamCoreV1 listen port."));
+                        "The bootstrap target port must equal the raw FastTCP streamCore listen port."));
                 }
-                ProtocolConfig baseProtocol = settings.ProtocolConfig;
-                IPEndPoint rawEndPoint = new(settings.BindAddress, rawPort);
-                string coverHost = rawEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "::1" : "127.0.0.1";
-                int coverPort = host.CoverServer.BoundPort;
-                if (coverPort is < 1 or > 65535)
+                if (rawOptions.Optional)
                 {
-                    throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawStartFailed, "$.fastTcpRaw",
-                        "The real Cover front door has no bound TCP port for raw FastTCP cover relay."));
+                    try
+                    {
+                        fastTcpRaw = await CreateFastTcpRawRuntime(host, settings, rawOptions, rawPort, processor, certificateSource).ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException && exception is not OutOfMemoryException)
+                    {
+                        string reason = exception is ServerHostStartException startException
+                            ? startException.Diagnostic.Message
+                            : "The raw FastTCP listener could not be started (" + exception.GetType().Name + ").";
+                        host.AddStartupWarning("The raw FastTCP listener was skipped: " + reason + " StreamCore and TLS-TCP remain available.");
+                    }
                 }
-                FakeTcpAppearanceServerOptions appearanceOptions = FakeTcpAppearancePublicProfile.CreateServerOptions(
-                    rawEndPoint, rawOptions.AdmissionKey,
-                    new TcpFakeTcpCoverBackend(coverHost, coverPort),
-                    osTemplate: rawOptions.OsTemplate,
-                    mtuBytes: rawOptions.MtuBytes,
-                    enableTcpTimestamps: rawOptions.EnableTcpTimestamps,
-                    bootstrapTokens: rawOptions.Authority);
-                ProtocolConfig rawProtocol = appearanceOptions.CreateSessionProtocolConfig(symbolBytes =>
-                    BuildRawProtocolConfig(baseProtocol, rawOptions.MtuBytes, rawOptions.ProtocolProfile, symbolBytes));
-                IFastTcpPacketDevice rawDevice;
-                try { rawDevice = rawOptions.Device.Open(); }
-                catch (FastTcpRawDeviceException exception)
+                else
                 {
-                    throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawRuntimeUnavailable, "$.fastTcpRaw", exception.Message), exception);
-                }
-                FastTcpRawListener? rawListener = null;
-                try
-                {
-                    rawListener = new FastTcpRawListener(rawDevice, appearanceOptions, rawProtocol, handshakeOptions: null,
-                        receiveBatchSize: rawOptions.PumpReceiveBatchSize, sendBatchSize: rawOptions.PumpSendBatchSize,
-                        outboundCapacity: rawOptions.OutboundCapacity);
-                    fastTcpRaw = new FastTcpRawServerRuntime(rawListener, processor, settings, certificateSource, rawProtocol,
-                        rawOptions.MaxConcurrentSessions, rawOptions.ProtocolProfile);
-                }
-                catch (Exception exception)
-                {
-                    if (rawListener is not null) { try { await rawListener.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
-                    else { try { await rawDevice.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
-                    throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawStartFailed, "$.fastTcpRaw",
-                        "The raw FastTCP listener could not be composed (" + exception.GetType().Name + "); no raw fallback was started."), exception);
+                    fastTcpRaw = await CreateFastTcpRawRuntime(host, settings, rawOptions, rawPort, processor, certificateSource).ConfigureAwait(false);
                 }
             }
             udpServer = new StreamCoreUdpServer(new StreamCoreUdpServerOptions
@@ -363,6 +363,12 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 MaxSessionsPerIp = settings.MaxConcurrentFlows,
                 MaxPendingPerIp = Math.Min(1024, Math.Max(16, settings.MaxConcurrentFlows)),
                 SessionHandler = processor.HandleAsync,
+                NativeDatagramMatcher = UdpAssociationProtocol.HasDatagramMagic,
+                NativeDatagramHandler = (datagram, remoteEndPoint, sendAsync, _) =>
+                {
+                    udpAssociations!.HandleDatagram(datagram.Span, remoteEndPoint, sendAsync);
+                    return ValueTask.CompletedTask;
+                },
                 EnableLinuxUdpOffload = hostOptions.StreamCoreUdpOffload,
             });
             if (settings.TlsTcpFallbackEnabled)
@@ -384,11 +390,15 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                     RelayBufferSize = 256 * 1024,
                     CertificateProvider = async token => (await tlsTcpCertificateSource.GetCurrentAsync(token).ConfigureAwait(false)).Material,
                     StreamFactory = hostOptions.TlsTcpStreamFactory ?? PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                    UdpAuthorizer = settings.UdpAuthorizer,
+                    UdpConnector = settings.UdpConnector,
+                    IcmpAuthorizer = settings.IcmpAuthorizer,
+                    IcmpConnector = settings.IcmpConnector,
                 };
                 tlsTcpFallback = new TlsTcpServer(tcpOptions, settings.Authenticator, settings.Authorizer, settings.Connector);
                 await tlsTcpFallback.StartAsync(cancellationToken).ConfigureAwait(false);
             }
-            return new StreamCoreServerHost(host, udpServer, certificateSource, tlsTcpFallback, tlsTcpCertificateSource, fastTcpRaw);
+            return new StreamCoreServerHost(host, udpServer, certificateSource, tlsTcpFallback, tlsTcpCertificateSource, fastTcpRaw, udpAssociations);
         }
         catch
         {
@@ -408,6 +418,10 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             {
                 try { await udpServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
             }
+            if (udpAssociations is not null)
+            {
+                try { await udpAssociations.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
             if (certificateSource is not null)
             {
                 try { await certificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
@@ -416,6 +430,69 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             throw;
         }
     }
+
+    private static async Task<FastTcpRawServerRuntime> CreateFastTcpRawRuntime(
+        ServerHostType host, StreamCoreServerSettings settings, ServerHostFastTcpRawOptions rawOptions, int rawPort,
+        SessionProcessor processor, StreamCoreCoverCertificateSource certificateSource)
+    {
+        ProtocolConfig baseProtocol = settings.ProtocolConfig;
+        IPEndPoint rawEndPoint = new(settings.BindAddress, rawPort);
+        string coverHost = rawEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "::1" : "127.0.0.1";
+        int coverPort = host.CoverServer.BoundPort;
+        if (coverPort is < 1 or > 65535)
+        {
+            throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawStartFailed, "$.fastTcpRaw",
+                "The real Cover front door has no bound TCP port for raw FastTCP cover relay."));
+        }
+        FastTcpAppearanceServerOptions appearanceOptions = FastTcpAppearancePublicProfile.CreateServerOptions(
+            rawEndPoint, rawOptions.AdmissionKey,
+            new TcpFastTcpCoverBackend(coverHost, coverPort),
+            osTemplate: rawOptions.OsTemplate,
+            mtuBytes: rawOptions.MtuBytes,
+            enableTcpTimestamps: rawOptions.EnableTcpTimestamps,
+            bootstrapTokens: rawOptions.Authority);
+        ProtocolConfig rawProtocol = appearanceOptions.CreateSessionProtocolConfig(symbolBytes =>
+            BuildRawProtocolConfig(baseProtocol, rawOptions.MtuBytes, rawOptions.ProtocolProfile, symbolBytes));
+        FastTcpRawDeviceOptions rawDeviceOptions = rawOptions.Device;
+        if (OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(rawDeviceOptions.WinDivertFilter))
+        {
+            try
+            {
+                rawDeviceOptions = rawDeviceOptions.WithWinDivertFilter(
+                    FastTcpRawWinDivertFilter.BuildServer(settings.BindAddress, rawPort));
+            }
+            catch (ArgumentException exception)
+            {
+                throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
+                    "The WinDivert filter could not be derived from quicStream.bind and the raw FastTCP port; set --fasttcp-raw-windivert-filter explicitly."), exception);
+            }
+        }
+        IFastTcpPacketDevice rawDevice;
+        try { rawDevice = rawDeviceOptions.Open(); }
+        catch (FastTcpRawDeviceException exception)
+        {
+            throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawRuntimeUnavailable, "$.fastTcpRaw", exception.Message), exception);
+        }
+        FastTcpRawListener? rawListener = null;
+        try
+        {
+            rawListener = new FastTcpRawListener(rawDevice, appearanceOptions, rawProtocol, handshakeOptions: null,
+                receiveBatchSize: rawOptions.PumpReceiveBatchSize, sendBatchSize: rawOptions.PumpSendBatchSize,
+                outboundCapacity: rawOptions.OutboundCapacity);
+            return new FastTcpRawServerRuntime(rawListener, processor, settings, certificateSource, rawProtocol,
+                rawOptions.MaxConcurrentSessions, rawOptions.ProtocolProfile, rawOptions, appearanceOptions);
+        }
+        catch (Exception exception)
+        {
+            if (rawListener is not null) { try { await rawListener.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+            else { try { await rawDevice.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+            throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawStartFailed, "$.fastTcpRaw",
+                "The raw FastTCP listener could not be composed (" + exception.GetType().Name + "); no raw fallback was started."), exception);
+        }
+    }
+
+    /// <summary>Non-fatal startup warnings, including a skipped automatic raw FastTCP listener.</summary>
+    public IReadOnlyList<string> Warnings => Host.Warnings;
 
     /// <summary>Stops and disposes the shared UDP listener, releases certificate clones, then disposes the cover host.</summary>
     public async ValueTask DisposeAsync()
@@ -439,11 +516,12 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         try { await _runTask.ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         catch (Exception ex) { failures.Add(ex); }
+        try { await _udpAssociations.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         try { await _certificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         try { await Host.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         try { _stopCts.Dispose(); } catch (Exception) { }
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        if (failures.Count > 1) throw new AggregateException("Disposing the StreamCoreV1 server host failed.", failures);
+        if (failures.Count > 1) throw new AggregateException("Disposing the StreamCore server host failed.", failures);
     }
 
     internal sealed class SessionProcessor
@@ -451,6 +529,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         private readonly StreamCoreServerSettings _settings;
         private readonly StreamCoreCoverCertificateSource _certificateSource;
         private readonly Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? _sessionFactory;
+        private readonly StreamCoreUdpAssociationServer? _udpAssociations;
         private long _nextFlowId;
 
         internal static StreamCoreTlsServerOptions CreateTlsOptions(
@@ -473,11 +552,13 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
 
         internal SessionProcessor(
             StreamCoreServerSettings settings, StreamCoreCoverCertificateSource certificateSource,
-            Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? sessionFactory)
+            Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? sessionFactory,
+            StreamCoreUdpAssociationServer? udpAssociations = null)
         {
             _settings = settings;
             _certificateSource = certificateSource;
             _sessionFactory = sessionFactory;
+            _udpAssociations = udpAssociations;
         }
 
         internal async Task HandleAsync(
@@ -500,14 +581,14 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                         transport, context, tlsOptions, cancellationToken).ConfigureAwait(false);
                     session = new StreamCoreTlsHostSession(tlsSession);
                 }
-                await ServeSessionAsync(session, cancellationToken).ConfigureAwait(false);
+                await ServeSessionAsync(session, remoteEndPoint.Address, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
             }
             catch (StreamCoreTlsException)
             {
-                // Classified StreamCore/TLS/TS1Q failure. CreateServerAsync already owns or disposed the transport;
+                // Classified StreamCore/TLS/admission failure. CreateServerAsync already owns or disposed the transport;
                 // no plaintext, TLS 1.2 or unauthenticated TcpExit path exists.
             }
             catch (Exception)
@@ -527,16 +608,19 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             }
         }
 
-        internal async Task ServeSessionAsync(IStreamCoreHostSession session, CancellationToken cancellationToken)
+        internal Task ServeSessionAsync(IStreamCoreHostSession session, CancellationToken cancellationToken)
+            => ServeSessionAsync(session, null, cancellationToken);
+
+        internal async Task ServeSessionAsync(IStreamCoreHostSession session, IPAddress? clientAddress, CancellationToken cancellationToken)
         {
             byte[] header = new byte[TcpExitProtocol.MaxRequestLength];
-            TcpExitRequest? request;
+            OpenRequest? opened;
             using (var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 requestCts.CancelAfter(_settings.RequestTimeout);
                 try
                 {
-                    request = await ReadOpenHeaderAsync(session, header, requestCts.Token).ConfigureAwait(false);
+                    opened = await ReadOpenHeaderAsync(session, header, requestCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -544,14 +628,25 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 }
                 catch (Exception)
                 {
-                    request = null;
+                    opened = null;
                 }
             }
-            if (request is null)
+            if (opened is null)
             {
                 await WriteStatusAsync(session, TcpExitStatus.InvalidRequest, completeWriting: true, cancellationToken).ConfigureAwait(false);
                 return;
             }
+            if (opened.Udp is not null)
+            {
+                await ServeUdpAssociationAsync(session, opened.Udp, clientAddress ?? IPAddress.Loopback, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            if (opened.Icmp is not null)
+            {
+                await ServeIcmpAssociationAsync(session, opened.Icmp, clientAddress ?? IPAddress.Loopback, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            TcpExitRequest request = opened.Tcp!;
 
             long flowId = Interlocked.Increment(ref _nextFlowId);
             bool allowed;
@@ -625,24 +720,197 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             }
         }
 
-        private static async ValueTask<TcpExitRequest?> ReadOpenHeaderAsync(
+        private sealed record OpenRequest(TcpExitRequest? Tcp, UdpExitRequest? Udp, IcmpExitRequest? Icmp);
+
+        private async Task ServeUdpAssociationAsync(
+            IStreamCoreHostSession session, UdpExitRequest request, IPAddress clientAddress, CancellationToken cancellationToken)
+        {
+            StreamCoreUdpAssociationServer? manager = _udpAssociations;
+            if (manager is null)
+            {
+                await WriteUdpResponseAsync(session, UdpAssociationProtocol.EncodeFailureResponse(UdpExitStatus.Denied), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            long flowId = Interlocked.Increment(ref _nextFlowId);
+            StreamCoreUdpOpenResult opened;
+            try
+            {
+                opened = await manager.OpenAsync(unchecked((uint)flowId), request, clientAddress, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                opened = new StreamCoreUdpOpenResult(UdpExitStatus.SocketFailed, null, null);
+            }
+            if (opened.Status != UdpExitStatus.Success || opened.Handle is null || opened.Association is null)
+            {
+                await WriteUdpResponseAsync(session,
+                    UdpAssociationProtocol.EncodeFailureResponse(opened.Status == UdpExitStatus.Success ? UdpExitStatus.SocketFailed : opened.Status),
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            StreamCoreUdpAssociation association = opened.Association;
+            byte[] response = UdpAssociationProtocol.EncodeSuccessResponse(
+                opened.Handle.Id, opened.Handle.ClientToServerKey, opened.Handle.ServerToClientKey);
+            if (!await WriteUdpResponseAsync(session, response, cancellationToken).ConfigureAwait(false))
+            {
+                try { await association.CloseAsync().ConfigureAwait(false); } catch (Exception) { }
+                return;
+            }
+            association.Start(cancellationToken);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Task controlClosed = WaitControlCloseAsync(session, linked.Token);
+            try
+            {
+                Task first = await Task.WhenAny(controlClosed, association.CompletionTask).ConfigureAwait(false);
+                if (ReferenceEquals(first, association.CompletionTask))
+                {
+                    try { linked.Cancel(); } catch (ObjectDisposedException) { }
+                }
+                try { await controlClosed.ConfigureAwait(false); } catch (Exception) { }
+            }
+            finally
+            {
+                try { await association.CloseAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
+
+        private async Task ServeIcmpAssociationAsync(
+            IStreamCoreHostSession session, IcmpExitRequest request, IPAddress clientAddress, CancellationToken cancellationToken)
+        {
+            StreamCoreUdpAssociationServer? manager = _udpAssociations;
+            if (manager is null)
+            {
+                await WriteUdpResponseAsync(session, UdpAssociationProtocol.EncodeFailureResponse(UdpExitStatus.Denied), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            long flowId = Interlocked.Increment(ref _nextFlowId);
+            StreamCoreUdpOpenResult opened;
+            try
+            {
+                opened = await manager.OpenIcmpAsync(unchecked((uint)flowId), request, clientAddress, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                opened = new StreamCoreUdpOpenResult(UdpExitStatus.SocketFailed, null, null);
+            }
+            if (opened.Status != UdpExitStatus.Success || opened.Handle is null || opened.Association is null)
+            {
+                await WriteUdpResponseAsync(session,
+                    UdpAssociationProtocol.EncodeFailureResponse(opened.Status == UdpExitStatus.Success ? UdpExitStatus.SocketFailed : opened.Status),
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            StreamCoreUdpAssociation association = opened.Association;
+            byte[] response = UdpAssociationProtocol.EncodeSuccessResponse(
+                opened.Handle.Id, opened.Handle.ClientToServerKey, opened.Handle.ServerToClientKey);
+            if (!await WriteUdpResponseAsync(session, response, cancellationToken).ConfigureAwait(false))
+            {
+                try { await association.CloseAsync().ConfigureAwait(false); } catch (Exception) { }
+                return;
+            }
+            association.Start(cancellationToken);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Task controlClosed = WaitControlCloseAsync(session, linked.Token);
+            try
+            {
+                Task first = await Task.WhenAny(controlClosed, association.CompletionTask).ConfigureAwait(false);
+                if (ReferenceEquals(first, association.CompletionTask))
+                {
+                    try { linked.Cancel(); } catch (ObjectDisposedException) { }
+                }
+                try { await controlClosed.ConfigureAwait(false); } catch (Exception) { }
+            }
+            finally
+            {
+                try { await association.CloseAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
+
+        private static async Task WaitControlCloseAsync(IStreamCoreHostSession session, CancellationToken cancellationToken)
+        {
+            byte[] buffer = new byte[64];
+            try
+            {
+                while (await session.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) > 0)
+                {
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static async ValueTask<bool> WriteUdpResponseAsync(
+            IStreamCoreHostSession session, ReadOnlyMemory<byte> response, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await session.WriteAsync(response, cancellationToken).ConfigureAwait(false);
+                await session.FlushAsync(cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static async ValueTask<OpenRequest?> ReadOpenHeaderAsync(
             IStreamCoreHostSession session, byte[] header, CancellationToken cancellationToken)
         {
             if (!await ReadExactlyAsync(session, header.AsMemory(0, TcpExitProtocol.RequestPrefixLength), cancellationToken).ConfigureAwait(false))
                 return null;
-            if (!TcpExitProtocol.TryDecodeRequest(
-                    header.AsSpan(0, TcpExitProtocol.RequestPrefixLength), out _, out TcpExitProtocolError error)
-                && error != TcpExitProtocolError.Truncated)
+            bool isUdp = header[0] == UdpAssociationProtocol.WireVersion && header[1] == UdpAssociationProtocol.ControlOpenKind;
+            bool isIcmp = header[0] == UdpAssociationProtocol.WireVersion && header[1] == UdpAssociationProtocol.ControlIcmpOpenKind;
+            int totalLength;
+            if (isUdp || isIcmp)
             {
-                return null;
+                if (header[2] is not (4 or 6)) return null;
+                totalLength = header[2] == 4
+                    ? (isIcmp ? UdpAssociationProtocol.MinIcmpControlRequestLength : UdpAssociationProtocol.MinControlRequestLength)
+                    : (isIcmp ? UdpAssociationProtocol.MaxIcmpControlRequestLength : UdpAssociationProtocol.MaxControlRequestLength);
             }
-            int totalLength = header[2] == 4 ? TcpExitProtocol.MinRequestLength : TcpExitProtocol.MaxRequestLength;
+            else
+            {
+                if (!TcpExitProtocol.TryDecodeRequest(
+                        header.AsSpan(0, TcpExitProtocol.RequestPrefixLength), out _, out TcpExitProtocolError error)
+                    && error != TcpExitProtocolError.Truncated)
+                {
+                    return null;
+                }
+                totalLength = header[2] == 4 ? TcpExitProtocol.MinRequestLength : TcpExitProtocol.MaxRequestLength;
+            }
             if (!await ReadExactlyAsync(session,
                     header.AsMemory(TcpExitProtocol.RequestPrefixLength, totalLength - TcpExitProtocol.RequestPrefixLength),
                     cancellationToken).ConfigureAwait(false))
                 return null;
+            if (isIcmp)
+            {
+                return UdpAssociationProtocol.TryDecodeIcmpOpenRequest(header.AsSpan(0, totalLength), out IcmpExitRequest? icmp, out _)
+                    && icmp is not null ? new OpenRequest(null, null, icmp) : null;
+            }
+            if (isUdp)
+            {
+                return UdpAssociationProtocol.TryDecodeOpenRequest(header.AsSpan(0, totalLength), out UdpExitRequest? udp, out _)
+                    && udp is not null ? new OpenRequest(null, udp, null) : null;
+            }
             return TcpExitProtocol.TryDecodeRequest(header.AsSpan(0, totalLength), out TcpExitRequest? request, out _)
-                && request is not null ? request : null;
+                && request is not null ? new OpenRequest(request, null, null) : null;
         }
 
         private static async ValueTask<bool> ReadExactlyAsync(
@@ -687,7 +955,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             Task toClient = PumpExitToSessionAsync(exitConnection, session, relayCts, failure);
             await Task.WhenAll(toExit, toClient).ConfigureAwait(false);
             if (Volatile.Read(ref failure.ExitIoError) != 0)
-                throw new IOException("The TCP exit connection failed during the StreamCoreV1 relay.");
+                throw new IOException("The TCP exit connection failed during the StreamCore relay.");
         }
 
         private async Task PumpSessionToExitAsync(

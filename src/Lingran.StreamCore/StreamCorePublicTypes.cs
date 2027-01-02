@@ -159,9 +159,8 @@ public readonly struct StreamCoreInboundDatagram
 /// must be released exactly once (buffer pool reuse), under the same FIFO, byte accounting and close semantics as
 /// ReceiveAsync. It throws ObjectDisposedException when closed (including while a caller is blocked), and an
 /// OperationCanceledException when the token is canceled before or during the wait. A single receiver may call it while
-/// other threads send or enqueue. NOTE: not enabled on any product path yet - the blocking Monitor.Wait receive path
-/// stalled the full product stack on A1 Linux and Windows (82.8 -> 49.6 Mbps, p95 ~2.1 s) and is only exercised by
-/// tests through DuplexSession.EnableSharedReceiveFastPathForTests.
+/// other threads send or enqueue. Not enabled on product paths; tests exercise it through
+/// DuplexSession.EnableSharedReceiveFastPathForTests.
 /// </summary>
 public interface IStreamCoreSyncBatchReceiveTransport
 {
@@ -205,7 +204,7 @@ public static class StreamCoreWire
     public const int WireMaxSymbolBytes = 1412;
 
     /// <summary>Deterministic 8-byte session tag for wire v3: first 64 bits (big-endian) of SHA-256(sessionId bytes ||
-    /// "Lingran.StreamCore/v3/session-tag"). The tag is only a short demux identifier; TLS/TS1Q authentication and the
+    /// "Lingran.StreamCore/v3/session-tag"). The tag is only a short demux identifier; TLS/admission authentication and the
     /// REPORT HMAC keep using the full 16-byte SessionId, so truncation does not weaken end-to-end security.</summary>
     public static ulong DeriveSessionTag(StreamCoreSessionId sessionId)
     {

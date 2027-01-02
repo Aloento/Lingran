@@ -18,14 +18,18 @@ public sealed class FakeTunDevice : ITunDevice
     private readonly Channel<byte[]> _writes = Channel.CreateUnbounded<byte[]>();
     private int _readCalls;
     private int _writeCalls;
+    private int _activeWrites;
+    private int _maxConcurrentWrites;
     private int _disposed;
 
     public Exception? ReadException { get; set; }
     public Exception? WriteException { get; set; }
+    public TimeSpan WriteDelay { get; set; }
     public bool Disposed => Volatile.Read(ref _disposed) != 0;
     public int ReadCalls => Volatile.Read(ref _readCalls);
     public int WriteCalls => Volatile.Read(ref _writeCalls);
     public int PendingWrites => _writes.Reader.Count;
+    public int MaxConcurrentWrites => Volatile.Read(ref _maxConcurrentWrites);
 
     public void Enqueue(byte[] packet) => _reads.Writer.TryWrite(packet);
     public void Enqueue(ReadOnlySpan<byte> packet) => _reads.Writer.TryWrite(packet.ToArray());
@@ -42,12 +46,25 @@ public sealed class FakeTunDevice : ITunDevice
         return packet.Length;
     }
 
-    public ValueTask WritePacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
+    public async ValueTask WritePacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
     {
         if (WriteException is { } ex) throw ex;
-        Interlocked.Increment(ref _writeCalls);
-        _writes.Writer.TryWrite(packet.ToArray());
-        return ValueTask.CompletedTask;
+        int active = Interlocked.Increment(ref _activeWrites);
+        int observed;
+        while (active > (observed = Volatile.Read(ref _maxConcurrentWrites)))
+        {
+            if (Interlocked.CompareExchange(ref _maxConcurrentWrites, active, observed) == observed) break;
+        }
+        try
+        {
+            if (WriteDelay > TimeSpan.Zero) await Task.Delay(WriteDelay, cancellationToken).ConfigureAwait(false);
+            Interlocked.Increment(ref _writeCalls);
+            _writes.Writer.TryWrite(packet.ToArray());
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeWrites);
+        }
     }
 
     public async Task<byte[]> ReadWrittenAsync(int timeoutMs = 5000)
@@ -69,7 +86,7 @@ public sealed class FakeTunDevice : ITunDevice
     }
 }
 
-public readonly record struct SentDatagram(int LocalPort, DatagramEndpoint Remote, byte[] Payload);
+public readonly record struct SentDatagram(int LocalPort, DatagramEndpoint Remote, byte[] Payload, FlowKey? Flow = null);
 
 /// <summary>In-memory upstream datagram transport with reply injection and per-send hooks.</summary>
 public sealed class FakeDatagramTransport : IDatagramTransport
@@ -85,9 +102,15 @@ public sealed class FakeDatagramTransport : IDatagramTransport
     public bool Disposed => Volatile.Read(ref _disposed) != 0;
 
     public ValueTask SendAsync(int localPort, DatagramEndpoint remote, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+        => SendCoreAsync(localPort, remote, null, payload);
+
+    public ValueTask SendAsync(int localPort, FlowKey flow, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+        => SendCoreAsync(localPort, DatagramEndpoint.FromFlow(flow), flow, payload);
+
+    private ValueTask SendCoreAsync(int localPort, DatagramEndpoint remote, FlowKey? flow, ReadOnlyMemory<byte> payload)
     {
         if (SendException is { } ex) throw ex;
-        var item = new SentDatagram(localPort, remote, payload.ToArray());
+        var item = new SentDatagram(localPort, remote, payload.ToArray(), flow);
         lock (_gate) _sent.Add(item);
         OnSend?.Invoke(this, item);
         return ValueTask.CompletedTask;
@@ -134,6 +157,31 @@ public sealed class FakeDatagramTransport : IDatagramTransport
         Interlocked.Exchange(ref _disposed, 1);
         _inbox.Writer.TryComplete();
         return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>In-memory ICMP echo transport that records each request and returns its reply payload.</summary>
+public sealed class FakeIcmpEchoTransport : IIcmpEchoTransport
+{
+    private readonly object _gate = new();
+    private readonly List<(FlowKey Flow, byte[] Payload)> _requests = new();
+    private int _calls;
+
+    public Func<FlowKey, ReadOnlyMemory<byte>, CancellationToken, ValueTask<ReadOnlyMemory<byte>?>> Handler { get; set; }
+        = static (_, payload, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(payload.ToArray());
+
+    public int Calls => Volatile.Read(ref _calls);
+    public (FlowKey Flow, byte[] Payload)[] Requests
+    {
+        get { lock (_gate) return _requests.ToArray(); }
+    }
+
+    public ValueTask<ReadOnlyMemory<byte>?> EchoAsync(FlowKey flow, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _calls);
+        byte[] copy = payload.ToArray();
+        lock (_gate) _requests.Add((flow, copy));
+        return Handler(flow, copy, cancellationToken);
     }
 }
 
@@ -222,7 +270,7 @@ public sealed record TcpCapture(
     byte[] Payload,
     int RawLength);
 
-public sealed class FakeTcpTerminator : ITcpTerminator
+public sealed class TestTcpTerminator : ITcpTerminator
 {
     private readonly object _gate = new();
     private readonly List<TcpCapture> _captures = new();

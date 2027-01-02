@@ -6,7 +6,7 @@ namespace Lingran.FastTcp.Linux;
 /// <summary>
 /// Host-independent TPACKET_V3 layout constants, validation and span parsers for the experimental Linux AF_PACKET
 /// ring. The native ring uses these offsets for its mmap blocks; unit tests cover the parsers on every host.
-/// LP64 (Linux x64/arm64) layout; this prototype does not support 32-bit Linux.
+/// LP64 (Linux x64/arm64) layout; 32-bit Linux is not supported.
 /// </summary>
 public static class LinuxPacketRingLayout
 {
@@ -72,7 +72,7 @@ public static class LinuxPacketRingLayout
         ValidateInterfaceName(interfaceName);
         if (blockSize < 4096 || blockSize % 4096 != 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(blockSize), blockSize, "TPACKET_V3 tp_block_size must be a positive multiple of the Linux page size (this prototype requires a multiple of 4096).");
+            throw new ArgumentOutOfRangeException(nameof(blockSize), blockSize, "TPACKET_V3 tp_block_size must be a positive multiple of 4096 bytes.");
         }
 
         if (blockCount is < 1 or > MaxBlockCount)
@@ -83,7 +83,7 @@ public static class LinuxPacketRingLayout
         ulong totalBytes = (ulong)blockSize * (ulong)blockCount;
         if (totalBytes > MaxRingBytes)
         {
-            throw new ArgumentOutOfRangeException(nameof(blockCount), blockCount, $"The mmap ring would be {totalBytes} bytes; the prototype caps it at {MaxRingBytes} bytes.");
+            throw new ArgumentOutOfRangeException(nameof(blockCount), blockCount, $"The mmap ring would be {totalBytes} bytes; the maximum is {MaxRingBytes} bytes.");
         }
 
         if (frameSize < MinFrameSize || frameSize % 16 != 0 || frameSize > blockSize)

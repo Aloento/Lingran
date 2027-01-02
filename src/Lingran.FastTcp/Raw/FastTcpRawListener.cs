@@ -5,24 +5,24 @@ namespace Lingran.FastTcp.Raw;
 
 /// <summary>
 /// Server raw-packet listener. It composes a provider-neutral <see cref="IFastTcpPacketDevice"/> with
-/// <see cref="FakeTcpStreamCoreServer"/>: batch-received L3 packets go to the appearance/StreamCore handshake
+/// <see cref="FastTcpStreamCoreServer"/>: batch-received L3 packets go to the appearance/StreamCore handshake
 /// server and emitted packets are coalesced into device send batches. Unauthenticated or replayed traffic continues
-/// to the configured real cover backend through the standard appearance server. The TLS 1.3/TS1Q session
+/// to the configured real cover backend through the standard appearance server. The TLS 1.3/admission session
 /// composition is provided by Lingran.StreamCore.Security.FastTcpRawTlsExtensions. The device is owned and disposed here.
 /// </summary>
 public sealed class FastTcpRawListener : IAsyncDisposable
 {
-    private sealed class PumpPacketSink(FastTcpRawDevicePump pump) : IFakeTcpPacketSink
+    private sealed class PumpPacketSink(FastTcpRawDevicePump pump) : IFastTcpPacketSink
     {
         public void Send(ReadOnlySpan<byte> packet) => pump.Enqueue(packet);
     }
 
-    private readonly FakeTcpStreamCoreServer _server;
+    private readonly FastTcpStreamCoreServer _server;
     private readonly FastTcpRawDevicePump _pump;
-    private readonly FakeTcpAppearanceServerOptions _options;
+    private readonly FastTcpAppearanceServerOptions _options;
     private int _disposed;
 
-    public FastTcpRawListener(IFastTcpPacketDevice device, FakeTcpAppearanceServerOptions options,
+    public FastTcpRawListener(IFastTcpPacketDevice device, FastTcpAppearanceServerOptions options,
         ProtocolConfig? protocolConfig = null, StreamCoreHandshakeServerOptions? handshakeOptions = null,
         int receiveBatchSize = 32, int sendBatchSize = 32, int outboundCapacity = 4096)
     {
@@ -34,7 +34,7 @@ public sealed class FastTcpRawListener : IAsyncDisposable
         _pump = new FastTcpRawDevicePump(device, OnPacket, receiveBatchSize, sendBatchSize, outboundCapacity);
         try
         {
-            _server = new FakeTcpStreamCoreServer(options, new PumpPacketSink(_pump), handshakeOptions, protocolConfig);
+            _server = new FastTcpStreamCoreServer(options, new PumpPacketSink(_pump), handshakeOptions, protocolConfig);
             _pump.Start();
         }
         catch
@@ -44,9 +44,9 @@ public sealed class FastTcpRawListener : IAsyncDisposable
         }
     }
 
-    public FakeTcpStreamCoreServer Server => _server;
-    public FakeTcpAppearanceServer Appearance => _server.Appearance;
-    public FakeTcpAppearanceServerOptions Options => _options;
+    public FastTcpStreamCoreServer Server => _server;
+    public FastTcpAppearanceServer Appearance => _server.Appearance;
+    public FastTcpAppearanceServerOptions Options => _options;
     public long PacketsReceived => _pump.PacketsReceived;
     public long PacketsSent => _pump.PacketsSent;
     public long BytesReceived => _pump.BytesReceived;
@@ -62,8 +62,8 @@ public sealed class FastTcpRawListener : IAsyncDisposable
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-    /// <summary>Accepts the next StreamCore-handshaken appearance session (before TLS 1.3/TS1Q admission).</summary>
-    public ValueTask<FakeTcpStreamCoreAcceptedSession> AcceptAsync(CancellationToken cancellationToken = default)
+    /// <summary>Accepts the next StreamCore-handshaken appearance session (before TLS 1.3/StreamCore admission).</summary>
+    public ValueTask<FastTcpStreamCoreAcceptedSession> AcceptAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
         return _server.AcceptAsync(cancellationToken);

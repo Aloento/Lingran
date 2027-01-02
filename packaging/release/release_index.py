@@ -100,19 +100,19 @@ def main() -> int:
         signing = manifest.get("signing", {})
         if item["platform"] == "android":
             if signing.get("releaseSigned") is not False or signing.get("kind") != "android-debug-signature" or manifest.get("runtimeVerified") is not False:
-                fail(f"{item['file']}: Android preview artifact has unexpected signing/runtime metadata")
+                fail(f"{item['file']}: Android package has unexpected signing/runtime metadata")
             signing_label = "android-debug-signature (not release-signed, not Play-ready)"
-            validation = "CI build, APK static checks, and pinned native-library checks; no device or emulator runtime"
+            validation = "Android build, APK static checks, and pinned native-library checks; no device or emulator runtime"
         elif item["platform"] == "ios":
             if signing.get("releaseSigned") is not False or signing.get("appleProvisioned") is not False or manifest.get("runtimeVerified") is not False:
-                fail(f"{item['file']}: iOS simulator artifact has unexpected signing/runtime metadata")
+                fail(f"{item['file']}: iOS simulator package has unexpected signing/runtime metadata")
             signing_label = "unsigned simulator build (no Apple signing, provisioning profile or device IPA)"
-            validation = "CI managed tests and unsigned simulator build/static bundle checks; no device or simulator runtime"
+            validation = "Managed tests and unsigned simulator build/static bundle checks; no device or simulator runtime"
         else:
             if manifest.get("kind") != "portable-release-archive":
                 fail(f"{item['file']}: unexpected desktop archive kind")
             signing_label = "unsigned portable archive with optional C# ServerHost service management (no code signing, notarization or signed installer)"
-            validation = "platform packaging job plus packaged smoke (help, config, manifest/SBOM/archive checks, service README/help validation and local QUIC loopback); service management commands are not installed or started"
+            validation = "Packaged smoke (help, config, manifest/SBOM/archive checks, service README/help validation and local QUIC loopback); service management commands are not installed or started"
         assets.append({
             "file": item["file"],
             "sha256": archive_hash,
@@ -126,11 +126,11 @@ def main() -> int:
             "qualification": validation,
             "sourceCommit": source["commit"],
         })
-    for source_name, target_name in (("LICENSE", "LICENSE"), ("THIRD-PARTY-NOTICES.md", "THIRD-PARTY-NOTICES.md")):
+    for source_name, target_name in (("LICENSE", "LICENSE"), ("docs/legal/THIRD-PARTY-NOTICES.md", "THIRD-PARTY-NOTICES.md")):
         copy_normalized_text(REPO_ROOT / source_name, dist / target_name)
     release_manifest = {
         "schemaVersion": 1,
-        "kind": "lingran-release-candidate-index",
+        "kind": "lingran-release-index",
         "name": "lingran",
         "version": args.version,
         "source": {"commit": args.expected_commit, "dirty": False},
@@ -138,14 +138,14 @@ def main() -> int:
         "publishedRelease": False,
         "signing": {
             "desktopPortableArchives": "none; SHA-256 checksums only; unsigned CLI/ServerHost/Desktop archives; optional C# ServerHost service management commands are documented and not installed",
-            "android": "debug-signed preview APK; not release-signed or Play-ready",
-            "ios": "unsigned simulator preview app; no Apple signing, provisioning or device IPA",
+            "android": "debug-signed APK; not release-signed or Play-ready",
+            "ios": "unsigned simulator app; no Apple signing, provisioning or device IPA",
         },
         "licenses": ["LICENSE", "THIRD-PARTY-NOTICES.md"],
         "assets": assets,
         "qualification": {
-            "desktop": "Loopback smoke verifies CLI/ServerHost basic commands and a StreamCoreV1 loopback flow only; Desktop GUI is packaged and statically verified, not launched by smoke; no device/TUN/root privilege qualification is claimed.",
-            "mobile": "Android and iOS preview artifacts are separately labeled; no device/emulator runtime, release signing, store upload or production qualification is claimed.",
+            "desktop": "Loopback smoke covers CLI/ServerHost basic commands and a StreamCore loopback flow; Desktop GUI is packaged and checked statically, not launched by smoke; no device/TUN/root privilege checks are included.",
+            "mobile": "Android and iOS packages are separately labeled; no device/emulator runtime, release signing or store upload is included.",
         },
         "notes": [
             "This index is produced by the v1.0.0 packaging pipeline; artifact jobs must pass before this job runs.",

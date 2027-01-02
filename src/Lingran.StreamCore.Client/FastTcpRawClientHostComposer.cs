@@ -104,7 +104,7 @@ public static class FastTcpRawClientHostComposer
             new StreamCoreClientOptions { TrustRoots = trustRoots });
         StreamCoreNodeBinding binding = validated[0];
         ClientHostNode node = plan.Nodes[0];
-        if (!secrets.TryGetCredential(node.Id, out Ts1Credential? credential) || credential is null)
+        if (!secrets.TryGetCredential(node.Id, out LingranCredential? credential) || credential is null)
             throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
                 "The raw FastTCP node credential is missing.");
         string bearer = credential.RevealToken();
@@ -121,14 +121,27 @@ public static class FastTcpRawClientHostComposer
             throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
                 "The raw FastTCP serverPort must be in 1..65535 when specified.");
         // Legacy raw-only configurations omit serverPort and share the node endpoint port. Three-tier
-        // configurations set an explicit port so raw FastTCP can coexist with the kernel T1 listener.
+        // configurations set an explicit port so raw FastTCP can coexist with the kernel TLS-TCP listener.
         int rawPort = raw.ServerPort ?? binding.Endpoint.Port;
         var serverEndPoint = new IPEndPoint(serverAddress, rawPort);
+        string? winDivertFilter = raw.WinDivertFilter;
+        if (string.IsNullOrWhiteSpace(winDivertFilter) && (OperatingSystem.IsWindows() || raw.WinDivertDllPath is not null))
+        {
+            try
+            {
+                winDivertFilter = FastTcpRawWinDivertFilter.BuildClient(localAddress, serverAddress, rawPort);
+            }
+            catch (ArgumentException)
+            {
+                throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.DeviceInvalid,
+                    "The WinDivert filter could not be derived from localAddress, serverAddress and serverPort; set winDivertFilter explicitly.");
+            }
+        }
         var device = new FastTcpRawDeviceOptions
         {
             LinuxTunInterface = raw.LinuxTunInterface,
             WinDivertDllPath = raw.WinDivertDllPath,
-            WinDivertFilter = raw.WinDivertFilter,
+            WinDivertFilter = winDivertFilter,
             ValidateOfficialWinDivertSupply = raw.ValidateOfficialWinDivertSupply,
             WinDivertQueueCapacity = raw.WinDivertQueueCapacity,
             ReceiveBatchSize = raw.ReceiveBatchSize,
@@ -145,6 +158,11 @@ public static class FastTcpRawClientHostComposer
             throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.DeviceInvalid,
                 "The raw FastTCP device configuration is invalid for this platform.");
         }
+        if (raw.CoverBaseUri is null)
+        {
+            throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
+                "The raw FastTCP coverBaseUri is required; it is derived automatically for HTTPS node endpoints.");
+        }
         var bootstrap = new ClientHostFastTcpBootstrapOptions
         {
             CoverBaseUri = raw.CoverBaseUri,
@@ -156,6 +174,7 @@ public static class FastTcpRawClientHostComposer
             AdmissionKey = admissionKey.ToArray(),
             MtuBytes = raw.MtuBytes,
             EnableTcpTimestamps = raw.EnableTcpTimestamps,
+            TrustRoots = trustRoots.ToArray(),
         };
         var rawOptions = new FastTcpRawExitOptions
         {

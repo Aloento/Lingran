@@ -42,7 +42,7 @@ internal static class ClientHostTestData
         Span<byte> bytes = stackalloc byte[32];
         for (int i = 0; i < bytes.Length; i++)
             bytes[i] = (byte)(i + 1);
-        return Ts1TokenFormat.Encode(bytes);
+        return LingranTokenFormat.Encode(bytes);
     }
 
     public static int ReserveLoopbackPort()
@@ -72,7 +72,7 @@ internal static class ClientHostTestData
             + "    {\n"
             + "      \"id\": \"edge-a\",\n"
             + "      \"name\": \"Edge A\",\n"
-            + "      \"endpoint\": \"https://edge-a.example.com:8443/ts1\",\n"
+            + "      \"endpoint\": \"https://edge-a.example.com:8443/lingran\",\n"
             + "      \"serverName\": \"edge-a.example.com\"" + credential
             + "    }\n"
             + "  ],\n"

@@ -18,7 +18,8 @@ ConsoleCancelEventHandler cancelHandler = (_, eventArgs) =>
 Console.CancelKeyPress += cancelHandler;
 try
 {
-    return await CliCommandLine.RunAsync(args, Console.Out, Console.Error, cancellation.Token);
+    return await CliCommandLine.RunAsync(
+        args, Console.Out, Console.Error, cancellation.Token, privilegeGate: CliPrivilegeGate.Live);
 }
 catch (OperationCanceledException)
 {

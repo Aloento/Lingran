@@ -9,16 +9,16 @@ using Lingran.TunnelCore;
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// Opt-in tuning for the number of parallel standard TLS 1.3 / kernel TCP carriers used by one logical T1 tunnel
+/// Tuning for the number of parallel standard TLS 1.3 / kernel TCP carriers used by one logical TLS-TCP tunnel
 /// session. Each carrier is an independent ordinary TCP connection with its own kernel congestion control and
-/// TLS 1.3 record layer; no 0-RTT, no custom TCP header, no packet duplication. The default is one carrier:
-/// A1 v2 evidence (1b7fbb55, 33 runs) showed that striping across 2/4/8 carriers did not beat a single TLS/TCP
-/// connection at 120 ms with 1% or 5% loss, so more than one carrier is available only as an explicit opt-in.
-/// LINGRAN_T1_AUTO_HB=1 (with LINGRAN_T1_INITIAL_PROBE_MBPS) can opt into high-bandwidth carriers from an initial probe; default off.
+/// TLS 1.3 record layer; no 0-RTT, no custom TCP header, no packet duplication. The default is one carrier.
+/// Auto link tuning is enabled by default: when LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS is present and high, an initial
+/// probe selects multiple carriers; low or missing probes stay at one carrier. LINGRAN_TLS_TCP_AUTO_HB=0 disables auto
+/// tuning and LINGRAN_TLS_TCP_CARRIERS sets an explicit carrier count.
 /// </summary>
 internal static class TlsTcpCarrierTuning
 {
-    internal const string CarriersVariable = "LINGRAN_T1_CARRIERS";
+    internal const string CarriersVariable = "LINGRAN_TLS_TCP_CARRIERS";
     internal const int MinCarriers = 1;
     internal const int MaxCarriers = 8;
     internal const int DefaultCarriers = 1;
@@ -36,10 +36,10 @@ internal static class TlsTcpCarrierTuning
             {
                 return count;
             }
-            Console.Error.WriteLine("t1-carrier-tuning: invalid " + CarriersVariable + " value; using default " + DefaultCarriers.ToString(CultureInfo.InvariantCulture) + ".");
+            Console.Error.WriteLine("tls-tcp-carrier-tuning: invalid " + CarriersVariable + " value; using default " + DefaultCarriers.ToString(CultureInfo.InvariantCulture) + ".");
             return DefaultCarriers;
         }
-        // Opt-in initial-probe policy (off by default): high-bandwidth probes use HB carriers, low-bandwidth use N=1.
+        // Initial-probe policy (auto by default): high-bandwidth probes use HB carriers, low-bandwidth use N=1.
         TunnelLinkTuningDecision? auto = TunnelLinkTuningPolicy.Decide(environment, log: true);
         if (auto is not null) return auto.Carriers;
         return DefaultCarriers;
@@ -49,7 +49,7 @@ internal static class TlsTcpCarrierTuning
 /// <summary>Opt-in diagnostics for the striped multi-carrier path. Default off; only logs one summary line per stream when enabled.</summary>
 internal static class TlsTcpStripeStatsTuning
 {
-    internal const string Variable = "LINGRAN_T1_STRIPE_STATS";
+    internal const string Variable = "LINGRAN_TLS_TCP_STRIPE_STATS";
 
     internal static bool Enabled() => Enabled(Environment.GetEnvironmentVariable);
 
@@ -242,11 +242,11 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
                 + " maxSeqLead=" + MaxSeqLeadOverall.ToString(CultureInfo.InvariantCulture);
         }
 
-        public string Format() => "t1-stripe-stats: " + FormatBody();
+        public string Format() => "tls-tcp-stripe-stats: " + FormatBody();
 
         public string FormatSnapshot(long elapsedMilliseconds)
         {
-            return "t1-stripe-stats-snapshot: elapsedMs=" + elapsedMilliseconds.ToString(CultureInfo.InvariantCulture)
+            return "tls-tcp-stripe-stats-snapshot: elapsedMs=" + elapsedMilliseconds.ToString(CultureInfo.InvariantCulture)
                 + " " + FormatBody();
         }
     }
@@ -294,7 +294,7 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
         {
             // These are long-lived per-carrier pumps. Start each on its own dedicated thread: the native
             // OpenSSL backend performs blocking SSL_read/SSL_write on the pump loop, so starting the reader
-            // inline here would block the constructor in the first ReadAsync (before TS1Q admission could run)
+            // inline here would block the constructor in the first ReadAsync (before StreamCore admission could run)
             // and could also starve the shared thread pool for multi-carrier sessions. This is one long-running
             // task per pump for the stream lifetime, not a per-I/O thread-pool work item.
             loops.Add(Task.Factory.StartNew(static state =>
@@ -315,11 +315,7 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
     internal string? LastStripeStats => Volatile.Read(ref _lastStats);
     internal string? LastStripeStatsSnapshot => Volatile.Read(ref _lastStatsSnapshot);
 
-    /// <summary>
-    /// Opt-in diagnostics only: emit cumulative counters periodically while the stream is alive, so teardown races
-    /// or process kill cannot erase the evidence needed to distinguish kernel TCP stalls from stripe reordering.
-    /// The final summary line is still emitted once at cleanup.
-    /// </summary>
+    /// <summary>When diagnostics are enabled, writes cumulative counters every 500 ms and once more at shutdown.</summary>
     private async Task RunStatsSnapshotLoopAsync(CancellationToken token)
     {
         try

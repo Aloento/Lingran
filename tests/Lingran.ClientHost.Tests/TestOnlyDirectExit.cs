@@ -9,7 +9,7 @@ using Lingran.Nodes;
 namespace Lingran.ClientHost.Tests;
 
 /// <summary>
-/// In-process fake of the thin direct TCP-exit seam. It has no carrier, socket or TS1 runtime;
+/// In-process fake of the thin direct TCP-exit seam. It has no carrier, socket or Lingran runtime;
 /// it only records requests and echoes bytes through the Entry relay.
 /// </summary>
 internal sealed class TestOnlyDirectExit : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint
@@ -27,7 +27,7 @@ internal sealed class TestOnlyDirectExit : IClientHostDirectTcpExit, IClientHost
 
     public string NodeId { get; }
     public IPEndPoint? ConnectedRemoteEndPoint { get; set; } = new(IPAddress.Parse("198.51.100.10"), 4433);
-    public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
+    public ClientCarrierKind CarrierKind => ClientCarrierKind.StreamCore;
     public ClientRuntimeState State
     {
         get => (ClientRuntimeState)Volatile.Read(ref _state);

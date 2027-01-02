@@ -18,7 +18,7 @@ public sealed class TlsTcpEndToEndTests
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PassthroughStreamFactory.Instance, flowWindow: 32 * 1024);
-        var session = T1TestData.Session(server, cert, PassthroughStreamFactory.Instance, flowWindow: 32 * 1024);
+        var session = TlsTcpTestData.Session(server, cert, PassthroughStreamFactory.Instance, flowWindow: 32 * 1024);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         try
         {
@@ -26,14 +26,14 @@ public sealed class TlsTcpEndToEndTests
             Assert.Equal(ClientRuntimeState.Connected, session.State);
             Assert.Equal(ClientCarrierKind.TlsTcp, session.CarrierKind);
             await using IEntryTcpFlow flow = await session.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), timeout.Token);
-            byte[] payload = T1TestData.Payload(300 * 1024, 3);
+            byte[] payload = TlsTcpTestData.Payload(300 * 1024, 3);
             Task write = Task.Run(async () =>
             {
-                await T1TestData.WriteAllFlowAsync(flow, payload, timeout.Token);
+                await TlsTcpTestData.WriteAllFlowAsync(flow, payload, timeout.Token);
                 await flow.CompleteWritesAsync(timeout.Token);
             }, timeout.Token);
             byte[] echoed;
-            try { echoed = await T1TestData.ReadToEndFlowAsync(flow, timeout.Token); }
+            try { echoed = await TlsTcpTestData.ReadToEndFlowAsync(flow, timeout.Token); }
             catch (OperationCanceledException) { throw new Xunit.Sdk.XunitException($"read timed out: state={session.State} stats={server.Server.GetStats()} connectorDisposed={server.Connector.Disposed}"); }
             await write;
             if (!echoed.AsSpan().SequenceEqual(payload))
@@ -54,7 +54,7 @@ public sealed class TlsTcpEndToEndTests
             Assert.True(stats.BytesToClient >= payload.Length);
             Assert.True(server.Connector.Calls >= 1);
             Assert.True(server.Authorizer.Calls >= 1);
-            Assert.True(await T1TestData.WaitUntilAsync(() => server.Connector.Disposed >= 1, TimeSpan.FromSeconds(5)));
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Connector.Disposed >= 1, TimeSpan.FromSeconds(5)));
         }
         finally
         {
@@ -67,16 +67,16 @@ public sealed class TlsTcpEndToEndTests
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PassthroughStreamFactory.Instance);
-        var session = new TlsTcpExitSession(T1TestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
-            Ts1Credential.FromToken(T1TestData.NodeId, T1TestData.RandomInvalidToken()),
-            T1TestData.ClientOptions(cert, PassthroughStreamFactory.Instance));
+        var session = new TlsTcpExitSession(TlsTcpTestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
+            LingranCredential.FromToken(TlsTcpTestData.NodeId, TlsTcpTestData.RandomInvalidToken()),
+            TlsTcpTestData.ClientOptions(cert, PassthroughStreamFactory.Instance));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
             await session.StartAsync(timeout.Token);
             Assert.Equal(ClientRuntimeState.Faulted, session.State);
-            Assert.False(await T1TestData.WaitUntilAsync(() => server.Connector.Calls > 0, TimeSpan.FromMilliseconds(200)));
-            Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().AdmissionFailures >= 1, TimeSpan.FromSeconds(5)));
+            Assert.False(await TlsTcpTestData.WaitUntilAsync(() => server.Connector.Calls > 0, TimeSpan.FromMilliseconds(200)));
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().AdmissionFailures >= 1, TimeSpan.FromSeconds(5)));
         }
         finally
         {
@@ -90,7 +90,7 @@ public sealed class TlsTcpEndToEndTests
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         var deny = new TestAuthorizer();
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PassthroughStreamFactory.Instance, authorizer: deny);
-        var session = T1TestData.Session(server, cert, PassthroughStreamFactory.Instance);
+        var session = TlsTcpTestData.Session(server, cert, PassthroughStreamFactory.Instance);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
@@ -105,10 +105,10 @@ public sealed class TlsTcpEndToEndTests
             Assert.Equal(0, server.Connector.Calls);
             deny.Handler = static (_, _) => ValueTask.FromResult(true);
             IEntryTcpFlow flow = await session.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), timeout.Token);
-            await T1TestData.WriteAllFlowAsync(flow, "cancel-me"u8.ToArray(), timeout.Token);
-            Assert.Equal("cancel-me", System.Text.Encoding.ASCII.GetString(await T1TestData.ReadExactlyFlowAsync(flow, 9, timeout.Token)));
+            await TlsTcpTestData.WriteAllFlowAsync(flow, "cancel-me"u8.ToArray(), timeout.Token);
+            Assert.Equal("cancel-me", System.Text.Encoding.ASCII.GetString(await TlsTcpTestData.ReadExactlyFlowAsync(flow, 9, timeout.Token)));
             await flow.DisposeAsync();
-            Assert.True(await T1TestData.WaitUntilAsync(() => server.Connector.Disposed >= 1, TimeSpan.FromSeconds(5)));
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Connector.Disposed >= 1, TimeSpan.FromSeconds(5)));
             Assert.True(server.Server.GetStats().FlowsRefused >= 1);
         }
         finally
@@ -122,8 +122,8 @@ public sealed class TlsTcpEndToEndTests
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PassthroughStreamFactory.Instance, maxFlows: 1);
-        var first = T1TestData.Session(server, cert, PassthroughStreamFactory.Instance);
-        var second = T1TestData.Session(server, cert, PassthroughStreamFactory.Instance);
+        var first = TlsTcpTestData.Session(server, cert, PassthroughStreamFactory.Instance);
+        var second = TlsTcpTestData.Session(server, cert, PassthroughStreamFactory.Instance);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
@@ -147,8 +147,8 @@ public sealed class TlsTcpEndToEndTests
     public async Task Real_TLS13_socket_roundtrip_multiplexes_two_flows_and_rejects_bad_credentials()
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
-        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, T1TestData.RealStreamFactory, flowWindow: 32 * 1024);
-        var session = T1TestData.Session(server, cert, T1TestData.RealStreamFactory, flowWindow: 32 * 1024);
+        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, TlsTcpTestData.RealStreamFactory, flowWindow: 32 * 1024);
+        var session = TlsTcpTestData.Session(server, cert, TlsTcpTestData.RealStreamFactory, flowWindow: 32 * 1024);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         try
         {
@@ -157,28 +157,28 @@ public sealed class TlsTcpEndToEndTests
             Task[] flows = Enumerable.Range(0, 2).Select(async i =>
             {
                 await using IEntryTcpFlow flow = await session.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), timeout.Token);
-                byte[] payload = T1TestData.Payload(220 * 1024 + i * 101, (byte)(10 + i));
+                byte[] payload = TlsTcpTestData.Payload(220 * 1024 + i * 101, (byte)(10 + i));
                 Task write = Task.Run(async () =>
                 {
-                    await T1TestData.WriteAllFlowAsync(flow, payload, timeout.Token);
+                    await TlsTcpTestData.WriteAllFlowAsync(flow, payload, timeout.Token);
                     await flow.CompleteWritesAsync(timeout.Token);
                 }, timeout.Token);
-                byte[] echoed = await T1TestData.ReadToEndFlowAsync(flow, timeout.Token);
+                byte[] echoed = await TlsTcpTestData.ReadToEndFlowAsync(flow, timeout.Token);
                 await write;
                 Assert.Equal(payload, echoed);
             }).ToArray();
             await Task.WhenAll(flows);
 
-            var badToken = new TlsTcpExitSession(T1TestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
-                Ts1Credential.FromToken(T1TestData.NodeId, T1TestData.RandomInvalidToken()),
-                T1TestData.ClientOptions(cert, T1TestData.RealStreamFactory));
+            var badToken = new TlsTcpExitSession(TlsTcpTestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
+                LingranCredential.FromToken(TlsTcpTestData.NodeId, TlsTcpTestData.RandomInvalidToken()),
+                TlsTcpTestData.ClientOptions(cert, TlsTcpTestData.RealStreamFactory));
             await badToken.StartAsync(timeout.Token);
             Assert.Equal(ClientRuntimeState.Faulted, badToken.State);
             await badToken.CloseAsync();
             await session.CloseAsync();
-            var wrongHost = new TlsTcpExitSession(T1TestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "wrong.example",
-                Ts1Credential.FromToken(T1TestData.NodeId, server.Token),
-                T1TestData.ClientOptions(cert, T1TestData.RealStreamFactory));
+            var wrongHost = new TlsTcpExitSession(TlsTcpTestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "wrong.example",
+                LingranCredential.FromToken(TlsTcpTestData.NodeId, server.Token),
+                TlsTcpTestData.ClientOptions(cert, TlsTcpTestData.RealStreamFactory));
             await wrongHost.StartAsync(timeout.Token);
             Assert.Equal(ClientRuntimeState.Faulted, wrongHost.State);
             await wrongHost.CloseAsync();

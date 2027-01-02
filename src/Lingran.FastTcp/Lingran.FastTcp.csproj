@@ -8,8 +8,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.FastTcp.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../Lingran.Client.Net/Lingran.Client.Net.csproj" />
     <ProjectReference Include="../Lingran.StreamCore/Lingran.StreamCore.csproj" />
+    <ProjectReference Include="../Lingran.Exit/Lingran.Exit.csproj" />
   </ItemGroup>
 
 </Project>

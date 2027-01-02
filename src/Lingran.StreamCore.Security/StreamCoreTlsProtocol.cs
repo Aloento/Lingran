@@ -6,10 +6,10 @@ namespace Lingran.StreamCore.Security;
 /// <summary>Protocol constants for the TLS 1.3-only StreamCore security profile.</summary>
 public static class StreamCoreTlsProtocol
 {
-    /// <summary>The only accepted ALPN token for StreamCore security sessions.</summary>
-    public const string AlpnText = "ts1-streamcore/1";
+    /// <summary>The standard ALPN token advertised and accepted by StreamCore security sessions.</summary>
+    public const string AlpnText = "h3";
 
-    /// <summary>The only accepted ALPN token for StreamCore security sessions.</summary>
+    /// <summary>The standard ALPN value for StreamCore security sessions.</summary>
     public static readonly SslApplicationProtocol Alpn = new(AlpnText);
 
     /// <summary>The only accepted TLS protocol version. TLS 1.2, TLS 1.1 and older are never offered or accepted.</summary>

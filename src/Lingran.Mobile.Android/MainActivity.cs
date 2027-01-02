@@ -23,7 +23,7 @@ public sealed class MainActivity : AvaloniaMainActivity
     {
         Current = this;
         base.OnCreate(savedInstanceState);
-        // Load shared client v1 configuration + trust roots from the app-private files/l3 directory.
+        // Load the standard client configuration, credentials and trust roots from app-private storage.
         AndroidL3ClientRuntime.BeginReload();
     }
 
@@ -34,10 +34,10 @@ public sealed class MainActivity : AvaloniaMainActivity
     }
 
     /// <summary>
-    /// Starts the VPN flow from the UI: reloads the app-private L3 configuration when no client is
-    /// installed (so a newly provisioned client.json is picked up without restarting), then requests
-    /// system VPN consent and starts the foreground service. A missing/invalid configuration or
-    /// unavailable native runtime remains fail-closed with a safe status and never requests consent.
+    /// Starts the VPN flow from the UI: reloads the app-private configuration when no client is
+    /// installed (so a newly imported client.json is picked up without restarting), then requests
+    /// system VPN consent and starts the foreground service. A missing or invalid configuration
+    /// remains fail-closed with a safe status and never requests consent.
     /// </summary>
     internal static void RequestVpnStart()
     {
@@ -45,7 +45,7 @@ public sealed class MainActivity : AvaloniaMainActivity
         if (activity is null) return;
         if (LingranVpnHost.Client is null)
         {
-            LingranVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Starting, "Loading L3 configuration…"));
+            LingranVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Starting, "Loading VPN configuration…"));
             _ = ReloadAndThenStartAsync(activity);
             return;
         }

@@ -22,7 +22,7 @@ namespace Lingran.ServerHost.Tests;
 /// Opt-in real Linux TUN regression for the raw ServerHost pipeline. It is inert unless LINGRAN_RAW_TUN_A1=1 and must
 /// run as root inside an isolated network namespace (for example: sudo ip netns exec &lt;ns&gt; env LINGRAN_RAW_TUN_A1=1
 /// dotnet vstest Lingran.ServerHost.Tests.dll). It creates two TUN interfaces plus /32 routes only inside that namespace,
-/// starts the real ServerHost/Kestrel cover with auto-mounted bootstrap, and runs a complete TLS1.3+TS1Q+TcpExit echo
+/// starts the real ServerHost/Kestrel cover with auto-mounted bootstrap, and runs a complete TLS1.3+admission+TcpExit echo
 /// over raw packets, followed by a replayed-token flow that must be relayed to the real cover backend.
 /// </summary>
 public sealed class FastTcpRawLinuxTunServerHostTests
@@ -104,7 +104,7 @@ public sealed class FastTcpRawLinuxTunServerHostTests
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: coverPort), store, ServerAddress, RawPort, exitPort);
         JsonObject quic = document["quicStream"]!.AsObject();
-        quic["profile"] = "streamCoreV1";
+        quic["profile"] = "streamCore";
         quic["tcpFallback"] = false;
         quic["tlsBackend"] = "portable";
         quic["maxConcurrentFlows"] = 16;
@@ -201,9 +201,9 @@ public sealed class FastTcpRawLinuxTunServerHostTests
             int coverPort = ReserveLoopbackPort(SocketType.Stream, ProtocolType.Tcp);
             ServerConfig config = HostConfigJson.Parse(RawDocument(store, echo.Port, pki, coverPort));
             byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
-            var bootstrapAuthority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
-            FakeTcpBootstrapTokenIssueResult ticket = bootstrapAuthority.Issue(IPAddress.Parse(ClientAddress), RawPort);
-            Assert.Equal(FakeTcpBootstrapTokenIssueStatus.Issued, ticket.Status);
+            var bootstrapAuthority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+            FastTcpBootstrapTokenIssueResult ticket = bootstrapAuthority.Issue(IPAddress.Parse(ClientAddress), RawPort);
+            Assert.Equal(FastTcpBootstrapTokenIssueStatus.Issued, ticket.Status);
             var options = new ServerHostOptions
             {
                 AllowExternalCertificateFiles = true,
@@ -224,8 +224,8 @@ public sealed class FastTcpRawLinuxTunServerHostTests
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
 
             IPEndPoint serverRawEndPoint = new(IPAddress.Parse(ServerAddress), RawPort);
-            FakeTcpAppearanceClientOptions clientAppearance = FakeTcpAppearancePublicProfile.CreateClientOptions(
-                IPAddress.Parse(ClientAddress), serverRawEndPoint, admissionKey, FakeTcpAppearanceOsTemplate.Linux,
+            FastTcpAppearanceClientOptions clientAppearance = FastTcpAppearancePublicProfile.CreateClientOptions(
+                IPAddress.Parse(ClientAddress), serverRawEndPoint, admissionKey, FastTcpAppearanceOsTemplate.Linux,
                 bootstrapToken: ticket.Ticket!.Token);
             ProtocolConfig clientProtocol = clientAppearance.CreateSessionProtocolConfig(symbolBytes => new ProtocolConfig
             {
@@ -289,7 +289,7 @@ public sealed class FastTcpRawLinuxTunServerHostTests
                 $"carrierSent={carrier.PacketsSent} carrierRecv={carrier.PacketsReceived} listenerSent={runtime.Listener.PacketsSent} listenerRecv={runtime.Listener.PacketsReceived}");
 
             // The TUN interface is single-queue: reuse the same carrier/device fd for the replayed-token flow.
-            FakeTcpAppearanceSessionTransport replayTransport = await carrier.ConnectAsync(40002, cts.Token);
+            FastTcpAppearanceSessionTransport replayTransport = await carrier.ConnectAsync(40002, cts.Token);
             byte[] httpProbe = Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: cover.example\r\nConnection: close\r\n\r\n");
             await replayTransport.SendAsync(httpProbe, cts.Token);
             DateTime deadline = DateTime.UtcNow.AddSeconds(15);

@@ -13,13 +13,13 @@ public interface IClientSecretResolver
     ValueTask<Secret?> ResolveAsync(SecretReference reference, CancellationToken cancellationToken = default);
 }
 
-/// <summary>Owns one synthetic TS1 credential per configured node. Never exposes credential names or tokens.</summary>
+/// <summary>Owns one synthetic Lingran credential per configured node. Never exposes credential names or tokens.</summary>
 public sealed class ClientHostSecrets : IDisposable
 {
-    private readonly Dictionary<string, Ts1Credential> _credentials;
+    private readonly Dictionary<string, LingranCredential> _credentials;
     private int _disposed;
 
-    internal ClientHostSecrets(Dictionary<string, Ts1Credential> credentials)
+    internal ClientHostSecrets(Dictionary<string, LingranCredential> credentials)
     {
         _credentials = credentials;
     }
@@ -27,7 +27,7 @@ public sealed class ClientHostSecrets : IDisposable
     public int Count => _credentials.Count;
     public IReadOnlyCollection<string> NodeIds => _credentials.Keys.ToArray();
 
-    public bool TryGetCredential(string nodeId, [NotNullWhen(true)] out Ts1Credential? credential)
+    public bool TryGetCredential(string nodeId, [NotNullWhen(true)] out LingranCredential? credential)
     {
         ArgumentNullException.ThrowIfNull(nodeId);
         if (Volatile.Read(ref _disposed) != 0)
@@ -42,7 +42,7 @@ public sealed class ClientHostSecrets : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        foreach (Ts1Credential credential in _credentials.Values)
+        foreach (LingranCredential credential in _credentials.Values)
             credential.Dispose();
         _credentials.Clear();
     }
@@ -86,7 +86,7 @@ public static class ClientHostSecretLoader
         cancellationToken.ThrowIfCancellationRequested();
 
         var diagnostics = new List<ClientHostDiagnostic>();
-        var credentials = new Dictionary<string, Ts1Credential>(StringComparer.Ordinal);
+        var credentials = new Dictionary<string, LingranCredential>(StringComparer.Ordinal);
 
         try
         {
@@ -133,14 +133,14 @@ public static class ClientHostSecretLoader
                 bool owned = false;
                 try
                 {
-                    var credential = new Ts1Credential($"node-{i}", resolved);
+                    var credential = new LingranCredential($"node-{i}", resolved);
                     owned = true;
                     credentials.Add(node.Id, credential);
                 }
                 catch (Exception)
                 {
                     diagnostics.Add(new ClientHostDiagnostic(
-                        "client_host.secret_invalid_format", path, "The resolved credential is not a valid TS1 credential."));
+                        "client_host.secret_invalid_format", path, "The resolved credential is not a valid Lingran credential."));
                 }
                 finally
                 {
@@ -164,9 +164,9 @@ public static class ClientHostSecretLoader
         }
     }
 
-    private static void DisposeAll(Dictionary<string, Ts1Credential> credentials)
+    private static void DisposeAll(Dictionary<string, LingranCredential> credentials)
     {
-        foreach (Ts1Credential credential in credentials.Values)
+        foreach (LingranCredential credential in credentials.Values)
             credential.Dispose();
         credentials.Clear();
     }

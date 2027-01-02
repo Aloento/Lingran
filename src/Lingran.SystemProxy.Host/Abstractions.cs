@@ -309,7 +309,7 @@ public enum SystemProxySettingsState
     Unknown,
 }
 
-/// <summary>Outcome plus an honest state report for an Apply, Restore or Recover call.</summary>
+/// <summary>Outcome plus a state report for an Apply, Restore or Recover call.</summary>
 public sealed class SystemProxyOperationResult
 {
     internal SystemProxyOperationResult(

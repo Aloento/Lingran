@@ -5,7 +5,7 @@ namespace Lingran.Acme;
 
 /// <summary>
 /// An ACME account key using ECDSA P-256 / ES256 (RFC 7518). The private key stays in memory;
-/// this prototype deliberately has no file logging, no serialization into logs and no implicit
+/// the implementation has no file logging, no serialization into logs and no implicit
 /// persistence. Callers that need persistence must put the PKCS#8 bytes in a secret store.
 /// </summary>
 public sealed class AcmeAccountKey : IDisposable

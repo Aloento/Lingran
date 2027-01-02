@@ -155,7 +155,7 @@ internal sealed class CliSecretResolver : IClientSecretResolver, IDisposable
             byte[]? value = await ReadSecretFileAsync(_fileRootPrefix, _fileRoot, name, cancellationToken).ConfigureAwait(false);
             if (value is null)
             {
-                Add("cli.secret_file_invalid", path, "The file credential reference could not be resolved as a regular owner-only file under --secret-file-root containing a UTF-8 TS1 token.");
+                Add("cli.secret_file_invalid", path, "The file credential reference could not be resolved as a regular owner-only file under --secret-file-root containing a UTF-8 bearer token.");
                 return;
             }
             _values[reference] = value;

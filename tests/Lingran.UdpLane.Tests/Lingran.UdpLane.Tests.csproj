@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Lingran.UdpLane.Tests</RootNamespace>
+    <AssemblyName>Lingran.UdpLane.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Lingran.Auth/Lingran.Auth.csproj" />
+    <ProjectReference Include="../../src/Lingran.ClientHost/Lingran.ClientHost.csproj" />
+    <ProjectReference Include="../../src/Lingran.Config/Lingran.Config.csproj" />
+    <ProjectReference Include="../../src/Lingran.Entry/Lingran.Entry.csproj" />
+    <ProjectReference Include="../../src/Lingran.Exit/Lingran.Exit.csproj" />
+    <ProjectReference Include="../../src/Lingran.Nodes/Lingran.Nodes.csproj" />
+    <ProjectReference Include="../../src/Lingran.ServerHost/Lingran.ServerHost.csproj" />
+    <ProjectReference Include="../../src/Lingran.StreamCore.Client/Lingran.StreamCore.Client.csproj" />
+    <ProjectReference Include="../../src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

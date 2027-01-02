@@ -30,12 +30,12 @@ public sealed record TlsTcpServerStats(
 }
 
 /// <summary>
-/// Explicit T1 server engine: a real TCP listener whose connections are authenticated by TLS 1.3 with ALPN
-/// ts1-tls-tcp/1 (through the injected <see cref="ITlsTcpStreamFactory"/>), admitted once with the existing TS1Q
+/// Explicit TLS-TCP server engine: a real TCP listener whose connections are authenticated by TLS 1.3 with ALPN
+/// the standard HTTPS ALPN h2 (through the injected <see cref="ITlsTcpStreamFactory"/>), admitted once with the existing StreamCore admission
 /// bearer protocol inside TLS, and multiplexed with the shared <see cref="TunnelFlowMuxConnection"/>. Each admitted
 /// flow is authorized by the existing <see cref="ITcpExitAuthorizer"/> and connected by the existing
 /// <see cref="ITcpExitConnector"/> with the unchanged TcpExit request format through the shared
-/// <see cref="TunnelSessionServer"/>. This class owns only the TCP listener and accept loop; TLS/TS1Q/mux/relay
+/// <see cref="TunnelSessionServer"/>. This class owns only the TCP listener and accept loop; TLS/admission/mux/relay
 /// and all flow statistics are owned by the shared core.
 /// </summary>
 public sealed class TlsTcpServer : IAsyncDisposable
@@ -86,6 +86,15 @@ public sealed class TlsTcpServer : IAsyncDisposable
             HandshakeTimeout = options.HandshakeTimeout,
             AdmissionTimeout = options.AdmissionTimeout,
             ConnectTimeout = options.ConnectTimeout,
+            UdpAuthorizer = options.UdpAuthorizer,
+            UdpConnector = options.UdpConnector,
+            IcmpAuthorizer = options.IcmpAuthorizer,
+            IcmpConnector = options.IcmpConnector,
+            DatagramFlowIdleTimeout = options.DatagramFlowIdleTimeout,
+            DatagramFlowLifetimeTimeout = options.DatagramFlowLifetimeTimeout,
+            IcmpEchoTimeout = options.IcmpEchoTimeout,
+            IcmpMaxConcurrentEchoes = options.IcmpMaxConcurrentEchoes,
+            IcmpMinEchoInterval = options.IcmpMinEchoInterval,
         });
     }
 
@@ -97,7 +106,7 @@ public sealed class TlsTcpServer : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (Interlocked.Exchange(ref _started, 1) != 0)
-            throw new InvalidOperationException("The T1 server can only be started once.");
+            throw new InvalidOperationException("The TLS-TCP server can only be started once.");
         cancellationToken.ThrowIfCancellationRequested();
         var listener = new TcpListener(_options.BindAddress, _options.Port);
         try
@@ -179,7 +188,7 @@ public sealed class TlsTcpServer : IAsyncDisposable
         TlsTcpServerCertificate material = await _options.CertificateProvider(cancellationToken).ConfigureAwait(false);
         ArgumentNullException.ThrowIfNull(material);
         if (material.Certificate is null || !material.Certificate.HasPrivateKey)
-            throw new TlsTcpAuthenticationException("server.certificate_invalid", "The T1 server certificate lacks its private key.");
+            throw new TlsTcpAuthenticationException("server.certificate_invalid", "The TLS-TCP server certificate lacks its private key.");
         Stream tls = await _options.StreamFactory.AuthenticateAsServerAsync(raw,
             new TlsTcpServerAuthenticationOptions
             {
@@ -256,8 +265,8 @@ public sealed class TlsTcpServer : IAsyncDisposable
         magic.CopyTo(preamble, 0);
         tail.CopyTo(preamble, 4);
         if (!TlsTcpBundleProtocol.TryDecodePreamble(preamble, out int index, out int count, out Guid bundleId, out int version))
-            throw new IOException("The T1 bundle preamble is invalid.");
-        Console.Error.WriteLine("t1-bundle: count=" + count.ToString(CultureInfo.InvariantCulture) + " index=" + index.ToString(CultureInfo.InvariantCulture));
+            throw new IOException("The TLS-TCP bundle preamble is invalid.");
+        Console.Error.WriteLine("tls-tcp-bundle: count=" + count.ToString(CultureInfo.InvariantCulture) + " index=" + index.ToString(CultureInfo.InvariantCulture));
         if (version == TlsTcpBundleProtocol.RawSingleCarrierVersion)
             return tls;
         if (count == 1)
@@ -268,12 +277,12 @@ public sealed class TlsTcpServer : IAsyncDisposable
         if (ReferenceEquals(bundle, fresh))
             _ = ExpireBundleAsync(bundleId, bundle);
         if (!ReferenceEquals(bundle, fresh) && bundle.ExpectedCount != count)
-            throw new IOException("The T1 bundle carrier count does not match the other carriers.");
+            throw new IOException("The TLS-TCP bundle carrier count does not match the other carriers.");
         Action? release = index == 0 ? null : () => client.Dispose();
         lock (bundle.Gate)
         {
             if (bundle.SessionEnded.Task.IsCompleted || bundle.Carriers.Count >= bundle.ExpectedCount)
-                throw new IOException("The T1 bundle is already complete or closed.");
+                throw new IOException("The TLS-TCP bundle is already complete or closed.");
             bundle.Carriers.Add((tls, release));
             if (bundle.Carriers.Count == bundle.ExpectedCount)
                 bundle.AllAttached.TrySetResult();
@@ -304,7 +313,7 @@ public sealed class TlsTcpServer : IAsyncDisposable
                     carriers = bundle.Carriers.ToArray();
                 }
             }
-            if (carriers.Length == 0) throw new IOException("The T1 bundle closed while its session was starting.");
+            if (carriers.Length == 0) throw new IOException("The TLS-TCP bundle closed while its session was starting.");
             return new TlsTcpStripedStream(carriers, onDispose: () =>
             {
                 _bundles.TryRemove(bundleId, out _);

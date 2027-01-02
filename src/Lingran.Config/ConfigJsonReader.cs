@@ -354,7 +354,6 @@ internal static class ConfigJsonReader
         CertificateConfig? certificate = null;
         CoverConfig? cover = null;
         ServerQuicStreamConfig? quicStream = null;
-        ServerL3Config? l3 = null;
         var hasDomains = false;
         var hasListeners = false;
         var hasCertificate = false;
@@ -387,9 +386,6 @@ internal static class ConfigJsonReader
                     break;
                 case "quicStream":
                     quicStream = ReadServerQuicStream(field.Value, field.Path, bag);
-                    break;
-                case "l3":
-                    l3 = ReadServerL3(field.Value, field.Path, bag);
                     break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
@@ -425,7 +421,6 @@ internal static class ConfigJsonReader
             Certificate = certificate!,
             Cover = cover!,
             QuicStream = quicStream,
-            L3 = l3,
         };
     }
 
@@ -441,7 +436,6 @@ internal static class ConfigJsonReader
         var systemProxy = new SystemProxyConfig();
         var lanShare = new LanShareConfig();
         ClientQuicStreamConfig? quicStream = null;
-        ClientL3Config? l3 = null;
         var hasNodes = false;
         var hasPools = false;
         var hasPolicy = false;
@@ -485,9 +479,6 @@ internal static class ConfigJsonReader
                 case "quicStream":
                     quicStream = ReadClientQuicStream(field.Value, field.Path, bag);
                     break;
-                case "l3":
-                    l3 = ReadClientL3(field.Value, field.Path, bag);
-                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -521,375 +512,7 @@ internal static class ConfigJsonReader
             SystemProxy = systemProxy,
             LanShare = lanShare,
             QuicStream = quicStream,
-            L3 = l3,
         };
-    }
-
-    private static ClientL3Config? ReadClientL3(JsonElement value, string path, DiagnosticBag bag)
-    {
-        var fields = ReadFields(value, path, bag);
-        if (fields is null) return null;
-        var nodeId = string.Empty;
-        var port = 0;
-        var capture = new L3ClientCaptureConfig();
-        string? interfaceName = null;
-        var requestedMtu = 1500;
-        var captureTable = 51820;
-        var bypassPriorities = 16000;
-        var dispatchPriority = 17000;
-        var hasNodeId = false;
-        var hasPort = false;
-        var hasCapture = false;
-        foreach (var field in fields)
-        {
-            switch (field.Name)
-            {
-                case "nodeId":
-                    hasNodeId = true;
-                    nodeId = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "port":
-                    hasPort = true;
-                    port = ReadInt32(field.Value, field.Path, bag);
-                    break;
-                case "capture":
-                    hasCapture = true;
-                    capture = ReadL3ClientCapture(field.Value, field.Path, bag) ?? new L3ClientCaptureConfig();
-                    break;
-                case "interfaceName":
-                    interfaceName = ReadOptionalString(field, bag);
-                    break;
-                case "requestedMtu":
-                    requestedMtu = ReadOptionalInt32(field, bag) ?? 1500;
-                    break;
-                case "captureTable":
-                    captureTable = ReadOptionalInt32(field, bag) ?? 51820;
-                    break;
-                case "bypassRuleBasePriority":
-                    bypassPriorities = ReadOptionalInt32(field, bag) ?? 16000;
-                    break;
-                case "dispatchRulePriority":
-                    dispatchPriority = ReadOptionalInt32(field, bag) ?? 17000;
-                    break;
-                default:
-                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
-                    break;
-            }
-        }
-        if (!hasNodeId) bag.Add(ConfigErrorCodes.MissingField, path + ".nodeId");
-        if (!hasPort) bag.Add(ConfigErrorCodes.MissingField, path + ".port");
-        if (!hasCapture) bag.Add(ConfigErrorCodes.MissingField, path + ".capture");
-        return new ClientL3Config
-        {
-            NodeId = nodeId,
-            Port = port,
-            Capture = capture,
-            InterfaceName = interfaceName,
-            RequestedMtu = requestedMtu,
-            CaptureTable = captureTable,
-            BypassRuleBasePriority = bypassPriorities,
-            DispatchRulePriority = dispatchPriority,
-        };
-    }
-
-    private static L3ClientCaptureConfig? ReadL3ClientCapture(JsonElement value, string path, DiagnosticBag bag)
-    {
-        var fields = ReadFields(value, path, bag);
-        if (fields is null) return null;
-        var mode = L3ClientCaptureMode.Split;
-        ImmutableArray<string> routes = [];
-        var hasMode = false;
-        foreach (var field in fields)
-        {
-            switch (field.Name)
-            {
-                case "mode":
-                    hasMode = true;
-                    mode = ReadL3ClientCaptureMode(field.Value, field.Path, bag);
-                    break;
-                case "routes":
-                    routes = ReadStringArray(field.Value, field.Path, bag);
-                    break;
-                default:
-                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
-                    break;
-            }
-        }
-        if (!hasMode) bag.Add(ConfigErrorCodes.MissingField, path + ".mode");
-        return new L3ClientCaptureConfig { Mode = mode, Routes = routes };
-    }
-
-    private static L3ClientCaptureMode ReadL3ClientCaptureMode(JsonElement value, string path, DiagnosticBag bag)
-    {
-        var text = ReadString(value, path, bag);
-        return text switch
-        {
-            "split" => L3ClientCaptureMode.Split,
-            "full" => L3ClientCaptureMode.Full,
-            _ => AddInvalidEnum<L3ClientCaptureMode>(path, bag),
-        };
-    }
-
-    private static T AddInvalidEnum<T>(string path, DiagnosticBag bag)
-    {
-        bag.Add(ConfigErrorCodes.InvalidEnum, path);
-        return default!;
-    }
-
-    private static ServerL3Config? ReadServerL3(JsonElement value, string path, DiagnosticBag bag)
-    {
-        var fields = ReadFields(value, path, bag);
-        if (fields is null) return null;
-        var bind = string.Empty;
-        var port = 0;
-        var tokenStoreDirectory = string.Empty;
-        ImmutableArray<L3AllowRuleConfig> allow = [];
-        var egressInterface = string.Empty;
-        var stateDirectory = string.Empty;
-        string? tunName = null;
-        string? pfAnchorName = null;
-        var nftTableName = "tsl3";
-        var routeTable = 4242;
-        var rulePriority = 4240;
-        var includeIpv6 = true;
-        var ipv4Pool = string.Empty;
-        var ipv4Gateway = string.Empty;
-        string? ipv6Pool = null;
-        string? ipv6Gateway = null;
-        var maxSessions = 8;
-        var mtu = 1500;
-        var ttlSeconds = 60;
-        string? ipCommandPath = null;
-        string? nftCommandPath = null;
-        string? winDivertDllDirectory = null;
-        string? winDivertExternalIpv4 = null;
-        string? winDivertExternalIpv6 = null;
-        var winDivertUdpIdleSeconds = 60;
-        var winDivertTcpIdleSeconds = 300;
-        var winDivertIcmpIdleSeconds = 60;
-        var winDivertPortRangeStart = 49152;
-        var winDivertPortRangeEnd = 65535;
-        var winDivertWfpSublayerWeight = 32768;
-        var hasBind = false;
-        var hasPort = false;
-        var hasTokenStore = false;
-        var hasAllow = false;
-        var hasEgress = false;
-        var hasState = false;
-        var hasV4Pool = false;
-        var hasV4Gateway = false;
-        foreach (var field in fields)
-        {
-            switch (field.Name)
-            {
-                case "bind":
-                    hasBind = true;
-                    bind = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "port":
-                    hasPort = true;
-                    port = ReadInt32(field.Value, field.Path, bag);
-                    break;
-                case "tokenStoreDirectory":
-                    hasTokenStore = true;
-                    tokenStoreDirectory = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "allow":
-                    hasAllow = true;
-                    allow = ReadL3AllowRules(field.Value, field.Path, bag);
-                    break;
-                case "egressInterface":
-                    hasEgress = true;
-                    egressInterface = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "stateDirectory":
-                    hasState = true;
-                    stateDirectory = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "tunName":
-                    tunName = ReadOptionalString(field, bag);
-                    break;
-                case "pfAnchorName":
-                    pfAnchorName = ReadOptionalString(field, bag);
-                    break;
-                case "nftTableName":
-                    nftTableName = ReadOptionalString(field, bag) ?? "tsl3";
-                    break;
-                case "routeTable":
-                    routeTable = ReadOptionalInt32(field, bag) ?? 4242;
-                    break;
-                case "rulePriority":
-                    rulePriority = ReadOptionalInt32(field, bag) ?? 4240;
-                    break;
-                case "includeIpv6":
-                    includeIpv6 = field.Value.ValueKind == JsonValueKind.Null ? true : ReadBoolean(field.Value, field.Path, bag);
-                    break;
-                case "ipv4Pool":
-                    hasV4Pool = true;
-                    ipv4Pool = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "ipv4Gateway":
-                    hasV4Gateway = true;
-                    ipv4Gateway = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "ipv6Pool":
-                    ipv6Pool = ReadOptionalString(field, bag);
-                    break;
-                case "ipv6Gateway":
-                    ipv6Gateway = ReadOptionalString(field, bag);
-                    break;
-                case "maxSessions":
-                    maxSessions = ReadOptionalInt32(field, bag) ?? 8;
-                    break;
-                case "mtu":
-                    mtu = ReadOptionalInt32(field, bag) ?? 1500;
-                    break;
-                case "ttlSeconds":
-                    ttlSeconds = ReadOptionalInt32(field, bag) ?? 60;
-                    break;
-                case "ipCommandPath":
-                    ipCommandPath = ReadOptionalString(field, bag);
-                    break;
-                case "nftCommandPath":
-                    nftCommandPath = ReadOptionalString(field, bag);
-                    break;
-                case "winDivertDllDirectory":
-                    winDivertDllDirectory = ReadOptionalString(field, bag);
-                    break;
-                case "winDivertExternalIpv4":
-                    winDivertExternalIpv4 = ReadOptionalString(field, bag);
-                    break;
-                case "winDivertExternalIpv6":
-                    winDivertExternalIpv6 = ReadOptionalString(field, bag);
-                    break;
-                case "winDivertUdpIdleSeconds":
-                    winDivertUdpIdleSeconds = ReadOptionalInt32(field, bag) ?? 60;
-                    break;
-                case "winDivertTcpIdleSeconds":
-                    winDivertTcpIdleSeconds = ReadOptionalInt32(field, bag) ?? 300;
-                    break;
-                case "winDivertIcmpIdleSeconds":
-                    winDivertIcmpIdleSeconds = ReadOptionalInt32(field, bag) ?? 60;
-                    break;
-                case "winDivertPortRangeStart":
-                    winDivertPortRangeStart = ReadOptionalInt32(field, bag) ?? 49152;
-                    break;
-                case "winDivertPortRangeEnd":
-                    winDivertPortRangeEnd = ReadOptionalInt32(field, bag) ?? 65535;
-                    break;
-                case "winDivertWfpSublayerWeight":
-                    winDivertWfpSublayerWeight = ReadOptionalInt32(field, bag) ?? 32768;
-                    break;
-                default:
-                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
-                    break;
-            }
-        }
-        if (!hasBind) bag.Add(ConfigErrorCodes.MissingField, path + ".bind");
-        if (!hasPort) bag.Add(ConfigErrorCodes.MissingField, path + ".port");
-        if (!hasTokenStore) bag.Add(ConfigErrorCodes.MissingField, path + ".tokenStoreDirectory");
-        if (!hasAllow) bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
-        if (!hasEgress) bag.Add(ConfigErrorCodes.MissingField, path + ".egressInterface");
-        if (!hasState) bag.Add(ConfigErrorCodes.MissingField, path + ".stateDirectory");
-        if (!hasV4Pool) bag.Add(ConfigErrorCodes.MissingField, path + ".ipv4Pool");
-        if (!hasV4Gateway) bag.Add(ConfigErrorCodes.MissingField, path + ".ipv4Gateway");
-        return new ServerL3Config
-        {
-            Bind = bind,
-            Port = port,
-            TokenStoreDirectory = tokenStoreDirectory,
-            Allow = allow,
-            EgressInterface = egressInterface,
-            StateDirectory = stateDirectory,
-            TunName = tunName,
-            PfAnchorName = pfAnchorName,
-            NftTableName = nftTableName,
-            RouteTable = routeTable,
-            RulePriority = rulePriority,
-            IncludeIpv6 = includeIpv6,
-            Ipv4Pool = ipv4Pool,
-            Ipv4Gateway = ipv4Gateway,
-            Ipv6Pool = ipv6Pool,
-            Ipv6Gateway = ipv6Gateway,
-            MaxSessions = maxSessions,
-            Mtu = mtu,
-            TtlSeconds = ttlSeconds,
-            IpCommandPath = ipCommandPath,
-            NftCommandPath = nftCommandPath,
-            WinDivertDllDirectory = winDivertDllDirectory,
-            WinDivertExternalIpv4 = winDivertExternalIpv4,
-            WinDivertExternalIpv6 = winDivertExternalIpv6,
-            WinDivertUdpIdleSeconds = winDivertUdpIdleSeconds,
-            WinDivertTcpIdleSeconds = winDivertTcpIdleSeconds,
-            WinDivertIcmpIdleSeconds = winDivertIcmpIdleSeconds,
-            WinDivertPortRangeStart = winDivertPortRangeStart,
-            WinDivertPortRangeEnd = winDivertPortRangeEnd,
-            WinDivertWfpSublayerWeight = winDivertWfpSublayerWeight,
-        };
-    }
-
-    private static ImmutableArray<L3AllowRuleConfig> ReadL3AllowRules(JsonElement value, string path, DiagnosticBag bag)
-    {
-        if (value.ValueKind != JsonValueKind.Array)
-        {
-            bag.Add(ConfigErrorCodes.InvalidType, path);
-            return [];
-        }
-        var builder = ImmutableArray.CreateBuilder<L3AllowRuleConfig>();
-        var index = 0;
-        foreach (var item in value.EnumerateArray())
-        {
-            var itemPath = $"{path}[{index}]";
-            if (item.ValueKind != JsonValueKind.Object)
-            {
-                bag.Add(ConfigErrorCodes.InvalidType, itemPath);
-            }
-            else
-            {
-                var rule = ReadL3AllowRule(item, itemPath, bag);
-                if (rule is not null) builder.Add(rule);
-            }
-            index++;
-        }
-        return builder.ToImmutable();
-    }
-
-    private static L3AllowRuleConfig? ReadL3AllowRule(JsonElement value, string path, DiagnosticBag bag)
-    {
-        var fields = ReadFields(value, path, bag);
-        if (fields is null) return null;
-        var cidr = string.Empty;
-        ImmutableArray<string> protocols = [];
-        ImmutableArray<int> ports = [];
-        var anyPorts = false;
-        var hasCidr = false;
-        var hasProtocols = false;
-        foreach (var field in fields)
-        {
-            switch (field.Name)
-            {
-                case "cidr":
-                    hasCidr = true;
-                    cidr = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "protocols":
-                    hasProtocols = true;
-                    protocols = ReadStringArray(field.Value, field.Path, bag);
-                    break;
-                case "ports":
-                    ports = ReadExitAllowPorts(field.Value, field.Path, bag);
-                    break;
-                case "anyPorts":
-                    anyPorts = ReadBoolean(field.Value, field.Path, bag);
-                    break;
-                default:
-                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
-                    break;
-            }
-        }
-        if (!hasCidr) bag.Add(ConfigErrorCodes.MissingField, path + ".cidr");
-        if (!hasProtocols) bag.Add(ConfigErrorCodes.MissingField, path + ".protocols");
-        return new L3AllowRuleConfig { Cidr = cidr, Protocols = protocols, Ports = ports, AnyPorts = anyPorts };
     }
 
 
@@ -899,7 +522,7 @@ internal static class ConfigJsonReader
         if (fields is null)
             return null;
 
-        var profile = QuicStreamProfile.StreamCoreV1;
+        var profile = QuicStreamProfile.StreamCore;
         var tlsBackend = QuicStreamTlsBackend.Auto;
         bool? tcpFallback = null;
         var bind = string.Empty;
@@ -915,6 +538,7 @@ internal static class ConfigJsonReader
         var maxConcurrentSessions = ConfigDefaults.QuicStreamMaxConcurrentSessions;
         var maxConcurrentFlowsPerConnection = ConfigDefaults.QuicStreamMaxConcurrentFlowsPerConnection;
         var maxConcurrentFlows = ConfigDefaults.QuicStreamMaxConcurrentFlows;
+        ServerFastTcpRawConfig? fastTcpRaw = null;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -959,6 +583,9 @@ internal static class ConfigJsonReader
                 case "maxConcurrentFlows":
                     maxConcurrentFlows = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamMaxConcurrentFlows;
                     break;
+                case "fastTcpRaw":
+                    fastTcpRaw = ReadServerFastTcpRaw(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -984,6 +611,81 @@ internal static class ConfigJsonReader
             MaxConcurrentSessions = maxConcurrentSessions,
             MaxConcurrentFlowsPerConnection = maxConcurrentFlowsPerConnection,
             MaxConcurrentFlows = maxConcurrentFlows,
+            FastTcpRaw = fastTcpRaw,
+        };
+    }
+
+    private static ServerFastTcpRawConfig? ReadServerFastTcpRaw(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+            return null;
+
+        bool? enabled = null;
+        int? port = null;
+        FastTcpRawProtocolProfile protocolProfile = FastTcpRawProtocolProfile.LossyWan;
+        string admissionKeyEnv = string.Empty;
+        string? linuxTun = null;
+        string? winDir = null;
+        string? winFilter = null;
+        bool validateSupply = true;
+        int mtuBytes = 1500;
+        bool timestamps = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "enabled":
+                    enabled = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "port":
+                    port = ReadOptionalInt32(field, bag);
+                    break;
+                case "protocolProfile":
+                    string profileText = ReadString(field.Value, field.Path, bag);
+                    if (profileText == "default") protocolProfile = FastTcpRawProtocolProfile.Default;
+                    else if (profileText == "lossyWan") protocolProfile = FastTcpRawProtocolProfile.LossyWan;
+                    else bag.Add(ConfigErrorCodes.InvalidEnum, field.Path);
+                    break;
+                case "admissionKeyEnv":
+                    admissionKeyEnv = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "linuxTunInterface":
+                    linuxTun = ReadOptionalString(field, bag);
+                    break;
+                case "winDivertDllPath":
+                    winDir = ReadOptionalString(field, bag);
+                    break;
+                case "winDivertFilter":
+                    winFilter = ReadOptionalString(field, bag);
+                    break;
+                case "validateOfficialWinDivertSupply":
+                    validateSupply = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "mtuBytes":
+                    mtuBytes = ReadOptionalInt32(field, bag) ?? 1500;
+                    break;
+                case "enableTcpTimestamps":
+                    timestamps = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new ServerFastTcpRawConfig
+        {
+            Enabled = enabled,
+            Port = port,
+            ProtocolProfile = protocolProfile,
+            AdmissionKeyEnv = admissionKeyEnv,
+            LinuxTunInterface = linuxTun,
+            WinDivertDllPath = winDir,
+            WinDivertFilter = winFilter,
+            ValidateOfficialWinDivertSupply = validateSupply,
+            MtuBytes = mtuBytes,
+            EnableTcpTimestamps = timestamps,
         };
     }
 
@@ -993,13 +695,13 @@ internal static class ConfigJsonReader
         if (fields is null)
             return null;
 
-        var profile = QuicStreamProfile.StreamCoreV1;
+        var profile = QuicStreamProfile.StreamCore;
         var tlsBackend = QuicStreamTlsBackend.Auto;
-        var lookProfile = QuicStreamLookProfile.Default;
         var tlsTcpFlowWindowBytes = ConfigDefaults.TlsTcpFlowWindowBytes;
         bool? tcpFallback = null;
         bool? fastTcpFallback = null;
         ClientFastTcpRawConfig? fastTcpRaw = null;
+        ClientQualityFallbackConfig? qualityFallback = null;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -1009,9 +711,6 @@ internal static class ConfigJsonReader
                     break;
                 case "tlsBackend":
                     tlsBackend = ReadQuicStreamTlsBackend(field.Value, field.Path, bag);
-                    break;
-                case "lookProfile":
-                    lookProfile = ReadQuicStreamLookProfile(field.Value, field.Path, bag);
                     break;
                 case "tlsTcpFlowWindowBytes":
                     tlsTcpFlowWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.TlsTcpFlowWindowBytes;
@@ -1025,6 +724,9 @@ internal static class ConfigJsonReader
                 case "fastTcpRaw":
                     fastTcpRaw = ReadClientFastTcpRaw(field.Value, field.Path, bag);
                     break;
+                case "qualityFallback":
+                    qualityFallback = ReadClientQualityFallback(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -1035,11 +737,82 @@ internal static class ConfigJsonReader
         {
             Profile = profile,
             TlsBackend = tlsBackend,
-            LookProfile = lookProfile,
             TlsTcpFlowWindowBytes = tlsTcpFlowWindowBytes,
             TcpFallback = tcpFallback,
             FastTcpFallback = fastTcpFallback,
             FastTcpRaw = fastTcpRaw,
+            QualityFallback = qualityFallback,
+        };
+    }
+
+    private static ClientQualityFallbackConfig? ReadClientQualityFallback(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+            return null;
+
+        int windowMs = 1000;
+        double lossThreshold = 0.10;
+        double minGoodputMbps = 2.0;
+        double minDeliveryMbps = 1.0;
+        double ewmaAlpha = 0.35;
+        int degradedWindows = 3;
+        int healthyWindows = 3;
+        int initialCooldownSeconds = 30;
+        double cooldownBackoffMultiplier = 2.0;
+        int maxCooldownSeconds = 300;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "windowMs":
+                    windowMs = ReadOptionalInt32(field, bag) ?? 1000;
+                    break;
+                case "lossThreshold":
+                    lossThreshold = ReadOptionalDouble(field, bag) ?? 0.10;
+                    break;
+                case "minGoodputMbps":
+                    minGoodputMbps = ReadOptionalDouble(field, bag) ?? 2.0;
+                    break;
+                case "minDeliveryMbps":
+                    minDeliveryMbps = ReadOptionalDouble(field, bag) ?? 1.0;
+                    break;
+                case "ewmaAlpha":
+                    ewmaAlpha = ReadOptionalDouble(field, bag) ?? 0.35;
+                    break;
+                case "degradedWindows":
+                    degradedWindows = ReadOptionalInt32(field, bag) ?? 3;
+                    break;
+                case "healthyWindows":
+                    healthyWindows = ReadOptionalInt32(field, bag) ?? 3;
+                    break;
+                case "initialCooldownSeconds":
+                    initialCooldownSeconds = ReadOptionalInt32(field, bag) ?? 30;
+                    break;
+                case "cooldownBackoffMultiplier":
+                    cooldownBackoffMultiplier = ReadOptionalDouble(field, bag) ?? 2.0;
+                    break;
+                case "maxCooldownSeconds":
+                    maxCooldownSeconds = ReadOptionalInt32(field, bag) ?? 300;
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new ClientQualityFallbackConfig
+        {
+            WindowMs = windowMs,
+            LossThreshold = lossThreshold,
+            MinGoodputMbps = minGoodputMbps,
+            MinDeliveryMbps = minDeliveryMbps,
+            EwmaAlpha = ewmaAlpha,
+            DegradedWindows = degradedWindows,
+            HealthyWindows = healthyWindows,
+            InitialCooldownSeconds = initialCooldownSeconds,
+            CooldownBackoffMultiplier = cooldownBackoffMultiplier,
+            MaxCooldownSeconds = maxCooldownSeconds,
         };
     }
 
@@ -1063,7 +836,7 @@ internal static class ConfigJsonReader
         string bootstrapPath = ClientFastTcpRawConfig.DefaultBootstrapPath;
         int mtuBytes = 1500;
         bool timestamps = false;
-        FastTcpRawProtocolProfile protocolProfile = FastTcpRawProtocolProfile.Default;
+        FastTcpRawProtocolProfile protocolProfile = FastTcpRawProtocolProfile.LossyWan;
         int? serverPort = null;
         foreach (var field in fields)
         {
@@ -1137,7 +910,7 @@ internal static class ConfigJsonReader
 
         return new ClientFastTcpRawConfig
         {
-            CoverBaseUri = coverBaseUri!,
+            CoverBaseUri = coverBaseUri,
             LocalAddress = localAddress,
             ServerAddress = serverAddress,
             LinuxTunInterface = linuxTun,
@@ -1161,19 +934,18 @@ internal static class ConfigJsonReader
         if (value.ValueKind != JsonValueKind.String)
         {
             bag.Add(ConfigErrorCodes.InvalidType, path);
-            return QuicStreamProfile.StreamCoreV1;
+            return QuicStreamProfile.StreamCore;
         }
         var parsed = value.GetString() switch
         {
-            "http3Exit" => QuicStreamProfile.Http3Exit,
-            "streamCoreV1" => QuicStreamProfile.StreamCoreV1,
-            "tlsTcpV1" => QuicStreamProfile.TlsTcpV1,
+            "streamCore" => QuicStreamProfile.StreamCore,
+            "tlsTcp" => QuicStreamProfile.TlsTcp,
             _ => (QuicStreamProfile?)null,
         };
         if (parsed is null)
         {
             bag.Add(ConfigErrorCodes.InvalidEnum, path);
-            return QuicStreamProfile.StreamCoreV1;
+            return QuicStreamProfile.StreamCore;
         }
         return parsed.Value;
     }
@@ -1200,25 +972,6 @@ internal static class ConfigJsonReader
         return parsed.Value;
     }
 
-    private static QuicStreamLookProfile ReadQuicStreamLookProfile(JsonElement value, string path, DiagnosticBag bag)
-    {
-        if (value.ValueKind != JsonValueKind.String)
-        {
-            bag.Add(ConfigErrorCodes.InvalidType, path);
-            return QuicStreamLookProfile.Default;
-        }
-        var parsed = value.GetString() switch
-        {
-            "u2Look" => QuicStreamLookProfile.U2Look,
-            _ => (QuicStreamLookProfile?)null,
-        };
-        if (parsed is null)
-        {
-            bag.Add(ConfigErrorCodes.InvalidEnum, path);
-            return QuicStreamLookProfile.Default;
-        }
-        return parsed.Value;
-    }
 
     private static ImmutableArray<ExitAllowRuleConfig> ReadExitAllowRules(
         JsonElement value, string path, DiagnosticBag bag)
@@ -2136,7 +1889,8 @@ internal static class ConfigJsonReader
         }
 
         var mode = TunMode.Disabled;
-        var includeIpv6 = false;
+        var includeIpv6 = true;
+        var includeIpv6Specified = false;
         var routes = ImmutableArray<string>.Empty;
         foreach (var field in fields)
         {
@@ -2147,6 +1901,7 @@ internal static class ConfigJsonReader
                     break;
                 case "includeIpv6":
                     includeIpv6 = ReadBoolean(field.Value, field.Path, bag);
+                    includeIpv6Specified = true;
                     break;
                 case "routes":
                     routes = ReadStringArray(field.Value, field.Path, bag);
@@ -2155,6 +1910,11 @@ internal static class ConfigJsonReader
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
             }
+        }
+
+        if (mode == TunMode.Disabled && !includeIpv6Specified)
+        {
+            includeIpv6 = false;
         }
 
         return new TunConfig { Mode = mode, IncludeIpv6 = includeIpv6, Routes = routes };

@@ -1,17 +1,9 @@
 name: CI
 
-# v1.0.0 Phase 0: only the independently rebuilt, currently buildable subset is gated.
-# Product heads listed in the migration ledger are added back as they are rebuilt.
-# Native QUIC tests run on Windows x64, Linux x64, and macOS arm64/x64 with pinned
-# MsQuic 2.6.5 OpenSSL runtimes staged by scripts/ci/stage-msquic.py. The macos-native job runs
-# QuicStreams, the full CLI project and the ServerHost QUIC-STREAM/1 native group on macOS against
-# the pinned dylibs; H3 ServerHost native and Cover HTTP/3 tests run in the Windows/Ubuntu legs.
-# The macos-latest leg in build-test remains the managed build/test leg with its Network.framework
-# TLS 1.3 opt-in step. packaging builds deterministic portable v1.0.0 archives for CLI, ServerHost
-# and Desktop on Windows x64, Linux x64/arm64 and macOS x64/arm64, then smoke-tests them on their
-# native runners. Android/iOS preview artifacts are labeled debug-signed/unsigned simulator builds;
-# release-index aggregates all assets. Nothing here is a signed installer, OS service or automatic
-# tag/GitHub Release.
+# Builds and tests the solution, with native QUIC jobs on Windows x64, Linux x64 and macOS
+# arm64/x64 using pinned MsQuic 2.6.5 OpenSSL runtimes staged by scripts/ci/stage-msquic.py.
+# Packaging builds portable archives for CLI, ServerHost and Desktop and smoke-tests them on
+# their native runners. Android/iOS preview artifacts are debug-signed/unsigned simulator builds.
 
 on:
   push:
@@ -209,7 +201,7 @@ jobs:
           fi
 
   macos-native:
-    name: macOS native QUIC-STREAM/1 (${{ matrix.rid }})
+    name: macOS native QUIC (${{ matrix.rid }})
     needs: checks
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
@@ -242,10 +234,10 @@ jobs:
       - name: Stage pinned MsQuic native runtime (fail if unavailable or mismatched)
         run: python scripts/ci/stage-msquic.py --rid "${{ matrix.rid }}" --out-dir tmp/native-staged
 
-      - name: Restore current v1 solution (native-gated)
+      - name: Restore solution (native-gated)
         run: dotnet restore Lingran.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 
-      - name: Build current v1 solution (Release, native-gated)
+      - name: Build solution (Release, native-gated)
         run: dotnet build Lingran.slnx -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 
       - name: Run native-gated macOS tests (executed, not skipped)
@@ -276,14 +268,8 @@ jobs:
             fi
           }
           native=(-c Release --no-build --no-restore --nologo --logger "console;verbosity=normal" -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib)
-          # Direct MsQuic loopback contract tests (unit + native): all 73 execute on macOS with the pinned dylib.
-          run_group quicstreams dotnet test tests/Lingran.QuicStreams.Tests/Lingran.QuicStreams.Tests.csproj "${native[@]}"
-          # Full CLI project, including all native-gated thin-QUIC composition and end-to-end tests.
+          # Full CLI project and native runtime tests.
           run_group cli dotnet test tests/Lingran.Cli.Tests/Lingran.Cli.Tests.csproj "${native[@]}"
-          # Native ServerHost composition and active-probe acceptance tests. On macOS .NET 11 the tests
-          # gate only the positive SslStream TLS 1.3 cover probe (platform provider limitation); MsQuic
-          # TLS 1.3 handshakes, certificate reload and server lifecycle remain asserted.
-          run_group serverhost-native dotnet test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj "${native[@]}" --filter "FullyQualifiedName~ServerHostQuicStreamNativeTests|FullyQualifiedName~AntiDetectProbeAcceptanceNativeTests"
 
   cross-build:
     name: Cross-build only, not executed (${{ matrix.rid }})
@@ -479,7 +465,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends "${missing[@]}"
           fi
 
-      - name: Run mobile core native-gated tests (real L3 loopback)
+      - name: Run mobile core tests
         env:
           LINGRAN_MSQUIC_INTEGRATION: "1"
         shell: bash

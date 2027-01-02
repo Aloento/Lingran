@@ -4,24 +4,21 @@ using System.Security.Cryptography.X509Certificates;
 using Lingran.ClientHost;
 using Lingran.Tun.Host;
 using Lingran.Tun.Windows;
-using Lingran.L3.Hosts;
-using Lingran.L3;
 using Lingran.SplitTun.Routing;
 using Lingran.Config;
 using Lingran.FastTcp.Raw;
-using Lingran.QuicStreams;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
 using Lingran.StreamCore.Security;
 using Lingran.TlsTcp;
 using Lingran.TlsTcp.Portable;
-using Lingran.MsQuic.Hosting;
 using Lingran.Dns.Host;
 using Lingran.Policy;
 using Lingran.Policy.RuleSets;
 using Lingran.RuleSets.Feed;
 using Lingran.RuleSets.Update;
 using Lingran.SystemProxy.Host;
+using Lingran.SystemDns.Host;
 using Lingran.SystemTuning;
 using ClientHostType = Lingran.ClientHost.ClientHost;
 
@@ -34,6 +31,8 @@ internal enum CliCommandKind
     Run,
     SystemProxyRestore,
     SystemProxyRecover,
+    SystemDnsRestore,
+    SystemDnsRecover,
     RuleSetsBootstrap,
     NetworkTuningStatus,
     NetworkTuningApply,
@@ -59,11 +58,13 @@ internal sealed record CliOptions(
     bool TunCreate = false,
     string? TunStateDirectory = null,
     string? TunWintunDllPath = null,
-    bool L3 = false,
-    string? L3StateDirectory = null,
     RateControlMode? StreamCoreRateControl = null,
     double? StreamCoreRateMbps = null,
-    bool StreamCoreUdpOffload = false);
+    bool StreamCoreUdpOffload = false,
+    bool SystemDns = false,
+    string? SystemDnsStateDirectory = null,
+    string? SystemDnsInterface = null,
+    string? SystemDnsService = null);
 
 internal static class CliCommandLine
 {
@@ -73,20 +74,22 @@ Lingran v1 client CLI
 Usage:
   lingran check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
       [--dns-trust-root <file>]
-      [--l3 --l3-state-dir <directory>]
+      [--system-dns --system-dns-state-dir <directory> [--system-dns-interface <name>] [--system-dns-service <name>]]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
   lingran simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
   lingran run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
       [--dns-trust-root <file>]
+      [--system-dns --system-dns-state-dir <directory> [--system-dns-interface <name>] [--system-dns-service <name>]]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
-      [--tun-adapter <name> --tun-state-dir <directory> [--tun-create] [--tun-wintun-dll <file>]]
-      [--l3 --l3-state-dir <directory>]
+      [--tun-state-dir <directory>] [--tun-adapter <name>] [--tun-create] [--tun-wintun-dll <file>]
   lingran system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
       [--system-proxy-service <name>]
   lingran system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
       [--system-proxy-service <name>]
+  lingran system-dns-restore --system-dns-state-dir <directory> [--system-dns-interface <name>] [--system-dns-service <name>]
+  lingran system-dns-recover --system-dns-state-dir <directory> [--system-dns-interface <name>] [--system-dns-service <name>]
   lingran rule-sets-bootstrap --store <directory>
   lingran network-tuning status
   lingran network-tuning apply --consent [--persist]
@@ -100,11 +103,14 @@ Commands:
                 the compiled policy and print the decision with its ordered explanation. Uses
                 synthetic all-Healthy exits, reads no secrets, opens no sockets or listeners,
                 sends no DNS query or rule-set feed request, and never connects.
-  run           Compose the configured client host (default: StreamCoreV1 UDP primary with
-                T1/TLS-TCP fallback, tcpFallback=true), start the loopback SOCKS5/HTTP CONNECT
-                listener and wait for Ctrl+C.
+  run           Compose the configured client host (default: best-first StreamCore,
+                FastTCP raw, TLS-TCP; FastTCP raw uses lossyWan), start the loopback
+                SOCKS5/HTTP CONNECT listener and wait for Ctrl+C. When
+                tun.mode is split or full, also run the cross-platform TUN global VPN host.
   system-proxy-restore  Explicitly restore the captured values from the journal, then return.
   system-proxy-recover  Explicitly recover the journal from a crashed managed run, then return.
+  system-dns-restore    Explicitly restore the captured system DNS settings from the journal, then return.
+  system-dns-recover    Explicitly recover the system DNS journal left by an abnormal exit, then return.
   rule-sets-bootstrap  Offline: validate the embedded v20261227 canonical sets, write an app-owned
                        update manifest to a new local store, and make it the initial active bundle.
   network-tuning status  Read-only Linux preview: show current tcp_wmem/tcp_rmem, the bounded
@@ -123,15 +129,14 @@ Options:
   --secret-file-root <dir>     Owner-only directory containing file credential references.
   --check-secrets              (check-config) Resolve credentials and validate composition.
   --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for
-                               StreamCoreV1, T1/TLS-TCP and the opt-in HTTP/3 cover exit; required
-                               by run and check-config --check-secrets.
+                               StreamCore and TLS-TCP; required by run and check-config --check-secrets.
   --streamcore-rate-control <fate|brutal|bbr>
-                               (run, check-config) Explicit StreamCoreV1 pacing/congestion strategy for
-                               streamCoreV1 flows; omitted keeps fate. brutal requires --streamcore-rate-mbps.
-  --streamcore-rate-mbps <n>   Fixed StreamCoreV1 send rate in Mbps (0 < n <= 100000); requires
+                               (run, check-config) Explicit StreamCore pacing/congestion strategy for
+                               streamCore flows; omitted keeps fate. brutal requires --streamcore-rate-mbps.
+  --streamcore-rate-mbps <n>   Fixed StreamCore send rate in Mbps (0 < n <= 100000); requires
                                --streamcore-rate-control brutal. Other rate-control modes reject it.
   --streamcore-udp-offload     (run, check-config) Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO on
-                               owned StreamCoreV1 connected UDP sockets. Default off; unsupported kernels
+                               owned StreamCore connected UDP sockets. Default off; unsupported kernels
                                fall back to the existing sendmmsg/recvmmsg or managed path.
   --dns-trust-root <file>      PEM CERTIFICATE bundle (1-64 anchors) for DoH/DoT DNS upstreams; required
                                when a custom DNS configuration uses either encrypted upstream type.
@@ -141,6 +146,25 @@ Options:
   --system-proxy-app-data <directory>
                                Existing absolute non-reparse directory for the system-proxy journal.
   --system-proxy-service <name> macOS networksetup service name; valid only with macos consent.
+  --system-dns                 (run, check-config) Explicit opt-in to system DNS takeover for this run. Requires
+                               --system-dns-state-dir and a custom DNS configuration with explicit pools. The
+                               local listener binds 127.0.0.1 and ::1 on UDP and TCP port 53 before the
+                               operating-system DNS servers are changed. The listener resolves domains directly
+                               through the configured upstreams: encrypted DoH/DoT over direct TLS connections
+                               (IP-literal endpoints and --dns-trust-root required), or loopback-only plain DNS.
+                               These queries do not go through the proxy tunnel. Fake-IP is rejected. Mutually
+                               exclusive with --tun-* options. The previous DNS configuration is saved in
+                               a checksummed journal and restored before the listeners stop on normal exit,
+                               cancellation or failure; if restore cannot be verified the journal is retained and
+                               system-dns-restore or system-dns-recover can restore it with administrator privileges.
+  --system-dns-state-dir <directory>
+                               Existing absolute non-reparse directory for the system DNS single-writer lock and
+                               recovery journal. Required with --system-dns and for system-dns-restore/recover.
+  --system-dns-interface <name>
+                               (Windows) Optional explicit interface name; omitted selects the active IPv4
+                               default-route interface. Valid only with --system-dns or system-dns maintenance.
+  --system-dns-service <name>  (macOS) Required explicit enabled networksetup network service name, for
+                               example "Wi-Fi". Valid only with --system-dns or system-dns maintenance.
   --rule-set-store <directory> Compile the active bundle of an initialized local update store instead of
                                the embedded rule sets. check-config validates it without network access.
                                simulate-policy loads it read-only without any feed access.
@@ -155,58 +179,90 @@ Options:
                                /etc/sysctl.d/90-lingran-tcp-autotune.conf so the boot sysctl loader may
                                reapply the values after reboot. Without it the change is runtime-only.
                                Repeat apply with the same persistence flag, or restore first.
-  --tun-adapter <name>         (run, Windows only) Explicit opt-in to the TUN host slice for an existing
-                               Wintun adapter name, or the name to create with --tun-create. Requires a
-                               config with tun.mode split or full and --tun-state-dir. No Windows service,
-                               driver installer, DNS proxy or UDP transport is provided.
-  --tun-state-dir <directory>  Absolute, non-reparse state directory for the exclusive TUN host lock and
-                               durable route-transaction journals. Required with --tun-adapter.
-  --tun-create                 Create the Wintun adapter (elevated, official Wintun driver) instead of
-                               opening an existing adapter. Only valid with --tun-adapter.
-  --tun-wintun-dll <file>      Absolute path to the official wintun.dll; omitted loads only the DLL next to
-                               the executable. Only valid with --tun-adapter.
-  --l3                         Explicit opt-in to the QUIC-L3/1 raw-IP TUN host for a config with an l3
-                               section. Requires --l3-state-dir and --trust-root. Mutually exclusive with
-                               --tun-* options, legacy tun, systemProxy.enabled, custom DNS and --rule-set-store.
-                               The L3 host never changes OS DNS or proxy settings. Client route/address
-                               configuration is implemented and verified on Linux only in this build.
-  --l3-state-dir <directory>   Absolute, non-reparse state directory for the exclusive L3 client TUN
-                               lock and route-transaction journal. Required with --l3.
+  --tun-state-dir <directory>  Optional absolute, non-reparse state directory for the exclusive TUN host
+                               lock and durable route-transaction journals, used when tun.mode is split
+                               or full. Defaults to LocalApplicationData/Lingran/tun with a safe temporary
+                               fallback. Accepted on Windows, Linux and macOS. Without a configured tun
+                               section the run stays a loopback SOCKS5/HTTP CONNECT host.
+  --tun-adapter <name>         (run, Windows only) Optional Wintun adapter name for TUN mode; default
+                               Lingran. Linux and macOS select the platform TUN device automatically and
+                               reject this flag.
+  --tun-create                 (run, Windows only) Create the Wintun adapter (elevated, official Wintun
+                               driver) instead of opening an existing adapter; uses the default or
+                               --tun-adapter name. Rejected on Linux and macOS.
+  --tun-wintun-dll <file>      (run, Windows only) Absolute path to the official wintun.dll; omitted loads
+                               only the DLL next to the executable. Rejected on Linux and macOS.
   -h, --help                   Show this help.
 
+Elevation: interactive runs request UAC on Windows or sudo on Linux/macOS when a required or
+optional FastTCP raw privilege is missing. Non-interactive runs, or LINGRAN_NO_ELEVATION=1, print
+a copy-pasteable command instead. Required elevation denial exits 126; optional raw denial falls
+back to StreamCore/TLS-TCP with a warning.
+
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
-go through the configured default pool and its selected TS1 exit. With an explicit custom DNS
+go through the configured default pool and its selected exit. With an explicit custom DNS
 configuration (dns.mode custom with pools), domain-name TCP CONNECT and SOCKS5 UDP targets are
 resolved in-process by the restricted DNS host using only the configured pools. Each resolved
 address is re-evaluated by the real compiled policy; only an address routed to a policy exit is
-dispatched through the selected TS1 exit. No DNS listener is started. Encrypted DNS upstreams
+dispatched through the selected exit. No DNS listener is started. Encrypted DNS upstreams
 (DoH/DoT) require --dns-trust-root; the platform trust store is never used implicitly. Hostname
 DoH/DoT upstreams require a bootstrap address, which this schema does not carry, and fail
 closed. Without custom DNS pools, domain-name TCP CONNECT and UDP targets fail closed.
 
-UDP ASSOCIATE replies for a resolved domain preserve the original domain name in the SOCKS5 UDP
-response header. Domain UDP is resolved only through custom DNS; without it no OS-resolver
-fallback is used. UDP/53 is not a DNS proxy: a datagram to port 53 is only an ordinary
-policy-routed payload and never goes to the system resolver or direct. Loopback/private UDP,
-including a resolved DNS answer, follows the same built-in policy protection and is not sent
-direct. Oversized datagrams are dropped. Direct DNS, fake-IP, LAN sharing, rule-set
-references and other unwired features fail closed when configured. The Windows TUN slice is an
-explicit per-run opt-in: check-config and a plain run still reject a configured tun section; run
-with --tun-adapter and --tun-state-dir accepts IPv4 tun.mode split (including explicit private
-routes as private opt-ins) or full (mapped to 0.0.0.0/0), opens or creates Wintun, journals and
-applies adapter MTU/address/metric/routes, protects loopback, local addresses and broadcasts,
-relay endpoints, private defaults outside explicit capture and platform-reserved prefixes, and
-rolls the transaction back on startup failure or normal/Ctrl+C exit. It serves IPv4 TCP only
-through the existing policy-dispatched client host (default StreamCoreV1 with T1 fallback); UDP and DNS are rejected,
-IPv6 is not captured, and custom DNS, managed system proxy and --rule-set-store are refused on
-this path. A failed rollback retains the journal and exits nonzero; startup recovery requires the
-adapter to exist. No live Wintun evidence is claimed by the repository's ordinary tests. A managed system proxy is
+SOCKS5 UDP ASSOCIATE carries user datagrams on the active FastTCP raw or StreamCore carrier as
+native unreliable datagrams; TLS-TCP uses bounded reliable streams for compatibility. Existing
+UDP associations close when the carrier switches and are never migrated. UDP ASSOCIATE replies for a resolved
+domain preserve the original domain name in the SOCKS5 UDP response header. Domain UDP is
+resolved only through custom DNS on the client; the exit performs no DNS lookup and without
+custom DNS no OS-resolver fallback is used. UDP/53 is not a DNS proxy: a datagram to port 53 is
+only an ordinary policy-routed payload and never goes to the system resolver or direct.
+Loopback/private UDP, including a resolved DNS answer, follows the same built-in policy
+protection and is not sent direct. One native datagram carries at most 65468 payload bytes
+(65507 bytes on the wire) on FastTCP raw and StreamCore; there is no IP fragmentation, so larger
+datagrams are dropped. FastTCP raw and StreamCore UDP payloads are unordered and are not
+retransmitted. The exit applies the configured numeric
+allow-list to UDP destinations. Direct DNS, fake-IP, LAN sharing, rule-set references and other
+unwired features fail closed when configured. TUN is automatic whenever tun.mode is split or
+full: check-config validates the TUN configuration without opening a device, creating the state
+directory, changing routes or elevating, and a plain run with tun disabled or no tun section
+stays a loopback SOCKS5/HTTP CONNECT host. TUN opens or creates the platform TUN device (Wintun
+on Windows, kernel TUN on Linux, utun on macOS), journals and applies adapter
+MTU/address/metric/routes, protects loopback, local addresses and broadcasts, relay endpoints,
+private defaults outside explicit capture and platform-reserved prefixes, and rolls the
+transaction back on startup failure or normal/Ctrl+C exit. TCP, UDP (including DNS sent to UDP/53
+as ordinary tunneled payload), ICMPv4 echo and, when IPv6 capture is enabled, ICMPv6 echo are
+dispatched through the composed ClientHost carriers (StreamCore, FastTCP, TLS-TCP as configured)
+with policy and fresh health checks and no direct fallback. tun.mode full captures all IPv4
+traffic plus IPv6; split captures the configured CIDR routes. tun.includeIpv6 defaults to true on
+Windows, Linux and macOS; set it to false for an IPv4-only tunnel. Windows uses dual-stack TUN
+routing with the default adapter name Lingran and
+optional --tun-adapter, --tun-create and --tun-wintun-dll overrides; Linux and macOS select the
+platform TUN device automatically and reject those Wintun-only flags. --tun-state-dir is optional
+on every platform and defaults to LocalApplicationData/Lingran/tun with a safe temporary fallback.
+Custom DNS, managed system proxy and --rule-set-store are refused on the TUN path. A failed
+rollback retains the journal and exits nonzero; startup recovery requires the adapter to exist.
+A managed system proxy is
 opt-in only: systemProxy.enabled requires --system-proxy-consent and --system-proxy-app-data on
 every run, and the listener must be ready before Apply. Normal exit restores the previous values
 before releasing the listener; failure retains the journal and exits nonzero, and there is no
 crash auto-restore, watchdog, service or WinINet broadcast. Use system-proxy-restore and
 system-proxy-recover explicitly. The CLI is a foreground host: no installer, GUI, service or
 supervisor.
+System DNS takeover is a separate explicit per-run opt-in (--system-dns). It is supported on Windows,
+Linux and macOS with a custom DNS configuration, and binds local UDP/TCP DNS listeners on 127.0.0.1 and
+::1 port 53 before changing the operating-system DNS servers. Windows uses netsh on the active default-
+route interface or --system-dns-interface and captures IPv4/IPv6 static or DHCP state; Linux atomically
+replaces /etc/resolv.conf and restores its original content or symbolic link; macOS uses networksetup
+with the required --system-dns-service. Changing system DNS requires administrator/root privileges and
+fails without changing settings when they are missing. The local listener forwards only to the explicitly
+configured custom upstreams and is never an open recursive resolver: encrypted DoH/DoT must use an IP-
+literal endpoint with --dns-trust-root, plain UDP/TCP upstreams must be loopback-only, and Fake-IP is
+rejected. Upstream connections are made directly by the DNS host and are not carried through the proxy
+tunnel. On normal exit, cancellation or apply failure the captured DNS configuration is restored and
+verified before the listeners stop. An active or unfinished journal is never overwritten; recovery does
+not run automatically after a crash. Use system-dns-restore or system-dns-recover with the same state
+directory and target options (--system-dns-interface/--system-dns-service) to restore explicitly. The
+CLI never runs a GUI, service or watchdog for this.
 TCP autotuning is separate, explicit-administrator, Linux-only, and never invoked by check-config
 or run. It reads only /proc/sys/net/ipv4/tcp_wmem and tcp_rmem. Apply keeps the current minimum and
 default, raises only a lower maximum to 32 MiB (never lowering a larger existing maximum), writes
@@ -221,23 +277,23 @@ boot-time sysctl loader and is not a guarantee; Lingran never schedules an autom
 at logout or reboot. Run network-tuning restore --consent to revert explicitly. status is
 read-only and needs no consent or root; apply/restore require effective root plus --consent.
 Explicit trust roots still require TLS 1.3 and hostname validation. The default carrier is
-StreamCoreV1 (ALPN ts1-streamcore/1): one StreamCore + TLS 1.3 session per TCP exit flow over a
-shared UDP listener, TS1Q admission inside TLS and mandatory caller-supplied trust anchors. The
-default streamCoreV1 configuration also enables T1/TLS-TCP fallback (quicStream.tcpFallback=true):
-UDP starts first and must pass a real readiness probe; when UDP startup, handshake or transport is
-unavailable or loses connectivity, bounded exponential backoff and a circuit breaker switch new
-flows to the T1 listener on the same endpoint host and numeric port. Established flows are never
-migrated or replayed, transport Open failures are not replayed, and background recovery probes only
-affect new flows. T1 carries TCP exits only: UDP ASSOCIATE fails closed on the fallback path and no
-DIRECT path is introduced. Set quicStream.tcpFallback=false to disable fallback.
-Setting quicStream.profile to tlsTcpV1 selects T1/TLS-TCP only: one real TCP + TLS 1.3 session
-(ALPN ts1-tls-tcp/1, TS1Q admission inside TLS, strict caller-supplied trust roots) multiplexing TCP
-exit flows with bounded credit windows; quicStream.tlsTcpFlowWindowBytes is the per-flow receive
-window. It is TCP-exit only, never falls back to DIRECT and never uses a custom TCP header or
+StreamCore (ALPN h3): one StreamCore + TLS 1.3 session per TCP exit flow and a
+TLS 1.3 + StreamCore admission authenticated control session per native UDP association over a
+shared UDP listener, with mandatory caller-supplied trust anchors. The default streamCore configuration
+also enables TLS-TCP fallback (quicStream.tcpFallback=true): UDP starts first and must pass a
+real readiness probe; when UDP startup, handshake or transport is unavailable or loses
+connectivity, bounded exponential backoff and a circuit breaker switch new flows to the TLS-TCP
+listener on the same endpoint host and numeric port. Established flows are never migrated or
+replayed, transport Open failures are not replayed, and background recovery probes only affect
+new flows. Active UDP and ICMP associations are closed when the carrier switches, and no DIRECT
+path is introduced. Set quicStream.tcpFallback=false to disable fallback. All three carriers
+carry TCP exits, UDP and ICMPv4/ICMPv6 echo: FastTCP raw and StreamCore use native unreliable
+datagrams for UDP and echo, while TLS-TCP uses bounded reliable streams as a compatibility
+fallback. Setting quicStream.profile to tlsTcp selects TLS-TCP only: one real TCP + TLS 1.3
+session (ALPN h2, StreamCore admission inside TLS, strict caller-supplied trust roots)
+multiplexing TCP exit flows with bounded credit windows; quicStream.tlsTcpFlowWindowBytes is the
+per-flow receive window. It never falls back to DIRECT and never uses a custom TCP header or
 per-frame ACK/retransmit.
-Setting quicStream.profile to http3Exit explicitly selects the opt-in HTTP/3 cover exit; it is not a
-default or speed candidate. LegacyV0/thin QUIC-STREAM/1, QUIC-FEC/1, QUIC-UDP-FEC/1 and LUC/1 were
-removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains.
 """;
 
     internal static async Task<int> RunAsync(
@@ -250,7 +306,8 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         ICliNetworkTuningRuntime? networkTuningRuntime = null,
         Action? onEntryEnvironmentPrepared = null,
         CliTunRuntime? tunRuntime = null,
-        CliL3Runtime? l3Runtime = null)
+        CliSystemDnsRuntime? systemDnsRuntime = null,
+        CliPrivilegeGate? privilegeGate = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
@@ -261,21 +318,25 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         onEntryEnvironmentPrepared?.Invoke();
         CliSystemProxyRuntime runtime = systemProxyRuntime ?? CliSystemProxyRuntime.Live;
         CliRuleSetRuntime feedRuntime = ruleSetRuntime ?? CliRuleSetRuntime.Live;
+        CliSystemDnsRuntime dnsRuntime = systemDnsRuntime ?? CliSystemDnsRuntime.Live;
+        CliPrivilegeGate privilege = privilegeGate ?? CliPrivilegeGate.Disabled;
         try
         {
             return options!.Command switch
             {
-                CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
+                CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime, dnsRuntime).ConfigureAwait(false),
                 CliCommandKind.SimulatePolicy => await SimulatePolicyAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
-                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live, l3Runtime ?? CliL3Runtime.Live).ConfigureAwait(false),
+                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live, dnsRuntime, privilege, args).ConfigureAwait(false),
                 CliCommandKind.RuleSetsBootstrap => await RunRuleSetBootstrapAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRestore => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRecover => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
+                CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover =>
+                    await RunSystemDnsMaintenanceAsync(options, output, error, cancellationToken, dnsRuntime, privilege, args).ConfigureAwait(false),
                 CliCommandKind.NetworkTuningStatus or CliCommandKind.NetworkTuningApply or CliCommandKind.NetworkTuningRestore =>
-                    await CliNetworkTuning.RunAsync(options, output, error, cancellationToken,
-                        networkTuningRuntime ?? CliNetworkTuningRuntime.Live).ConfigureAwait(false),
+                    await RunNetworkTuningCommandAsync(options, output, error, cancellationToken,
+                        networkTuningRuntime ?? CliNetworkTuningRuntime.Live, privilege, args).ConfigureAwait(false),
                 _ => throw new InvalidOperationException("The CLI command kind is not supported."),
             };
         }
@@ -307,7 +368,8 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         TextWriter error,
         CliSystemProxySession? systemProxy,
         CancellationToken cancellationToken = default,
-        RuleSetFeedScheduler? ruleSetScheduler = null)
+        RuleSetFeedScheduler? ruleSetScheduler = null,
+        SystemDnsSession? systemDns = null)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(output);
@@ -320,19 +382,6 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         catch (ClientHostStartException exception)
         {
             CliOutput.Error(error, exception.Code, "$", exception.Message);
-            error.WriteLine("run: rejected");
-            return 1;
-        }
-        catch (MsQuicHostBindingException exception)
-        {
-            CliOutput.Error(error, exception.Code, "$", exception.Message);
-            error.WriteLine("run: rejected");
-            return 1;
-        }
-        catch (MsQuicHostRuntimeException)
-        {
-            CliOutput.Error(error, "cli.quic_stream_runtime_unavailable", "$",
-                "The configured carrier native runtime is unavailable; no listener was started.");
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -350,107 +399,178 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         foreach (var exit in status.Exits)
             output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={FormatCarrier(exit.CurrentCarrier)} health={exit.Health}");
 
-        if (systemProxy is not null)
-        {
-            SystemProxyOperationResult applyResult;
-            try
-            {
-                applyResult = await systemProxy.Manager.ApplyAsync(systemProxy.Plan, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                if (Path.Exists(systemProxy.Manager.JournalFilePath))
-                {
-                    error.WriteLine("error: cli.system_proxy_apply_failed [$]: System-proxy apply was interrupted and an unfinished journal remains (outcome=unknown state=unknown). The previous operating-system proxy values were not verified as restored; the listener is stopping and explicit system-proxy-recover is required.");
-                    await StopHostAfterSystemProxyFailureAsync(host, output).ConfigureAwait(false);
-                    return 1;
-                }
-                output.WriteLine("run: stopping");
-                await host.StopAsync().ConfigureAwait(false);
-                output.WriteLine("run: stopped");
-                return 0;
-            }
-            catch (Exception)
-            {
-                error.WriteLine("error: cli.system_proxy_apply_failed [$]: System-proxy apply did not complete (outcome=unknown state=unknown). An unfinished journal may remain; the listener is stopping and explicit system-proxy-recover may be required.");
-                await StopHostAfterSystemProxyFailureAsync(host, output).ConfigureAwait(false);
-                return 1;
-            }
-            output.WriteLine($"system-proxy: apply {CliSystemProxy.FormatOutcome(applyResult)}");
-            if (!applyResult.Succeeded)
-            {
-                error.WriteLine($"error: cli.system_proxy_apply_failed [$]: The system-proxy apply did not succeed ({CliSystemProxy.FormatOutcome(applyResult)}). The listener is stopping; an unfinished journal may remain and explicit system-proxy-recover may be required.");
-                await StopHostAfterSystemProxyFailureAsync(host, output).ConfigureAwait(false);
-                return 1;
-            }
-        }
-
+        int exitCode = 0;
+        bool systemDnsActive = false;
+        bool systemProxyApplied = false;
         Task? schedulerTask = null;
         bool schedulerObserved = false;
-        if (ruleSetScheduler is not null)
-            schedulerTask = ruleSetScheduler.RunAsync(cancellationToken);
         try
         {
-            if (schedulerTask is null)
+            bool proceed = true;
+            if (systemDns is not null)
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                Task waitTask = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-                Task completed = await Task.WhenAny(waitTask, schedulerTask).ConfigureAwait(false);
-                if (ReferenceEquals(completed, schedulerTask))
+                SystemDnsStartResult dnsStart;
+                try
                 {
-                    schedulerObserved = true;
-                    await ObserveRuleSetSchedulerAsync(schedulerTask, error, cancellationToken).ConfigureAwait(false);
-                    if (!cancellationToken.IsCancellationRequested)
-                        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                    dnsStart = await systemDns.StartAsync(cancellationToken).ConfigureAwait(false);
                 }
-                else
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    await waitTask.ConfigureAwait(false);
+                    if (Path.Exists(systemDns.JournalFilePath))
+                    {
+                        error.WriteLine("error: cli.system_dns_apply_failed [$]: System DNS takeover was interrupted and an unfinished journal remains (outcome=unknown). The previous operating-system DNS values were not verified as restored; explicit system-dns-recover is required.");
+                        exitCode = 1;
+                    }
+                    dnsStart = new SystemDnsStartResult(null, null, null);
+                    proceed = false;
                 }
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        output.WriteLine("run: stopping");
-        if (schedulerTask is not null && !schedulerObserved)
-            await ObserveRuleSetSchedulerAsync(schedulerTask, error, cancellationToken).ConfigureAwait(false);
-        bool restoreSucceeded = true;
-        if (systemProxy is not null)
-        {
-            SystemProxyOperationResult? restoreResult = null;
-            try
-            {
-                restoreResult = await systemProxy.Manager.RestoreAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                restoreSucceeded = false;
-                error.WriteLine("error: cli.system_proxy_restore_failed [$]: System-proxy restore did not complete (outcome=unknown state=unknown). Previous operating-system proxy values were not verified as restored; an unfinished journal may require explicit system-proxy-recover.");
-            }
-            if (restoreResult is not null)
-            {
-                output.WriteLine($"system-proxy: restore {CliSystemProxy.FormatOutcome(restoreResult)}");
-                restoreSucceeded = restoreResult.Succeeded;
-                if (!restoreResult.Succeeded)
+                if (proceed)
                 {
-                    error.WriteLine($"error: cli.system_proxy_restore_failed [$]: The system-proxy restore did not succeed ({CliSystemProxy.FormatOutcome(restoreResult)}). Previous operating-system proxy values were not verified as restored; a retained journal requires explicit system-proxy-recover.");
+                    if (!dnsStart.Succeeded || dnsStart.Session is null)
+                    {
+                        exitCode = 1;
+                        string reason = dnsStart.Error
+                            ?? ("System DNS takeover was not applied (outcome=" + (dnsStart.Apply?.Outcome.ToString() ?? "unknown") + "). " + (dnsStart.Apply?.Message ?? ""));
+                        error.WriteLine($"error: cli.system_dns_apply_failed [$]: {reason} The listener is stopping.");
+                        if (Path.Exists(systemDns.JournalFilePath))
+                            error.WriteLine("error: cli.system_dns_recovery_required [$]: An unfinished system DNS journal remains; run system-dns-recover with the same --system-dns-state-dir and target options. The previous DNS values were not verified as restored.");
+                        proceed = false;
+                    }
+                    else
+                    {
+                        systemDnsActive = true;
+                        output.WriteLine($"system-dns: apply {CliSystemDns.FormatOutcome(dnsStart.Apply!)}");
+                    }
                 }
             }
-        }
-        await host.StopAsync().ConfigureAwait(false);
-        output.WriteLine("run: stopped");
-        return restoreSucceeded ? 0 : 1;
-    }
 
-    private static async Task StopHostAfterSystemProxyFailureAsync(ClientHostType host, TextWriter output)
-    {
-        output.WriteLine("run: stopping");
-        await host.StopAsync().ConfigureAwait(false);
-        output.WriteLine("run: stopped");
+            if (proceed && systemProxy is not null)
+            {
+                SystemProxyOperationResult? applyResult = null;
+                try
+                {
+                    applyResult = await systemProxy.Manager.ApplyAsync(systemProxy.Plan, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    if (Path.Exists(systemProxy.Manager.JournalFilePath))
+                    {
+                        error.WriteLine("error: cli.system_proxy_apply_failed [$]: System-proxy apply was interrupted and an unfinished journal remains (outcome=unknown state=unknown). The previous operating-system proxy values were not verified as restored; the listener is stopping and explicit system-proxy-recover is required.");
+                        exitCode = 1;
+                    }
+                    proceed = false;
+                }
+                catch (Exception)
+                {
+                    error.WriteLine("error: cli.system_proxy_apply_failed [$]: System-proxy apply did not complete (outcome=unknown state=unknown). An unfinished journal may remain; the listener is stopping and explicit system-proxy-recover may be required.");
+                    exitCode = 1;
+                    proceed = false;
+                }
+                if (proceed && applyResult is not null)
+                {
+                    output.WriteLine($"system-proxy: apply {CliSystemProxy.FormatOutcome(applyResult)}");
+                    if (!applyResult.Succeeded)
+                    {
+                        error.WriteLine($"error: cli.system_proxy_apply_failed [$]: The system-proxy apply did not succeed ({CliSystemProxy.FormatOutcome(applyResult)}). The listener is stopping; an unfinished journal may remain and explicit system-proxy-recover may be required.");
+                        exitCode = 1;
+                        proceed = false;
+                    }
+                    else
+                    {
+                        systemProxyApplied = true;
+                    }
+                }
+            }
+
+            if (proceed)
+            {
+                if (ruleSetScheduler is not null)
+                    schedulerTask = ruleSetScheduler.RunAsync(cancellationToken);
+                try
+                {
+                    if (schedulerTask is null)
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        Task waitTask = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                        Task completed = await Task.WhenAny(waitTask, schedulerTask).ConfigureAwait(false);
+                        if (ReferenceEquals(completed, schedulerTask))
+                        {
+                            schedulerObserved = true;
+                            await ObserveRuleSetSchedulerAsync(schedulerTask, error, cancellationToken).ConfigureAwait(false);
+                            if (!cancellationToken.IsCancellationRequested)
+                                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await waitTask.ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                }
+            }
+        }
+        finally
+        {
+            output.WriteLine("run: stopping");
+            if (schedulerTask is not null && !schedulerObserved)
+                await ObserveRuleSetSchedulerAsync(schedulerTask, error, cancellationToken).ConfigureAwait(false);
+            bool restoreSucceeded = true;
+            if (systemProxyApplied && systemProxy is not null)
+            {
+                SystemProxyOperationResult? restoreResult = null;
+                try
+                {
+                    restoreResult = await systemProxy.Manager.RestoreAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    restoreSucceeded = false;
+                    error.WriteLine("error: cli.system_proxy_restore_failed [$]: System-proxy restore did not complete (outcome=unknown state=unknown). Previous operating-system proxy values were not verified as restored; an unfinished journal may require explicit system-proxy-recover.");
+                }
+                if (restoreResult is not null)
+                {
+                    output.WriteLine($"system-proxy: restore {CliSystemProxy.FormatOutcome(restoreResult)}");
+                    restoreSucceeded = restoreResult.Succeeded;
+                    if (!restoreResult.Succeeded)
+                    {
+                        error.WriteLine($"error: cli.system_proxy_restore_failed [$]: The system-proxy restore did not succeed ({CliSystemProxy.FormatOutcome(restoreResult)}). Previous operating-system proxy values were not verified as restored; a retained journal requires explicit system-proxy-recover.");
+                    }
+                }
+            }
+            if (systemDns is not null && (systemDnsActive || Path.Exists(systemDns.JournalFilePath)))
+            {
+                SystemDnsOperationResult? dnsRestore = null;
+                try
+                {
+                    dnsRestore = await systemDns.StopAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    restoreSucceeded = false;
+                    error.WriteLine("error: cli.system_dns_restore_failed [$]: System-dns restore did not complete (outcome=unknown). The previous operating-system DNS values were not verified as restored; an unfinished journal may require explicit system-dns-recover.");
+                }
+                if (dnsRestore is not null)
+                {
+                    if (systemDnsActive || dnsRestore.Outcome != SystemDnsOutcome.AlreadyRestored)
+                        output.WriteLine($"system-dns: restore {CliSystemDns.FormatOutcome(dnsRestore)} {dnsRestore.Message}");
+                    if (!dnsRestore.Succeeded)
+                    {
+                        restoreSucceeded = false;
+                        error.WriteLine($"error: cli.system_dns_restore_failed [$]: The system-dns restore did not succeed ({CliSystemDns.FormatOutcome(dnsRestore)}). The previous operating-system DNS values were not verified as restored; a retained journal requires explicit system-dns-recover with the same state directory and target options.");
+                    }
+                }
+            }
+            await host.StopAsync().ConfigureAwait(false);
+            output.WriteLine("run: stopped");
+            if (!restoreSucceeded)
+                exitCode = 1;
+        }
+        return exitCode;
     }
 
     private static async Task ObserveRuleSetSchedulerAsync(
@@ -469,21 +589,6 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         {
             error.WriteLine($"error: cli.rule_set_feed_scheduler [$]: The rule-set feed scheduler stopped unexpectedly ({exception.GetType().Name}); the host remains active on its last validated policy snapshot.");
         }
-    }
-
-    /// <summary>Maps a validated http3Exit configuration to explicit opt-in HTTP/3 cover client options.</summary>
-    internal static QuicStreamClientOptions CreateHttp3ExitClientOptions(
-        ClientQuicStreamConfig configured,
-        IReadOnlyList<X509Certificate2> trustRoots)
-    {
-        ArgumentNullException.ThrowIfNull(configured);
-        ArgumentNullException.ThrowIfNull(trustRoots);
-        return new QuicStreamClientOptions
-        {
-            Profile = QuicStreamProfile.Http3Exit,
-            LookProfile = configured.LookProfile,
-            TrustRoots = trustRoots,
-        };
     }
 
     /// <summary>Resolves the declared secrets, then composes the configured real client host.</summary>
@@ -512,76 +617,35 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             QuicStreamProfile effectiveProfile = (quicStream ?? new ClientQuicStreamConfig()).Profile;
             string requirement = effectiveProfile switch
             {
-                QuicStreamProfile.StreamCoreV1 => "The streamCoreV1 profile requires --trust-root <file> with at least one PEM trust anchor.",
-                QuicStreamProfile.TlsTcpV1 => "The tlsTcpV1 profile requires --trust-root <file> with at least one PEM trust anchor.",
-                _ => "The http3Exit profile requires --trust-root <file> with at least one PEM CA anchor.",
+                QuicStreamProfile.StreamCore => "The streamCore profile requires --trust-root <file> with at least one PEM trust anchor.",
+                QuicStreamProfile.TlsTcp => "The tlsTcp profile requires --trust-root <file> with at least one PEM trust anchor.",
+                _ => "The configured carrier profile requires --trust-root <file> with at least one PEM trust anchor.",
             };
             return (null, [new CliDiagnostic("cli.trust_root_required", "$", requirement)]);
         }
 
         var configured = quicStream ?? new ClientQuicStreamConfig();
-        if (configured.FastTcpRaw is not null &&
-            (configured.Profile != QuicStreamProfile.StreamCoreV1 ||
-             (configured.FastTcpFallback is null && configured.TcpFallbackEnabled) ||
-             (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled)))
+        if (configured.FastTcpRaw is not null && configured.Profile != QuicStreamProfile.StreamCore)
         {
             return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpRaw",
-                "Raw FastTCP requires quicStream.profile=streamCoreV1; legacy raw-only mode requires tcpFallback=false, while fastTcpFallback=true requires tcpFallback enabled.")]);
+                "Raw FastTCP requires quicStream.profile=streamCore.")]);
         }
-        if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+        if (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled)
+        {
+            return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpFallback",
+                "fastTcpFallback=true requires quicStream.profile=streamCore with tcpFallback enabled.")]);
+        }
+        if (configured.Profile == QuicStreamProfile.StreamCore)
             return await ComposeStreamCoreHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
         if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
         {
             return (null, [new CliDiagnostic("cli.streamcore_rate_config_invalid", "$.quicStream.profile",
-                "StreamCore rate-control and UDP offload options require quicStream.profile=streamCoreV1.")]);
+                "StreamCore rate-control and UDP offload options require quicStream.profile=streamCore.")]);
         }
-        if (configured.Profile == QuicStreamProfile.TlsTcpV1)
+        if (configured.Profile == QuicStreamProfile.TlsTcp)
             return await ComposeTlsTcpHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
-        if (configured.Profile != QuicStreamProfile.Http3Exit)
-        {
-            return (null, [new CliDiagnostic("cli.host_composition_failed", "$.quicStream.profile",
-                "The configured carrier profile is not supported.")]);
-        }
-        QuicStreamClientOptions http3Options = CreateHttp3ExitClientOptions(configured, trustRoots);
-        using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
-        if (!resolver.IsValid)
-            return (null, resolver.Diagnostics);
-        ClientHostSecretResult secretResult = await ClientHostSecretLoader.ResolveAsync(plan, resolver, cancellationToken).ConfigureAwait(false);
-        if (!secretResult.IsValid || secretResult.Secrets is null)
-        {
-            return (null, secretResult.Diagnostics.Select(static diagnostic => new CliDiagnostic(diagnostic.Code, diagnostic.Path, diagnostic.Message)).ToArray());
-        }
-        ClientHostSecrets secrets = secretResult.Secrets;
-        bool ownershipTransferred = false;
-        try
-        {
-            ClientHostType host = QuicStreamClientHostComposer.CreateHost(
-                plan,
-                policy.Snapshot,
-                secrets,
-                http3Options,
-                new ClientHostOptions { PolicyContext = policy.RuntimeContext, DomainResolver = domainResolver });
-            ownershipTransferred = true;
-            return (host, []);
-        }
-        catch (MsQuicHostBindingException exception)
-        {
-            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
-        }
-        catch (MsQuicHostRuntimeException)
-        {
-            return (null, [new CliDiagnostic("cli.quic_stream_runtime_unavailable", "$",
-                "The HTTP/3 exit native runtime is unavailable; no client host was composed.")]);
-        }
-        catch (ArgumentException)
-        {
-            return (null, [new CliDiagnostic("cli.host_composition_failed", "$", "The validated plan could not be composed into a client host.")]);
-        }
-        finally
-        {
-            if (!ownershipTransferred)
-                secrets.Dispose();
-        }
+        return (null, [new CliDiagnostic("cli.host_composition_failed", "$.quicStream.profile",
+            "The configured carrier profile is not supported.")]);
     }
 
     private static async Task<(ClientHostType? Host, IReadOnlyList<CliDiagnostic> Diagnostics)> ComposeStreamCoreHostAsync(
@@ -613,7 +677,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             ProtocolConfig? protocolConfig = null;
             if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
             {
-                // Diagnostic env overrides for local/A1 single-variable sweeps; unset reproduces product defaults.
+                // Diagnostic environment overrides; unset reproduces product defaults.
                 string? diagSymbolRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_SYMBOL");
                 int? diagSymbol = int.TryParse(diagSymbolRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSymbol) ? parsedSymbol : null;
                 string? diagFactorRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_FLOW_FACTOR");
@@ -654,7 +718,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                     QuicStreamTlsBackend.Auto => StreamCoreTlsBackend.Auto,
                     QuicStreamTlsBackend.Platform => StreamCoreTlsBackend.Platform,
                     QuicStreamTlsBackend.Portable => StreamCoreTlsBackend.Portable,
-                    _ => throw new ArgumentOutOfRangeException(nameof(configured), configured.TlsBackend, "Unknown StreamCoreV1 TLS backend."),
+                    _ => throw new ArgumentOutOfRangeException(nameof(configured), configured.TlsBackend, "Unknown StreamCore TLS backend."),
                 },
             };
             var hostOptions = new ClientHostOptions
@@ -666,24 +730,74 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                 RelaySocketBufferBytes = ResolveStreamCoreIngressKib(
                     Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_INGRESS_SOCKET_KIB"), 128, 4, 16384) * 1024,
             };
-            ClientHostType host;
-            // fastTcpFallback semantics: null = legacy raw-only (tcpFallback=false), true = explicit
-            // three-tier StreamCoreV1 → FastTCP → T1, false = kill switch that skips the raw block and
-            // keeps the ordinary StreamCoreV1/T1 behavior below. The raw block never silently enables
-            // a tier: only fastTcpFallback=true enters the three-tier composition.
-            if (configured.FastTcpRaw is { } fastTcpRaw && configured.FastTcpFallback is null or true)
+            ClientHostCompositeExitOptions? twoTierCompositeOptions = configured.QualityFallback is { } twoTierQuality
+                ? new ClientHostCompositeExitOptions { Quality = ClientHostQualityPolicy.FromConfig(twoTierQuality) }
+                : null;
+            ClientHostCompositeExitOptions? threeTierCompositeOptions = configured.QualityFallback is { } threeTierQuality
+                ? new ClientHostCompositeExitOptions
+                {
+                    InitialCarrierKindHint = ClientCarrierKind.StreamCore,
+                    Quality = ClientHostQualityPolicy.FromConfig(threeTierQuality),
+                }
+                : null;
+            var hostDiagnostics = new List<CliDiagnostic>();
+            bool rateOrOffload = options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload;
+            ClientHostType CreateOrdinaryHost()
             {
-                if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
+                if (configured.TcpFallbackEnabled)
                 {
-                    return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpRaw",
-                        "Raw FastTCP does not support --streamcore-rate-control or --streamcore-udp-offload flags.")]);
+                    var fallbackOptions = new TlsTcpClientOptions
+                    {
+                        TrustRoots = trustRoots,
+                        FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
+                        StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                    };
+                    return StreamCoreTcpFallbackClientHostComposer.CreateHost(
+                        plan, policy.Snapshot!, secrets, streamCoreOptions, fallbackOptions, compositeOptions: twoTierCompositeOptions, hostOptions);
                 }
-                if (!FastTcpRawAdmissionKey.TryDecode(Environment.GetEnvironmentVariable(fastTcpRaw.AdmissionKeyEnv), 16, out byte[] admissionKey))
+                return StreamCoreClientHostComposer.CreateHost(plan, policy.Snapshot!, secrets, streamCoreOptions, hostOptions);
+            }
+
+            ClientHostType? composedHost = null;
+            bool wantsThreeTier = configured.FastTcpFallbackEnabled;
+            bool rawOnly = configured.FastTcpRawOnlyEnabled;
+            if (wantsThreeTier || rawOnly)
+            {
+                string? unavailable = rateOrOffload
+                    ? "Raw FastTCP does not support --streamcore-rate-control or --streamcore-udp-offload flags."
+                    : null;
+                ClientFastTcpRawConfig? effectiveRaw = null;
+                byte[]? admissionKey = null;
+                if (unavailable is null)
                 {
-                    return (null, [new CliDiagnostic("cli.fasttcp_raw_admission_key_invalid", "$.quicStream.fastTcpRaw.admissionKeyEnv",
-                        "The FastTCP raw admission key environment variable is missing or does not decode to at least 16 bytes.")]);
+                    FastTcpRawClientResolution resolution = await FastTcpRawClientDefaults.ResolveAsync(
+                        plan, configured.EffectiveFastTcpRaw, rawOnly, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    if (resolution.IsAvailable)
+                    {
+                        effectiveRaw = resolution.Config;
+                        admissionKey = resolution.AdmissionKey;
+                    }
+                    else
+                    {
+                        unavailable = (resolution.SkipReason ?? "Raw FastTCP is unavailable.")
+                            + (resolution.SkipCode is null ? string.Empty : " (" + resolution.SkipCode + ")");
+                        if (rawOnly)
+                        {
+                            string code = resolution.SkipCode == "fasttcp.raw.client.admission_key_invalid"
+                                ? "cli.fasttcp_raw_admission_key_invalid" : "cli.fasttcp_raw_unavailable";
+                            return (null, [new CliDiagnostic(code, "$.quicStream.fastTcpRaw", unavailable)]);
+                        }
+                    }
                 }
-                if (configured.FastTcpFallbackEnabled)
+                if (unavailable is not null)
+                {
+                    if (rawOnly)
+                    {
+                        return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpRaw", unavailable)]);
+                    }
+                    hostDiagnostics.Add(new CliDiagnostic("cli.fasttcp_raw_skipped", "$.quicStream.fastTcpRaw", unavailable));
+                }
+                else if (wantsThreeTier)
                 {
                     var threeTierFallbackOptions = new TlsTcpClientOptions
                     {
@@ -691,35 +805,28 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                         FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
                         StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
                     };
-                    host = StreamCoreFastTcpTcpFallbackClientHostComposer.CreateHost(
-                        plan, policy.Snapshot!, secrets, streamCoreOptions, fastTcpRaw, admissionKey, threeTierFallbackOptions,
-                        compositeOptions: null, hostOptions);
+                    try
+                    {
+                        composedHost = StreamCoreFastTcpTcpFallbackClientHostComposer.CreateHost(
+                            plan, policy.Snapshot!, secrets, streamCoreOptions, effectiveRaw!, admissionKey!, threeTierFallbackOptions,
+                            compositeOptions: threeTierCompositeOptions, hostOptions);
+                    }
+                    catch (FastTcpRawClientHostBindingException exception)
+                    {
+                        hostDiagnostics.Add(new CliDiagnostic("cli.fasttcp_raw_skipped", "$.quicStream.fastTcpRaw",
+                            "Raw FastTCP could not be bound (" + exception.Code + "); continuing with StreamCore/TLS-TCP without the raw tier."));
+                    }
                 }
                 else
                 {
-                    host = FastTcpRawClientHostComposer.CreateHost(
-                        plan, policy.Snapshot!, secrets, trustRoots, fastTcpRaw, admissionKey, out _,
+                    composedHost = FastTcpRawClientHostComposer.CreateHost(
+                        plan, policy.Snapshot!, secrets, trustRoots, effectiveRaw!, admissionKey!, out _,
                         streamCoreOptions.TlsBackend, hostOptions);
                 }
             }
-            else if (configured.TcpFallbackEnabled)
-            {
-                var fallbackOptions = new TlsTcpClientOptions
-                {
-                    TrustRoots = trustRoots,
-                    FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
-                    StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
-                };
-                host = StreamCoreTcpFallbackClientHostComposer.CreateHost(
-                    plan, policy.Snapshot!, secrets, streamCoreOptions, fallbackOptions, compositeOptions: null, hostOptions);
-            }
-            else
-            {
-                host = StreamCoreClientHostComposer.CreateHost(
-                    plan, policy.Snapshot!, secrets, streamCoreOptions, hostOptions);
-            }
+            ClientHostType host = composedHost ?? CreateOrdinaryHost();
             ownershipTransferred = true;
-            return (host, []);
+            return (host, hostDiagnostics);
         }
         catch (StreamCoreClientHostBindingException exception)
         {
@@ -807,9 +914,10 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         TextWriter output,
         TextWriter error,
         CancellationToken cancellationToken,
-        CliSystemProxyRuntime systemProxyRuntime,        CliRuleSetRuntime ruleSetRuntime)
+        CliSystemProxyRuntime systemProxyRuntime,        CliRuleSetRuntime ruleSetRuntime,
+        CliSystemDnsRuntime systemDnsRuntime)
     {
-        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "check-config");
+        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "check-config", allowTun: true);
         if (loaded is null)
             return 1;
         ClientHostPlan plan = loaded.Plan;
@@ -820,20 +928,16 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             error.WriteLine("check-config: rejected");
             return 1;
         }
-        CliL3Preparation l3Preparation = new(null, []);
-        if (loaded.L3 is not null || options.L3)
+        if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCore)
         {
-            l3Preparation = CliL3.Prepare(options, loaded);
-            if (!l3Preparation.IsValid)
-            {
-                WriteDiagnostics(error, l3Preparation.Diagnostics);
-                error.WriteLine("check-config: rejected");
-                return 1;
-            }
+            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCore.");
+            error.WriteLine("check-config: rejected");
+            return 1;
         }
-        if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCoreV1)
+        CliTunPreparation tunPreparation = CliTun.Prepare(options, loaded);
+        if (tunPreparation.Diagnostics.Count != 0)
         {
-            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCoreV1.");
+            WriteDiagnostics(error, tunPreparation.Diagnostics);
             error.WriteLine("check-config: rejected");
             return 1;
         }
@@ -890,37 +994,13 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         }
         using CliTrustRoots? dnsTrustRoots = dnsTrustRootResult.Roots;
 
-        if (l3Preparation.Plan is { } l3Plan)
+        CliSystemDnsPreparation systemDns = CliSystemDns.ValidateAndPrepare(
+            options, loaded, systemDnsRuntime, dnsTrustRoots?.Certificates, createSession: false);
+        if (systemDns.Diagnostics.Count != 0)
         {
-            if (options.CheckSecrets)
-            {
-                (string? token, IReadOnlyList<CliDiagnostic> tokenDiagnostics) =
-                    await CliL3.ResolveTokenAsync(options, loaded, l3Plan.NodeId, cancellationToken).ConfigureAwait(false);
-                if (token is null)
-                {
-                    WriteDiagnostics(error, tokenDiagnostics);
-                    error.WriteLine("check-config: rejected");
-                    return 1;
-                }
-                (L3TunHostOptions? hostOptions, IReadOnlyList<CliDiagnostic> l3Diagnostics) =
-                    CliL3.ValidateOffline(l3Plan, token, trustRoots?.Certificates);
-                if (hostOptions is null)
-                {
-                    WriteDiagnostics(error, l3Diagnostics);
-                    error.WriteLine("check-config: rejected");
-                    return 1;
-                }
-                output.WriteLine("check-config: accepted");
-                WritePlanSummary(output, plan);
-                WriteL3Summary(output, loaded.L3!, l3Plan);
-                output.WriteLine("secrets: resolved");
-                output.WriteLine("composition: accepted");
-                return 0;
-            }
-            output.WriteLine("check-config: accepted");
-            WritePlanSummary(output, plan);
-            WriteL3Summary(output, loaded.L3!, l3Plan);
-            return 0;
+            WriteDiagnostics(error, systemDns.Diagnostics);
+            error.WriteLine("check-config: rejected");
+            return 1;
         }
 
         CliDnsRuntime? dnsRuntime = null;
@@ -952,14 +1032,19 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                     error.WriteLine("check-config: rejected");
                     return 1;
                 }
+                WriteWarnings(error, composeDiagnostics);
                 await host.DisposeAsync().ConfigureAwait(false);
                 output.WriteLine("check-config: accepted");
                 WritePlanSummary(output, plan);
                 output.WriteLine("carrier: " + FormatConfiguredCarrier(loaded.QuicStream));
+                if (tunPreparation.Plan is { } tunPlanChecked)
+                    WriteTunPlanSummary(output, tunPlanChecked);
                 if (ruleSetActivation is not null)
                     WriteRuleSetActivation(output, ruleSetActivation);
                 if (systemProxy.Session is not null)
                     output.WriteLine($"system-proxy: configured consent={CliSystemProxy.ConsentName(systemProxy.Session.Consent)}");
+                if (systemDns.TargetDescription is not null)
+                    output.WriteLine($"system-dns: configured target={systemDns.TargetDescription} listeners=127.0.0.1:53,[::1]:53 udp,tcp upstream=direct");
                 if (loaded.HasCustomDns)
                     output.WriteLine("dns: custom in-process");
                 output.WriteLine("secrets: resolved");
@@ -970,10 +1055,14 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             output.WriteLine("check-config: accepted");
             WritePlanSummary(output, plan);
             output.WriteLine("carrier: " + FormatConfiguredCarrier(loaded.QuicStream));
+            if (tunPreparation.Plan is { } configuredTunPlan)
+                WriteTunPlanSummary(output, configuredTunPlan);
             if (ruleSetActivation is not null)
                 WriteRuleSetActivation(output, ruleSetActivation);
             if (systemProxy.Session is not null)
                 output.WriteLine($"system-proxy: configured consent={CliSystemProxy.ConsentName(systemProxy.Session.Consent)}");
+            if (systemDns.TargetDescription is not null)
+                output.WriteLine($"system-dns: configured target={systemDns.TargetDescription} listeners=127.0.0.1:53,[::1]:53 udp,tcp upstream=direct");
             if (loaded.HasCustomDns)
                 output.WriteLine("dns: custom in-process");
             return 0;
@@ -1081,10 +1170,11 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         CliSystemProxyRuntime systemProxyRuntime,
         CliRuleSetRuntime ruleSetRuntime,
         CliTunRuntime tunRuntime,
-        CliL3Runtime l3Runtime)
+        CliSystemDnsRuntime systemDnsRuntime,
+        CliPrivilegeGate privilegeGate,
+        string[] originalArgs)
     {
-        bool tunOptIn = options.TunAdapter is not null;
-        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "run", allowTun: tunOptIn);
+        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "run", allowTun: true);
         if (loaded is null)
             return 1;
         ClientHostPlan plan = loaded.Plan;
@@ -1095,33 +1185,18 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             error.WriteLine("run: rejected");
             return 1;
         }
-        CliL3Preparation l3Preparation = new(null, []);
-        if (loaded.L3 is not null || options.L3)
+        if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCore)
         {
-            l3Preparation = CliL3.Prepare(options, loaded);
-            if (!l3Preparation.IsValid)
-            {
-                WriteDiagnostics(error, l3Preparation.Diagnostics);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
-        }
-        if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCoreV1)
-        {
-            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCoreV1.");
+            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCore.");
             error.WriteLine("run: rejected");
             return 1;
         }
-        CliTunPreparation tunPreparation = new(null, []);
-        if (tunOptIn)
+        CliTunPreparation tunPreparation = CliTun.Prepare(options, loaded);
+        if (!tunPreparation.IsValid)
         {
-            tunPreparation = CliTun.Prepare(options, loaded);
-            if (!tunPreparation.IsValid)
-            {
-                WriteDiagnostics(error, tunPreparation.Diagnostics);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
+            WriteDiagnostics(error, tunPreparation.Diagnostics);
+            error.WriteLine("run: rejected");
+            return 1;
         }
         CliSystemProxyPreparation systemProxy = CliSystemProxy.ValidateAndPrepare(options, loaded, systemProxyRuntime);
         if (systemProxy.Diagnostics.Count != 0)
@@ -1176,24 +1251,31 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         }
         using CliTrustRoots? dnsTrustRoots = dnsTrustRootResult.Roots;
 
-        if (l3Preparation.Plan is { } l3Plan)
+        CliSystemDnsPreparation systemDns = CliSystemDns.ValidateAndPrepare(
+            options, loaded, systemDnsRuntime, dnsTrustRoots?.Certificates, createSession: true);
+        if (systemDns.Diagnostics.Count != 0)
         {
-            if (trustRoots is null || trustRoots.Count == 0)
-            {
-                WriteDiagnostics(error, [new CliDiagnostic(CliL3.TrustRootRequiredCode, "$",
-                    "QUIC-L3/1 requires --trust-root <file> with at least one PEM CA anchor.")]);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
-            (L3TunHostOptions? l3Options, IReadOnlyList<CliDiagnostic> l3Diagnostics) =
-                await CliL3.ResolveHostOptionsAsync(options, loaded, l3Plan, trustRoots.Certificates, l3Runtime, cancellationToken).ConfigureAwait(false);
-            if (l3Options is null)
-            {
-                WriteDiagnostics(error, l3Diagnostics);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
-            return await RunL3HostAsync(l3Options, l3Runtime, output, error, cancellationToken).ConfigureAwait(false);
+            WriteDiagnostics(error, systemDns.Diagnostics);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+        if (systemDns.Session is not null && tunPreparation.Plan is not null)
+        {
+            WriteDiagnostics(error, [new CliDiagnostic(CliSystemDns.ConflictCode, "$",
+                "System DNS takeover is mutually exclusive with the TUN host path; no operating-system DNS setting was changed.")]);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+
+        CliPrivilegeNeed? privilegeNeed =
+            CliPrivilegeRules.ForExplicitRun(systemDns.Session is not null, tunPreparation.Plan is not null)
+            ?? await CliPrivilegeRules.RawFastTcpAsync(loaded, options, cancellationToken).ConfigureAwait(false);
+        if (privilegeNeed is not null)
+        {
+            CliPrivilegeDecision privilegeDecision = privilegeGate.Check(
+                privilegeNeed, originalArgs, error, CliPrivilegeRules.PreservedEnvironmentNames(loaded));
+            if (privilegeDecision.Handled)
+                return privilegeDecision.ExitCode;
         }
 
         if (tunPreparation.Plan is { } tunPlan)
@@ -1220,7 +1302,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         await using (dnsRuntime)
         {
             (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
-                await ComposeHostAsync(
+                await tunRuntime.ComposeHost(
                     plan, policy, options, trustRoots?.Certificates, cancellationToken, dnsRuntime?.Resolver,
                     loaded.QuicStream).ConfigureAwait(false);
             if (host is null)
@@ -1229,13 +1311,24 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                 error.WriteLine("run: rejected");
                 return 1;
             }
+            WriteWarnings(error, composeDiagnostics);
 
             await using (host)
             {
                 return await ServeComposedHostAsync(
-                    host, ruleSetActivation, ruleSetRuntime, systemProxy.Session, output, error, cancellationToken).ConfigureAwait(false);
+                    host, ruleSetActivation, ruleSetRuntime, systemProxy.Session, output, error, cancellationToken,
+                    systemDns.Session).ConfigureAwait(false);
             }
         }
+    }
+
+    private static void WriteTunPlanSummary(TextWriter output, CliTunPlan plan)
+    {
+        string capture = plan.Capture.Mode == CaptureMode.FullTunnel
+            ? "full"
+            : (plan.Capture.IncludedRoutes?.Count ?? 0).ToString(CultureInfo.InvariantCulture) + " route(s)";
+        output.WriteLine($"tun: configured mode={CliTun.ModeName(plan.Mode)} adapter={plan.InterfaceName ?? "platform-default"} capture={capture} IPv6={(plan.IncludeIpv6 ? "enabled" : "disabled")} state-dir={plan.StateDirectory}");
+        output.WriteLine(CliTun.DataPlaneLine(plan));
     }
 
     private static async Task<int> RunTunHostAsync(
@@ -1258,6 +1351,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             error.WriteLine("run: rejected");
             return 1;
         }
+        WriteWarnings(error, composeDiagnostics);
 
         await using (host)
         {
@@ -1269,19 +1363,6 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             catch (ClientHostStartException exception)
             {
                 CliOutput.Error(error, exception.Code, "$", exception.Message);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
-            catch (MsQuicHostBindingException exception)
-            {
-                CliOutput.Error(error, exception.Code, "$", exception.Message);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
-            catch (MsQuicHostRuntimeException)
-            {
-                CliOutput.Error(error, "cli.quic_stream_runtime_unavailable", "$",
-                    "The configured carrier native runtime is unavailable; no TUN adapter was opened and no route was changed.");
                 error.WriteLine("run: rejected");
                 return 1;
             }
@@ -1311,101 +1392,93 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                 return 1;
             }
 
-            FilePlatformJournalStore journalStore;
+            ProxyTunHost tunHost;
             try
             {
-                journalStore = tunRuntime.OpenJournalStore(tunPlan.StateDirectory);
+                var tunOptions = new ProxyTunHostOptions
+                {
+                    InterfaceName = tunPlan.InterfaceName,
+                    EnableIpv6 = tunPlan.IncludeIpv6,
+                    Capture = tunPlan.Capture,
+                    RelayEndpoints = relayAddresses,
+                    StateDirectory = tunPlan.StateDirectory,
+                    AdapterMode = tunPlan.CreateAdapter ? WindowsTunAdapterMode.Create : WindowsTunAdapterMode.OpenExisting,
+                    WintunDllPath = tunPlan.WintunDllPath,
+                };
+                tunHost = tunRuntime.CreateHost(host, tunOptions);
             }
-            catch (WindowsTunHostException exception)
+            catch (Exception exception)
             {
-                CliTun.WriteHostFailure(error, exception);
+                CliOutput.Error(error, "cli.tun_host_create_failed", "$",
+                    "The TUN host could not be created (" + exception.GetType().Name + ").");
                 await host.StopAsync().ConfigureAwait(false);
                 error.WriteLine("run: rejected");
                 return 1;
             }
-            catch (ArgumentException)
+            await using (tunHost)
             {
-                CliOutput.Error(error, CliTun.InvalidStateDirectoryCode, "$.tun",
-                    "The TUN state directory path is invalid.");
-                await host.StopAsync().ConfigureAwait(false);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
-            using (journalStore)
-            {
-                WindowsTunHost tunHost;
+                output.WriteLine($"tun: starting adapter={tunPlan.InterfaceName ?? "platform-default"} mode={CliTun.ModeName(tunPlan.Mode)} adapter-mode={(tunPlan.CreateAdapter ? "create" : "open-existing")} IPv6={(tunPlan.IncludeIpv6 ? "enabled" : "disabled")}");
                 try
                 {
-                    tunHost = tunRuntime.CreateHost(new WindowsTunHostOptions
-                    {
-                        InterfaceName = tunPlan.AdapterName,
-                        AdapterMode = tunPlan.CreateAdapter ? WindowsTunAdapterMode.Create : WindowsTunAdapterMode.OpenExisting,
-                        WintunDllPath = tunPlan.WintunDllPath,
-                        Capture = tunPlan.Capture,
-                        RelayEndpoints = relayAddresses,
-                        JournalStore = journalStore,
-                        OpenTcpFlow = (source, destination, token) => host.DispatchTunTcpAsync(source, destination, token),
-                    });
+                    await tunHost.StartAsync(cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (ProxyTunHostException exception)
                 {
-                    CliOutput.Error(error, "cli.tun_host_create_failed", "$", "The Windows TUN host could not be created.");
+                    CliTun.WriteHostFailure(error, exception);
                     await host.StopAsync().ConfigureAwait(false);
                     error.WriteLine("run: rejected");
                     return 1;
                 }
-                await using (tunHost)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    output.WriteLine($"tun: starting adapter={CliOutput.SingleLine(tunPlan.AdapterName)} mode={(tunPlan.CreateAdapter ? "create" : "open-existing")}");
-                    try
-                    {
-                        await tunHost.StartAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (WindowsTunHostException exception)
-                    {
-                        CliTun.WriteHostFailure(error, exception);
-                        await host.StopAsync().ConfigureAwait(false);
-                        error.WriteLine("run: rejected");
-                        return 1;
-                    }
-                    WindowsTunHostStatus tunStatus = tunHost.Status;
-                    if (tunStatus.State != WindowsTunHostState.Running)
-                    {
-                        CliOutput.Error(error, "cli.tun_host_not_running", "$", "The Windows TUN host did not reach the running state.");
-                        await host.StopAsync().ConfigureAwait(false);
-                        error.WriteLine("run: rejected");
-                        return 1;
-                    }
-                    output.WriteLine($"tun: ready adapter={tunStatus.InterfaceName} mtu={tunStatus.Mtu} capture-routes={tunStatus.CaptureRoutes.Count} bypass-routes={tunStatus.BypassRoutes.Count}");
-                    output.WriteLine("tun-data-path: IPv4 TCP only; UDP and DNS rejected; IPv6 not captured");
-                    using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    Task tunRunTask = tunHost.RunAsync(runCancellation.Token);
-                    Task cancellationTask = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-                    await Task.WhenAny(tunRunTask, cancellationTask).ConfigureAwait(false);
-                    runCancellation.Cancel();
-                    output.WriteLine("run: stopping");
-                    bool succeeded = true;
-                    try
-                    {
-                        await tunRunTask.ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                    }
-                    catch (WindowsTunHostException exception)
-                    {
-                        CliTun.WriteHostFailure(error, exception);
-                        succeeded = false;
-                    }
-                    catch (Exception)
-                    {
-                        CliOutput.Error(error, "cli.tun_host_failed", "$", "The Windows TUN host ended unexpectedly.");
-                        succeeded = false;
-                    }
                     await host.StopAsync().ConfigureAwait(false);
-                    output.WriteLine("run: stopped");
-                    return succeeded ? 0 : 1;
+                    throw;
                 }
+                ProxyTunHostStatus tunStatus = tunHost.Status;
+                if (tunStatus.State != ProxyTunHostState.Running || tunStatus.InterfaceName is null || tunStatus.Mtu is null)
+                {
+                    CliOutput.Error(error, "cli.tun_host_not_running", "$", "The TUN host did not reach the running state.");
+                    await host.StopAsync().ConfigureAwait(false);
+                    error.WriteLine("run: rejected");
+                    return 1;
+                }
+                output.WriteLine($"tun: ready adapter={tunStatus.InterfaceName} mtu={tunStatus.Mtu} capture-routes={tunStatus.CaptureRoutes.Count} bypass-routes={tunStatus.BypassRoutes.Count} mode={CliTun.ModeName(tunPlan.Mode)} IPv6={(tunPlan.IncludeIpv6 ? "enabled" : "disabled")} transaction={tunStatus.TransactionId}");
+                output.WriteLine(CliTun.DataPlaneLine(tunPlan));
+                using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                Task tunRunTask = tunHost.RunAsync(runCancellation.Token);
+                Task cancellationTask = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                await Task.WhenAny(tunRunTask, cancellationTask).ConfigureAwait(false);
+                output.WriteLine("run: stopping");
+                runCancellation.Cancel();
+                bool succeeded = true;
+                try
+                {
+                    await tunRunTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                }
+                catch (ProxyTunHostException exception)
+                {
+                    CliTun.WriteHostFailure(error, exception);
+                    succeeded = false;
+                }
+                catch (Exception)
+                {
+                    CliOutput.Error(error, "cli.tun_host_failed", "$", "The TUN host ended unexpectedly.");
+                    succeeded = false;
+                }
+                try
+                {
+                    await host.StopAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    CliOutput.Error(error, "cli.client_host_stop_failed", "$", "The client host did not stop cleanly.");
+                    succeeded = false;
+                }
+                output.WriteLine("run: stopped");
+                return succeeded ? 0 : 1;
             }
         }
     }
@@ -1413,143 +1486,23 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
     private static string FormatCarrier(ClientCarrierKind? carrier) => carrier switch
     {
         null => "none",
-        ClientCarrierKind.QuicStream => "HTTP/3 exit (cover)",
-        ClientCarrierKind.StreamCore => "StreamCoreV1",
-        ClientCarrierKind.TlsTcp => "T1/TLS-TCP",
+        ClientCarrierKind.StreamCore => "StreamCore",
+        ClientCarrierKind.TlsTcp => "TLS-TCP",
         ClientCarrierKind.FastTcpRaw => "FastTCP raw",
         _ => carrier.Value.ToString(),
     };
 
-    private static string FormatConfiguredCarrier(ClientQuicStreamConfig? quicStream) => quicStream switch
+    private static string FormatConfiguredCarrier(ClientQuicStreamConfig? quicStream) => (quicStream ?? new ClientQuicStreamConfig()) switch
     {
-        { FastTcpRaw: not null, FastTcpFallback: true, Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback (explicit three-tier)",
-        { FastTcpRaw: not null, FastTcpFallback: null, Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)",
-        null or { TcpFallbackEnabled: true } => "StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)",
-        { Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1",
-        { Profile: QuicStreamProfile.TlsTcpV1 } => "T1/TLS-TCP",
-        _ => "HTTP/3 exit (cover)",
+        { FastTcpRawOnlyEnabled: true } => "StreamCore over FastTCP raw packet carrier (explicit; no TLS-TCP fallback)",
+        { Profile: QuicStreamProfile.StreamCore, FastTcpFallbackEnabled: true, FastTcpFallback: true } => "StreamCore → FastTCP raw → TLS-TCP fallback (explicit three-tier)",
+        { Profile: QuicStreamProfile.StreamCore, FastTcpFallbackEnabled: true } => "StreamCore → FastTCP raw → TLS-TCP fallback",
+        null or { TcpFallbackEnabled: true } => "StreamCore + TLS-TCP fallback (native UDP while StreamCore active)",
+        { Profile: QuicStreamProfile.StreamCore } => "StreamCore",
+        { Profile: QuicStreamProfile.TlsTcp } => "TLS-TCP",
+        _ => "Unsupported carrier",
     };
 
-    private static void WriteL3Summary(TextWriter output, ClientL3Config configured, CliL3Plan plan)
-    {
-        int routes = configured.Capture.Routes.Length;
-        string capture = configured.Capture.Mode == L3ClientCaptureMode.Full ? "full" : "split";
-        output.WriteLine("carrier: QUIC-L3/1");
-        output.WriteLine(
-            "l3: node=" + plan.NodeId + " port=" + plan.Port.ToString(CultureInfo.InvariantCulture) +
-            " capture=" + capture + " routes=" + routes.ToString(CultureInfo.InvariantCulture) +
-            " requestedMtu=" + configured.RequestedMtu.ToString(CultureInfo.InvariantCulture));
-        output.WriteLine("l3-protection: dns_takeover=False dns_policy=system_untouched os_kill_switch=False fault_policy=blackhole_retain_tun_routes");
-    }
-
-    private static async Task<int> RunL3HostAsync(
-        L3TunHostOptions hostOptions,
-        CliL3Runtime runtime,
-        TextWriter output,
-        TextWriter error,
-        CancellationToken cancellationToken)
-    {
-        output.WriteLine("run: starting");
-        output.Flush();
-        L3TunHost host;
-        try
-        {
-            host = await runtime.StartHost(hostOptions, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (L3TunHostStartException startException)
-        {
-            CliL3.WriteHostFailure(error, startException);
-            try
-            {
-                // The host still owns the TUN/platform/journal because startup rollback did not complete.
-                // Retry the full stop path here; if it still fails, report it and let the process retain the
-                // durable recovery journal rather than pretending cleanup succeeded.
-                await startException.RetainedHost.StopAsync(CancellationToken.None).ConfigureAwait(false);
-                error.WriteLine("run: cleanup-completed");
-            }
-            catch (Exception cleanupException)
-            {
-                CliL3.WriteHostFailure(error, cleanupException);
-                error.WriteLine("run: cleanup-retained");
-            }
-            error.WriteLine("run: rejected");
-            error.Flush();
-            return 1;
-        }
-        catch (Exception exception)
-        {
-            CliL3.WriteHostFailure(error, exception);
-            error.WriteLine("run: rejected");
-            error.Flush();
-            return 1;
-        }
-        await using (host)
-        {
-            runtime.HostStarted?.Invoke(host);
-            L3LeaseSnapshot? offered = host.Lease;
-            if (offered is not { } lease)
-            {
-                CliOutput.Error(error, CliL3.HostFailedCode, "$.l3", "The QUIC-L3/1 client host started without an accepted lease.");
-                error.WriteLine("run: rejected");
-                error.Flush();
-                return 1;
-            }
-            string captureMode = hostOptions.Capture.Mode == CaptureMode.FullTunnel ? "full" : "split";
-            int routeCount = hostOptions.Capture.IncludedRoutes?.Count ?? 0;
-            output.WriteLine("carrier: QUIC-L3/1");
-            output.WriteLine(
-                "l3: interface=" + host.InterfaceName +
-                " remote=" + hostOptions.RemoteEndPoint +
-                " alpn=ts1-quic-l3/1 capture=" + captureMode +
-                " routes=" + routeCount.ToString(CultureInfo.InvariantCulture) +
-                " mtu=" + lease.Mtu.ToString(CultureInfo.InvariantCulture) +
-                " ttl=" + lease.TtlSeconds.ToString(CultureInfo.InvariantCulture) +
-                " lease=" + lease.LeaseId.ToString(CultureInfo.InvariantCulture));
-            output.WriteLine("l3-protection: dns_takeover=False dns_policy=system_untouched os_kill_switch=False fault_policy=blackhole_retain_tun_routes");
-            output.WriteLine("run: ready");
-            output.Flush();
-            bool faulted = false;
-            try
-            {
-                Task delay = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-                Task winner = await Task.WhenAny(delay, host.Completion).ConfigureAwait(false);
-                if (winner == host.Completion && !cancellationToken.IsCancellationRequested)
-                {
-                    // Completion stays completed: report the fault exactly once and wait only for explicit Ctrl+C.
-                    // Re-awaiting host.Completion here would spin at 100% CPU and flood cli.l3_* diagnostics.
-                    faulted = true;
-                    string detail = host.LastError ?? "The QUIC-L3/1 session closed unexpectedly; TUN and owned routes remain installed.";
-                    CliOutput.Error(error, "cli." + (host.LastErrorCode ?? "l3_session_closed").Replace('.', '_'), "$", detail);
-                    error.Flush();
-                }
-                try { await delay.ConfigureAwait(false); }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-            }
-            output.WriteLine("run: stopping");
-            output.Flush();
-            try
-            {
-                await host.StopAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                CliL3.WriteHostFailure(error, exception);
-                error.WriteLine("run: faulted");
-                error.Flush();
-                return 1;
-            }
-            output.WriteLine("run: stopped");
-            output.Flush();
-            return faulted ? 1 : 0;
-        }
-    }
 
     /// <summary>
     /// Owns the optional rule-set feed scheduler for one already-composed host: prints the startup
@@ -1564,7 +1517,8 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         CliSystemProxySession? systemProxy,
         TextWriter output,
         TextWriter error,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        SystemDnsSession? systemDns = null)
     {
         RuleSetFeedService? feedService = null;
         RuleSetFeedScheduler? scheduler = null;
@@ -1596,7 +1550,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         try
         {
             return await ServeHostAsync(
-                host, output, error, systemProxy, cancellationToken, scheduler).ConfigureAwait(false);
+                host, output, error, systemProxy, cancellationToken, scheduler, systemDns).ConfigureAwait(false);
         }
         finally
         {
@@ -1634,6 +1588,76 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         }
         output.WriteLine($"{commandName}: completed");
         return 0;
+    }
+
+    private static async Task<int> RunSystemDnsMaintenanceAsync(
+        CliOptions options,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken,
+        CliSystemDnsRuntime systemDnsRuntime,
+        CliPrivilegeGate privilegeGate,
+        string[] originalArgs)
+    {
+        bool recover = options.Command == CliCommandKind.SystemDnsRecover;
+        string operation = recover ? "recover" : "restore";
+        string commandName = recover ? "system-dns-recover" : "system-dns-restore";
+        (SystemDnsTransactionManager? manager, IReadOnlyList<CliDiagnostic> diagnostics) =
+            CliSystemDns.PrepareMaintenance(options, systemDnsRuntime);
+        if (manager is null || diagnostics.Count != 0)
+        {
+            WriteDiagnostics(error, diagnostics);
+            error.WriteLine($"{commandName}: rejected");
+            return 1;
+        }
+        CliPrivilegeDecision privilegeDecision = privilegeGate.Check(
+            CliPrivilegeRules.SystemDns, originalArgs, error);
+        if (privilegeDecision.Handled)
+            return privilegeDecision.ExitCode;
+        SystemDnsOperationResult result;
+        try
+        {
+            result = recover
+                ? await manager.RecoverAsync(cancellationToken).ConfigureAwait(false)
+                : await manager.RestoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            result = new SystemDnsOperationResult(false, SystemDnsOutcome.Failed,
+                "The system DNS operation failed unexpectedly; the journal was retained.");
+        }
+        output.WriteLine($"system-dns: {operation} {CliSystemDns.FormatOutcome(result)} {result.Message}");
+        if (!result.Succeeded)
+        {
+            string code = recover ? "cli.system_dns_recover_failed" : "cli.system_dns_restore_failed";
+            error.WriteLine($"error: {code} [$]: The system DNS {operation} did not succeed (outcome={result.Outcome}). The previous DNS values were not verified as restored; resolve the reported outcome before retrying and use system-dns-recover with the same state directory and target options if a journal remains.");
+            error.WriteLine($"{commandName}: failed");
+            return 1;
+        }
+        output.WriteLine($"{commandName}: completed");
+        return 0;
+    }
+
+    private static async Task<int> RunNetworkTuningCommandAsync(
+        CliOptions options,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken,
+        ICliNetworkTuningRuntime runtime,
+        CliPrivilegeGate privilegeGate,
+        string[] originalArgs)
+    {
+        if (OperatingSystem.IsLinux() && CliPrivilegeRules.ForMaintenance(options) is { } need)
+        {
+            CliPrivilegeDecision decision = privilegeGate.Check(need, originalArgs, error);
+            if (decision.Handled)
+                return decision.ExitCode;
+        }
+        return await CliNetworkTuning.RunAsync(options, output, error, cancellationToken, runtime).ConfigureAwait(false);
     }
 
     private static CliLoadedConfig? LoadConfig(string configPath, TextWriter error, string command, bool allowTun = false)
@@ -1859,6 +1883,12 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             case "system-proxy-recover":
                 command = CliCommandKind.SystemProxyRecover;
                 break;
+            case "system-dns-restore":
+                command = CliCommandKind.SystemDnsRestore;
+                break;
+            case "system-dns-recover":
+                command = CliCommandKind.SystemDnsRecover;
+                break;
             case "rule-sets-bootstrap":
                 command = CliCommandKind.RuleSetsBootstrap;
                 break;
@@ -1866,6 +1896,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                 return UsageError(error, "unknown command.");
         }
         bool maintenance = command is CliCommandKind.SystemProxyRestore or CliCommandKind.SystemProxyRecover;
+        bool systemDnsMaintenance = command is CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover;
         bool bootstrap = command == CliCommandKind.RuleSetsBootstrap;
         bool simulate = command == CliCommandKind.SimulatePolicy;
         bool networkTuning = command is CliCommandKind.NetworkTuningStatus or CliCommandKind.NetworkTuningApply or CliCommandKind.NetworkTuningRestore;
@@ -1897,11 +1928,13 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         bool tunCreate = false;
         string? tunStateDirectory = null;
         string? tunWintunDllPath = null;
-        bool l3 = false;
-        string? l3StateDirectory = null;
         RateControlMode? streamCoreRateControl = null;
         double? streamCoreRateMbps = null;
         bool streamCoreUdpOffload = false;
+        bool systemDns = false;
+        string? systemDnsStateDirectory = null;
+        string? systemDnsInterface = null;
+        string? systemDnsService = null;
         for (int index = firstOptionIndex; index < args.Length; index++)
         {
             string argument = args[index];
@@ -1996,6 +2029,43 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                     systemProxyService = serviceValue;
                     index++;
                     break;
+                case "--system-dns":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
+                        return UsageError(error, "unknown option.");
+                    if (systemDns)
+                        return UsageError(error, "--system-dns may be specified only once.");
+                    systemDns = true;
+                    break;
+                case "--system-dns-state-dir":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig or CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover))
+                        return UsageError(error, "unknown option.");
+                    if (systemDnsStateDirectory is not null)
+                        return UsageError(error, "--system-dns-state-dir may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? systemDnsStateValue))
+                        return UsageError(error, "--system-dns-state-dir requires a non-empty directory path.");
+                    systemDnsStateDirectory = systemDnsStateValue;
+                    index++;
+                    break;
+                case "--system-dns-interface":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig or CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover))
+                        return UsageError(error, "unknown option.");
+                    if (systemDnsInterface is not null)
+                        return UsageError(error, "--system-dns-interface may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? systemDnsInterfaceValue))
+                        return UsageError(error, "--system-dns-interface requires a non-empty interface name.");
+                    systemDnsInterface = systemDnsInterfaceValue;
+                    index++;
+                    break;
+                case "--system-dns-service":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig or CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover))
+                        return UsageError(error, "unknown option.");
+                    if (systemDnsService is not null)
+                        return UsageError(error, "--system-dns-service may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? systemDnsServiceValue))
+                        return UsageError(error, "--system-dns-service requires a non-empty networksetup service name.");
+                    systemDnsService = systemDnsServiceValue;
+                    index++;
+                    break;
                 case "--rule-set-store":
                     if (ruleSetStorePath is not null)
                         return UsageError(error, "--rule-set-store may be specified only once.");
@@ -2051,23 +2121,6 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                     tunWintunDllPath = tunDllValue;
                     index++;
                     break;
-                case "--l3":
-                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
-                        return UsageError(error, "unknown option.");
-                    if (l3)
-                        return UsageError(error, "--l3 may be specified only once.");
-                    l3 = true;
-                    break;
-                case "--l3-state-dir":
-                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
-                        return UsageError(error, "unknown option.");
-                    if (l3StateDirectory is not null)
-                        return UsageError(error, "--l3-state-dir may be specified only once.");
-                    if (!TryReadOptionValue(args, index, out string? l3StateValue))
-                        return UsageError(error, "--l3-state-dir requires a non-empty directory path.");
-                    l3StateDirectory = l3StateValue;
-                    index++;
-                    break;
                 case "--streamcore-rate-control":
                     if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
                         return UsageError(error, "unknown option.");
@@ -2118,7 +2171,8 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         {
             if (configPath is not null || secretFileRoot is not null || checkSecrets || trustRootPath is not null ||
                 dnsTrustRootPath is not null || systemProxyConsent is not null || systemProxyAppData is not null ||
-                systemProxyService is not null || ruleSetStorePath is not null || bootstrapStorePath is not null || factsPath is not null)
+                systemProxyService is not null || ruleSetStorePath is not null || bootstrapStorePath is not null || factsPath is not null ||
+                systemDns || systemDnsStateDirectory is not null || systemDnsInterface is not null || systemDnsService is not null)
                 return UsageError(error, "unknown option for this command.");
             if (networkTuningMutation && !networkTuningConsent)
                 return UsageError(error, "network-tuning apply/restore requires --consent.");
@@ -2132,7 +2186,8 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             if (configPath is not null || secretFileRoot is not null || checkSecrets || trustRootPath is not null ||
                 dnsTrustRootPath is not null ||
                 systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null ||
-                ruleSetStorePath is not null)
+                ruleSetStorePath is not null || systemDns || systemDnsStateDirectory is not null ||
+                systemDnsInterface is not null || systemDnsService is not null)
                 return UsageError(error, "unknown option for this command.");
             if (bootstrapStorePath is null)
                 return UsageError(error, "rule-sets-bootstrap requires --store <directory>.");
@@ -2142,12 +2197,20 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             return null;
         }
         if (maintenance && (configPath is not null || secretFileRoot is not null || trustRootPath is not null ||
-            dnsTrustRootPath is not null || checkSecrets || ruleSetStorePath is not null))
+            dnsTrustRootPath is not null || checkSecrets || ruleSetStorePath is not null ||
+            systemDns || systemDnsStateDirectory is not null || systemDnsInterface is not null || systemDnsService is not null))
+            return UsageError(error, "unknown option for this command.");
+        if (systemDnsMaintenance && (configPath is not null || secretFileRoot is not null || checkSecrets ||
+            trustRootPath is not null || dnsTrustRootPath is not null || ruleSetStorePath is not null ||
+            systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null ||
+            systemDns || tunAdapter is not null || tunCreate ||
+            tunStateDirectory is not null || tunWintunDllPath is not null))
             return UsageError(error, "unknown option for this command.");
         if (simulate && (secretFileRoot is not null || trustRootPath is not null || dnsTrustRootPath is not null ||
-            systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null))
+            systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null ||
+            systemDns || systemDnsStateDirectory is not null || systemDnsInterface is not null || systemDnsService is not null))
             return UsageError(error, "unknown option for this command.");
-        if (!maintenance)
+        if (!maintenance && !systemDnsMaintenance)
         {
             if (configPath is null)
                 return UsageError(error, "--config <file> is required.");
@@ -2159,27 +2222,33 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             if (systemProxyConsent is null || systemProxyAppData is null)
                 return UsageError(error, "system-proxy restore/recover requires --system-proxy-consent and --system-proxy-app-data.");
         }
-        else if ((systemProxyConsent is null) != (systemProxyAppData is null))
+        else if (!systemDnsMaintenance && ((systemProxyConsent is null) != (systemProxyAppData is null)))
         {
             return UsageError(error, "--system-proxy-consent and --system-proxy-app-data must be specified together.");
         }
         if (systemProxyService is not null && systemProxyConsent is null)
             return UsageError(error, "--system-proxy-service requires --system-proxy-consent macos and --system-proxy-app-data.");
-        if (tunAdapter is null && (tunCreate || tunStateDirectory is not null || tunWintunDllPath is not null))
-            return UsageError(error, "--tun-create, --tun-state-dir and --tun-wintun-dll require --tun-adapter <name>.");
-        if (tunAdapter is not null && tunStateDirectory is null)
-            return UsageError(error, "--tun-adapter requires --tun-state-dir <directory>.");
-        if (l3StateDirectory is not null && !l3)
-            return UsageError(error, "--l3-state-dir requires --l3.");
-        if (l3 && l3StateDirectory is null)
-            return UsageError(error, "--l3 requires --l3-state-dir <directory>.");
-        if (l3 && (tunAdapter is not null || tunCreate || tunStateDirectory is not null || tunWintunDllPath is not null))
-            return UsageError(error, "--l3 cannot be combined with --tun-* options.");
+        if (systemDnsMaintenance && systemDnsStateDirectory is null)
+            return UsageError(error, "system-dns restore/recover requires --system-dns-state-dir <directory>.");
+        if (systemDns && systemDnsStateDirectory is null)
+            return UsageError(error, "--system-dns requires --system-dns-state-dir <directory>.");
+        if (systemDnsStateDirectory is not null && !systemDns && !systemDnsMaintenance)
+            return UsageError(error, "--system-dns-state-dir requires --system-dns.");
+        if (systemDnsInterface is not null && !systemDns && !systemDnsMaintenance)
+            return UsageError(error, "--system-dns-interface requires --system-dns.");
+        if (systemDnsService is not null && !systemDns && !systemDnsMaintenance)
+            return UsageError(error, "--system-dns-service requires --system-dns.");
+        if (systemDns && (tunAdapter is not null || tunCreate ||
+            tunStateDirectory is not null || tunWintunDllPath is not null))
+            return UsageError(error, "--system-dns cannot be combined with --tun-* options.");
+        if (!OperatingSystem.IsWindows() && (tunAdapter is not null || tunCreate || tunWintunDllPath is not null))
+            return UsageError(error, "--tun-adapter, --tun-create and --tun-wintun-dll are Windows/Wintun-only; Linux and macOS select the platform TUN device automatically. Use --tun-state-dir only.");
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
             null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath,
-            l3, l3StateDirectory, streamCoreRateControl, streamCoreRateMbps, streamCoreUdpOffload);
+            streamCoreRateControl, streamCoreRateMbps, streamCoreUdpOffload,
+            systemDns, systemDnsStateDirectory, systemDnsInterface, systemDnsService);
         return null;
     }
 

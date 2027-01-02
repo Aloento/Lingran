@@ -58,7 +58,7 @@ public sealed class ClientHostOptions
     /// Optional caller-owned resolver for explicit domain targets on TCP CONNECT and UDP ASSOCIATE entries.
     /// Null keeps all domain targets denied: the client host never creates, discovers or disposes a resolver and
     /// never falls back to an operating-system lookup. SOCKS5 UDP ASSOCIATE is accepted only when an injected
-    /// direct exit explicitly advertises UDP DATAGRAM support.
+    /// direct exit explicitly advertises native UDP datagram support.
     /// </summary>
     public IClientHostDomainResolver? DomainResolver { get; init; }
     public TimeSpan FlowEstablishTimeout { get; init; } = TimeSpan.FromSeconds(10);
@@ -99,7 +99,7 @@ public sealed class ClientHostOptions
 }
 
 /// <summary>
-/// Direct TCP-exit transport owned by one configured node (for example the QUIC-STREAM/1 profile).
+/// Direct TCP-exit transport owned by one configured node (for example StreamCore or TLS-TCP).
 /// ClientHost consults it only after the same plan, policy and runtime-health checks; it carries
 /// no hidden fallback and never exposes a path around policy, domain resolution or exit selection.
 /// </summary>
@@ -115,7 +115,7 @@ public interface IClientHostDirectTcpExit : IAsyncDisposable
 
 /// <summary>
 /// Optional readiness probe implemented by a direct exit whose StartAsync only validates local state
-/// (for example the per-flow StreamCoreV1 exit). The composite adapter calls this after StartAsync for
+/// (for example the per-flow StreamCore exit). The composite adapter calls this after StartAsync for
 /// initial carrier start and recovery attempts; true means the real transport handshake/admission
 /// succeeded and the exit may serve new flows. A false result never replays or migrates existing flows.
 /// </summary>
@@ -126,16 +126,29 @@ public interface IClientHostDirectTcpExitProbe
 
 /// <summary>
 /// Optional UDP capability implemented by a direct exit that can open best-effort UDP associations
-/// (for example QUIC-STREAM/1 with RFC 9221 DATAGRAM negotiated). ClientHost consults it only after
+/// (for example a carrier that negotiated UDP datagrams). ClientHost consults it only after
 /// the same plan, policy and runtime-health checks as TCP flows.
 /// </summary>
 public interface IClientHostDirectUdpExit
 {
-    /// <summary>True only when this direct exit is configured to offer UDP DATAGRAM support.</summary>
+    /// <summary>True only when this direct exit is configured to offer native UDP datagram support.</summary>
     bool IsUdpEnabled { get; }
 
-    /// <summary>Opens one UDP association; fails closed as Unavailable when DATAGRAM was not negotiated.</summary>
+    /// <summary>Opens one UDP association; fails closed as Unavailable when native UDP is not available on this exit.</summary>
     ValueTask<IEntryUdpFlow> OpenUdpExitAsync(UdpExitRequest request, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Optional ICMP echo capability implemented by a direct exit. ClientHost consults it only after the
+/// same plan, policy and runtime-health checks as TCP and UDP flows.
+/// </summary>
+public interface IClientHostDirectIcmpExit
+{
+    /// <summary>True only when this direct exit is configured to carry ICMP and ICMPv6 echo flows.</summary>
+    bool IsIcmpEnabled { get; }
+
+    /// <summary>Opens one echo flow bound to the supplied numeric destination.</summary>
+    ValueTask<IEntryIcmpFlow> OpenIcmpExitAsync(IcmpExitRequest request, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -145,7 +158,7 @@ public interface IClientHostDirectUdpExit
 /// </summary>
 public sealed class ClientHostExit
 {
-    /// <summary>Wires a direct TCP-exit transport (for example QUIC-STREAM/1) for one node.</summary>
+    /// <summary>Wires a direct TCP-exit transport (for example StreamCore or TLS-TCP) for one node.</summary>
     public ClientHostExit(string nodeId, IClientHostDirectTcpExit directTcpExit)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);

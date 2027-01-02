@@ -13,7 +13,7 @@ public sealed class HostProbeRegistration
     public const string LocalProxyCheckId = "net.local-proxy";
     public const string DnsFakeIpCheckId = ConfigDiagnosticCheckIds.DnsFakeIp;
     public const string EncryptedDnsCheckId = ConfigDiagnosticCheckIds.EncryptedDns;
-    public const string Ts1AuthCheckId = ConfigDiagnosticCheckIds.Ts1Auth;
+    public const string LingranAuthCheckId = ConfigDiagnosticCheckIds.LingranAuth;
     public const string LocalPortsAclCheckId = ConfigDiagnosticCheckIds.LocalPortsAcl;
     public const string SystemProxyCheckId = ConfigDiagnosticCheckIds.SystemProxy;
 

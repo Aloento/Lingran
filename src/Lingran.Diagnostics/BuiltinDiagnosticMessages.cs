@@ -46,9 +46,9 @@ internal static class BuiltinDiagnosticMessages
         c.Add("config.encrypted-dns.config-and-facts-only", "Combines validated client DNS settings with caller-supplied observations only; it performs no DNS resolution, TLS handshake, trust-store access or live fallback check.", "仅结合通过校验的客户端 DNS 设置与调用方提供的观测；不执行 DNS 解析、TLS 握手、信任库访问或实时回退检查。");
         c.Add("config.encrypted-dns.not-configured", "The client uses system DNS, so there is no encrypted upstream configuration for this check to evaluate.", "客户端使用系统 DNS，因此没有可供此检查评估的加密上游配置。");
         c.Add("config.encrypted-dns.observations-missing", "Encrypted upstream configuration is present but caller observations for certificate validation, bootstrap resolution or plaintext fallback are incomplete.", "存在加密上游配置，但调用方关于证书校验、引导解析或明文回退的观测不完整。");
-        c.Add("config.ts1-auth.config-and-facts-only", "Reads credential references (not their contents) from the validated client configuration and combines them with caller-supplied observations only; it does not read secrets, verify certificates or check a clock.", "仅从通过校验的客户端配置读取凭据引用（而非其内容），并结合调用方提供的观测；不读取密钥、不验证证书，也不检查时钟。");
-        c.Add("config.ts1-auth.observations-missing", "Credential references are present but caller observations for certificate identity, authentication material or clock validity are incomplete.", "存在凭据引用，但调用方关于证书身份、认证材料或时钟有效性的观测不完整。");
-        c.Add("config.ts1-auth.invalid-config", "The validated client configuration did not resolve its default pool members to nodes.", "通过校验的客户端配置未能把默认出口池成员解析为节点。");
+        c.Add("config.lingran-auth.config-and-facts-only", "Reads credential references (not their contents) from the validated client configuration and combines them with caller-supplied observations only; it does not read secrets, verify certificates or check a clock.", "仅从通过校验的客户端配置读取凭据引用（而非其内容），并结合调用方提供的观测；不读取密钥、不验证证书，也不检查时钟。");
+        c.Add("config.lingran-auth.observations-missing", "Credential references are present but caller observations for certificate identity, authentication material or clock validity are incomplete.", "存在凭据引用，但调用方关于证书身份、认证材料或时钟有效性的观测不完整。");
+        c.Add("config.lingran-auth.invalid-config", "The validated client configuration did not resolve its default pool members to nodes.", "通过校验的客户端配置未能把默认出口池成员解析为节点。");
         c.Add("config.local-ports-acl.config-and-facts-only", "Evaluates the validated local listener plan against caller-supplied observations only; it does not inspect sockets, firewall rules, ACLs, processes or users.", "仅根据调用方提供的观测评估通过校验的本地监听计划；不检查套接字、防火墙规则、ACL、进程或用户。");
         c.Add("config.local-ports-acl.observations-missing", "Listener or access-control observations are incomplete, so actual binding and admission cannot be compared with the client plan.", "监听器或访问控制观测不完整，无法将实际绑定与准入情况与客户端计划进行比较。");
         c.Add("config.system-proxy.plan-and-facts-only", "Compares the validated system-proxy plan with caller-supplied observations only; it does not read or change operating-system proxy settings, PAC files or environment variables.", "仅将通过校验的系统代理计划与调用方提供的观测进行比较；不读取也不更改操作系统代理设置、PAC 文件或环境变量。");
@@ -135,16 +135,16 @@ internal static class BuiltinDiagnosticMessages
             "当前规则集使用受支持的 v5 格式，与完整且已校验的快照一致，不存在未知的规则事实。",
             "Reload the signed v5 rule snapshot, discard the incomplete copy, and resolve unknown or unsupported rule facts before enabling policy-based routing.",
             "重新加载已签名的 v5 规则快照，丢弃不完整副本，并在启用按策略路由前解决未知或不支持的规则事实。");
-        AddCheck(c, "config.ts1-auth",
-            "TS1 authentication, certificate and clock", "TS1 认证、证书与时钟",
-            "The TS1 server certificate matches the configured identity, the authentication material is valid, and the system clock is within its validity window.",
-            "TS1 服务端证书与配置的身份一致，认证材料有效，系统时钟处于证书有效期内。",
+        AddCheck(c, "config.lingran-auth",
+            "Lingran authentication, certificate and clock", "Lingran 认证、证书与时钟",
+            "The Lingran server certificate matches the configured identity, the authentication material is valid, and the system clock is within its validity window.",
+            "Lingran 服务端证书与配置的身份一致，认证材料有效，系统时钟处于证书有效期内。",
             "Compare the configured server identity with the certificate, renew expired authentication material, and synchronize the clock; never bypass certificate validation.",
             "核对配置的服务端身份与证书，续期已过期的认证材料并同步时钟；不要绕过证书校验。");
         AddCheck(c, "config.carrier-reachability",
             "Carrier reachability", "carrier 可达性",
-            "The configured TS1 carrier endpoint has a bounded, reachable path and its current connection is ready for tunnel traffic.",
-            "配置的 TS1 carrier endpoint 存在有界且可达的路径，当前连接已可承载隧道流量。",
+            "The configured Lingran carrier endpoint has a bounded, reachable path and its current connection is ready for tunnel traffic.",
+            "配置的 Lingran carrier endpoint 存在有界且可达的路径，当前连接已可承载隧道流量。",
             "Check the endpoint name, port, and bypass route, look for a current carrier address, then reconnect or switch only as the policy allows.",
             "检查 endpoint 的主机名、端口与绕过路由，查找当前 carrier 地址，再按策略允许的方式重连或切换。");
         AddCheck(c, "config.local-ports-acl",
@@ -224,14 +224,14 @@ internal static class BuiltinDiagnosticMessages
             "QUIC and UDP", "QUIC 与 UDP",
             "A bounded QUIC or UDP exchange to the intended target receives a valid response, or the configured fallback is explicitly active.",
             "到预期目标的有界 QUIC 或 UDP 交换收到有效响应，或已明确启用配置的回退。",
-            "Check the UDP path and target port; if UDP is blocked, use the explicitly configured T1 fallback rather than silently downgrading the carrier.",
-            "检查 UDP 路径与目标端口；若 UDP 被封，使用明确配置的 T1 回退，而不是静默降级 carrier。");
-        AddCheck(c, "net.udp-blocked-t1",
-            "T1 fallback when UDP is blocked", "UDP 被封时的 T1",
-            "When UDP is blocked, the configured T1 fallback is reachable, authenticated, and its use is recorded rather than silent.",
-            "UDP 被封时，配置的 T1 回退可达且已认证，其启用会被记录而非静默发生。",
-            "Verify the fallback target and its reachability, then trigger the configured T1 only after confirmation and record why it was selected.",
-            "验证回退目标及其可达性，确认后再启用配置的 T1，并记录选择它的原因。");
+            "Check the UDP path and target port; if UDP is blocked, use the explicitly configured TLS-TCP fallback rather than silently downgrading the carrier.",
+            "检查 UDP 路径与目标端口；若 UDP 被封，使用明确配置的 TLS-TCP 回退，而不是静默降级 carrier。");
+        AddCheck(c, "net.udp-blocked-tls-tcp",
+            "TLS-TCP fallback when UDP is blocked", "UDP 被封时的 TLS-TCP",
+            "When UDP is blocked, the configured TLS-TCP fallback is reachable, authenticated, and its use is recorded rather than silent.",
+            "UDP 被封时，配置的 TLS-TCP 回退可达且已认证，其启用会被记录而非静默发生。",
+            "Verify the fallback target and its reachability, then trigger the configured TLS-TCP only after confirmation and record why it was selected.",
+            "验证回退目标及其可达性，确认后再启用配置的 TLS-TCP，并记录选择它的原因。");
         AddCheck(c, "net.mtu-fragment",
             "MTU and fragmentation", "MTU 与分片",
             "The path supports the configured MTU without fragmentation that breaks the connection, and a lower probe size is reported separately.",

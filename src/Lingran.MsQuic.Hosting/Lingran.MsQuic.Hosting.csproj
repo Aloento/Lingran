@@ -12,10 +12,6 @@
     <ProjectReference Include="../Lingran.Auth/Lingran.Auth.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="Lingran.QuicStreams" />
-    <InternalsVisibleTo Include="Lingran.QuicStreams.Tests" />
     <InternalsVisibleTo Include="Lingran.ServerHost" />
-    <InternalsVisibleTo Include="Lingran.L3.Quic" />
-    <InternalsVisibleTo Include="Lingran.L3.Quic.Tests" />
   </ItemGroup>
 </Project>

@@ -8,7 +8,7 @@ public sealed class LinuxTunPreflightTests
     [Fact]
     public void ValidDedicatedIpv4Configuration_IsAccepted()
     {
-        LinuxTunPreflight.ValidateConfiguration("lingran-t2", IPAddress.Parse("198.18.0.1"), IPAddress.Parse("198.18.0.2"));
+        LinuxTunPreflight.ValidateConfiguration("lingran-tun", IPAddress.Parse("198.18.0.1"), IPAddress.Parse("198.18.0.2"));
     }
 
     [Theory]
@@ -28,7 +28,7 @@ public sealed class LinuxTunPreflightTests
     [Fact]
     public void EqualLocalAndTarget_IsRejected()
     {
-        Assert.Throws<ArgumentException>(() => LinuxTunPreflight.ValidateConfiguration("lingran-t2", IPAddress.Parse("198.18.0.2"), IPAddress.Parse("198.18.0.2")));
+        Assert.Throws<ArgumentException>(() => LinuxTunPreflight.ValidateConfiguration("lingran-tun", IPAddress.Parse("198.18.0.2"), IPAddress.Parse("198.18.0.2")));
     }
 
     [Theory]
@@ -38,13 +38,13 @@ public sealed class LinuxTunPreflightTests
     [InlineData("255.255.255.255")]
     public void LoopbackMulticastOrUnspecifiedAddresses_AreRejected(string address)
     {
-        Assert.Throws<ArgumentException>(() => LinuxTunPreflight.ValidateConfiguration("lingran-t2", IPAddress.Parse(address), IPAddress.Parse("198.18.0.2")));
-        Assert.Throws<ArgumentException>(() => LinuxTunPreflight.ValidateConfiguration("lingran-t2", IPAddress.Parse("198.18.0.1"), IPAddress.Parse(address)));
+        Assert.Throws<ArgumentException>(() => LinuxTunPreflight.ValidateConfiguration("lingran-tun", IPAddress.Parse(address), IPAddress.Parse("198.18.0.2")));
+        Assert.Throws<ArgumentException>(() => LinuxTunPreflight.ValidateConfiguration("lingran-tun", IPAddress.Parse("198.18.0.1"), IPAddress.Parse(address)));
     }
 
     [Fact]
     public void Ipv6Addresses_AreRejectedForPreparedIpv4Setup()
     {
-        Assert.Throws<ArgumentException>(() => LinuxTunPreflight.ValidateConfiguration("lingran-t2", IPAddress.Parse("fd00::1"), IPAddress.Parse("fd00::2")));
+        Assert.Throws<ArgumentException>(() => LinuxTunPreflight.ValidateConfiguration("lingran-tun", IPAddress.Parse("fd00::1"), IPAddress.Parse("fd00::2")));
     }
 }

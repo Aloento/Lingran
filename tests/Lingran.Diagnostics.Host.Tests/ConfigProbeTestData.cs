@@ -10,7 +10,7 @@ internal static class ConfigProbeTestData
     public static NodeConfig Node(string id = "node-a", bool withCredential = false) => new()
     {
         Id = id,
-        Endpoint = $"https://{id}.example.com/ts1",
+        Endpoint = $"https://{id}.example.com/lingran",
         ServerName = $"{id}.example.com",
         Credential = withCredential
             ? new SecretReference(SecretReferenceKind.Environment, new SecretValue(SyntheticHandle))
@@ -70,14 +70,14 @@ internal static class ConfigProbeTestData
         ClientConfig client,
         FakeIpPlanFacts? fakeIp = null,
         EncryptedDnsFacts? encryptedDns = null,
-        Ts1AuthFacts? ts1Auth = null,
+        LingranAuthFacts? lingranAuth = null,
         LocalPortsAclFacts? localPortsAcl = null,
         SystemProxyFacts? systemProxy = null) => new()
     {
         Client = client,
         FakeIp = fakeIp ?? new FakeIpPlanFacts(),
         EncryptedDns = encryptedDns ?? new EncryptedDnsFacts(),
-        Ts1Auth = ts1Auth ?? new Ts1AuthFacts(),
+        LingranAuth = lingranAuth ?? new LingranAuthFacts(),
         LocalPortsAcl = localPortsAcl ?? new LocalPortsAclFacts(),
         SystemProxy = systemProxy ?? new SystemProxyFacts(),
     };
@@ -97,7 +97,7 @@ internal static class ConfigProbeTestData
                 AllBootstrapsResolved = true,
                 PlaintextFallbackObserved = false,
             },
-            new Ts1AuthFacts
+            new LingranAuthFacts
             {
                 CertificateMatchesConfiguredIdentity = true,
                 AuthenticationMaterialValid = true,

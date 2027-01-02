@@ -24,7 +24,7 @@ public sealed class FastTcpRawExitSessionTests
     private static readonly IPEndPoint ServerEndPoint = new(IPAddress.Parse("10.77.0.2"), 18443);
     private static readonly IPAddress ClientAddress = IPAddress.Parse("10.77.0.1");
 
-    private sealed class IssueBootstrapHandler(FakeTcpBootstrapTokenAuthority authority, int targetPort) : HttpMessageHandler
+    private sealed class IssueBootstrapHandler(FastTcpBootstrapTokenAuthority authority, int targetPort) : HttpMessageHandler
     {
         private int _requests;
         public int Requests => Volatile.Read(ref _requests);
@@ -32,7 +32,7 @@ public sealed class FastTcpRawExitSessionTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _requests);
-            FakeTcpBootstrapTokenIssueResult issued = authority.Issue(ClientAddress, targetPort);
+            FastTcpBootstrapTokenIssueResult issued = authority.Issue(ClientAddress, targetPort);
             string json = $"{{\"token\":\"{issued.Ticket!.Token}\",\"expiresAt\":\"{issued.Ticket.ExpiresAt:O}\",\"targetPort\":{targetPort}}}";
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -43,18 +43,18 @@ public sealed class FastTcpRawExitSessionTests
         }
     }
 
-    private sealed class HoldingCoverBackend : IFakeTcpCoverBackend
+    private sealed class HoldingCoverBackend : IFastTcpCoverBackend
     {
         private int _connections;
         public int Connections => Volatile.Read(ref _connections);
 
-        public ValueTask<IFakeTcpCoverConnection> ConnectAsync(FakeTcpCoverConnectRequest request, CancellationToken cancellationToken = default)
+        public ValueTask<IFastTcpCoverConnection> ConnectAsync(FastTcpCoverConnectRequest request, CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _connections);
-            return ValueTask.FromResult<IFakeTcpCoverConnection>(new HoldingConnection(cancellationToken));
+            return ValueTask.FromResult<IFastTcpCoverConnection>(new HoldingConnection(cancellationToken));
         }
 
-        private sealed class HoldingConnection : IFakeTcpCoverConnection
+        private sealed class HoldingConnection : IFastTcpCoverConnection
         {
             private readonly CancellationToken _lifetimeToken;
             public HoldingConnection(CancellationToken lifetimeToken) => _lifetimeToken = lifetimeToken;
@@ -135,7 +135,7 @@ public sealed class FastTcpRawExitSessionTests
     }
 
     [Fact]
-    public async Task RawExitSession_ConfiguresFromClientHostBootstrap_OpensTwoTls13Ts1qFlowsWithFreshTokens()
+    public async Task RawExitSession_ConfiguresFromClientHostBootstrap_OpensTwoTls13AdmissionFlowsWithFreshTokens()
     {
         using var pki = CreatePkiHolder(CreatePki());
         var bearerStore = new InMemoryBearerTokenStore();
@@ -143,10 +143,10 @@ public sealed class FastTcpRawExitSessionTests
         using IssuedBearerToken issued = await tokens.IssueAsync("raw-exit-host", TimeSpan.FromMinutes(10));
         string bearer = issued.RevealSecret();
         byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
-        var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        var authority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
         var coverBackend = new HoldingCoverBackend();
-        FakeTcpAppearanceServerOptions serverAppearance = FakeTcpAppearancePublicProfile.CreateServerOptions(
-            ServerEndPoint, admissionKey, coverBackend, FakeTcpAppearanceOsTemplate.Linux, bootstrapTokens: authority);
+        FastTcpAppearanceServerOptions serverAppearance = FastTcpAppearancePublicProfile.CreateServerOptions(
+            ServerEndPoint, admissionKey, coverBackend, FastTcpAppearanceOsTemplate.Linux, bootstrapTokens: authority);
         ProtocolConfig BuildProtocol(int symbolBytes) => new()
         {
             K = 16, SymbolBytes = symbolBytes, MtuBytes = 1500, AdaptiveMaxBaseParityRows = 8,
@@ -706,7 +706,7 @@ public sealed class FastTcpRawExitSessionTests
         private readonly List<TunnelSessionServer> _servers = [];
         public required PkiHolder Pki { get; init; }
         public required IssueBootstrapHandler Handler { get; init; }
-        public required FakeTcpBootstrapTokenAuthority Authority { get; init; }
+        public required FastTcpBootstrapTokenAuthority Authority { get; init; }
         public required IssuedBearerToken Issued { get; init; }
         public IssuedBearerToken? OtherIssued { get; init; }
         public required FastTcpRawListener Listener { get; init; }
@@ -729,10 +729,10 @@ public sealed class FastTcpRawExitSessionTests
                 bearer = otherIssued.RevealSecret();
             }
             byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
-            var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+            var authority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
             var coverBackend = new HoldingCoverBackend();
-            FakeTcpAppearanceServerOptions serverAppearance = FakeTcpAppearancePublicProfile.CreateServerOptions(
-                ServerEndPoint, admissionKey, coverBackend, FakeTcpAppearanceOsTemplate.Linux, bootstrapTokens: authority);
+            FastTcpAppearanceServerOptions serverAppearance = FastTcpAppearancePublicProfile.CreateServerOptions(
+                ServerEndPoint, admissionKey, coverBackend, FastTcpAppearanceOsTemplate.Linux, bootstrapTokens: authority);
             ProtocolConfig serverProtocol = serverAppearance.CreateSessionProtocolConfig(symbolBytes =>
                 FastTcpRawExitSession.CreateRawProtocol(symbolBytes, serverAppearance.MtuBytes, FastTcpRawProtocolProfile.LossyWan));
             var network = new InMemoryFastTcpPacketNetwork();
@@ -749,7 +749,7 @@ public sealed class FastTcpRawExitSessionTests
                 LocalAddress = ClientAddress,
                 ServerEndPoint = ServerEndPoint,
                 AdmissionKey = admissionKey,
-                OsTemplate = FakeTcpAppearanceOsTemplate.Linux,
+                OsTemplate = FastTcpAppearanceOsTemplate.Linux,
             };
             FastTcpRawExitSession? exit = null;
             try

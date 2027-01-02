@@ -96,10 +96,21 @@ public sealed class TlsTcpFlowWindowOverrideTests
         Assert.Equal(defaultFlows, TlsTcpFlowTuning.ServerMaxConcurrentFlows(defaultFlows, low, false, out bool lowServerCapped));
         Assert.False(lowServerCapped);
 
-        var off = Env((TunnelLinkTuningPolicy.ProbeVariable, "500"));
+        var off = Env((TunnelLinkTuningPolicy.AutoVariable, "0"), (TunnelLinkTuningPolicy.ProbeVariable, "500"));
         Assert.Equal(defaultWindow, TlsTcpFlowTuning.FlowReceiveWindowBytes(defaultWindow, off, false, out _));
         Assert.Equal(defaultFlows, TlsTcpFlowTuning.MaxConcurrentFlows(defaultFlows, off, false, out _));
         Assert.Equal(defaultFlows, TlsTcpFlowTuning.ServerMaxConcurrentFlows(defaultFlows, off, false, out _));
+
+        // Auto mode is on by default; a valid high probe selects the high-bandwidth windows, while a missing
+        // probe keeps the single-carrier/default tuning.
+        var defaultAuto = Env((TunnelLinkTuningPolicy.ProbeVariable, "500"));
+        Assert.Equal(autoWindow, TlsTcpFlowTuning.FlowReceiveWindowBytes(defaultWindow, defaultAuto, false, out bool defaultWindowOverridden));
+        Assert.True(defaultWindowOverridden);
+        Assert.Equal(8, TlsTcpFlowTuning.MaxConcurrentFlows(defaultFlows, defaultAuto, false, out bool defaultFlowsOverridden));
+        Assert.True(defaultFlowsOverridden);
+        var noProbe = Env();
+        Assert.Equal(defaultWindow, TlsTcpFlowTuning.FlowReceiveWindowBytes(defaultWindow, noProbe, false, out _));
+        Assert.Equal(defaultFlows, TlsTcpFlowTuning.MaxConcurrentFlows(defaultFlows, noProbe, false, out _));
 
         // Explicit manual flow-window / flow-limit overrides win over the auto tier.
         var manual = Env(

@@ -38,7 +38,6 @@ public enum CarrierDocumentError
 public sealed record CarrierDocumentState(
     QuicStreamProfile Profile,
     QuicStreamTlsBackend TlsBackend,
-    QuicStreamLookProfile LookProfile,
     bool? TcpFallback,
     int TlsTcpFlowWindowBytes,
     bool FastTcpRawConfigured,
@@ -61,8 +60,8 @@ public sealed record CarrierDocumentState(
     bool EnableTcpTimestamps,
     FastTcpRawProtocolProfile ProtocolProfile)
 {
-    /// <summary>Mirrors Config: tcpFallback omitted means enabled for streamCoreV1 only.</summary>
-    public bool TcpFallbackEnabled => Profile == QuicStreamProfile.StreamCoreV1 && (TcpFallback ?? true);
+    /// <summary>Mirrors Config: tcpFallback omitted means enabled for streamCore only.</summary>
+    public bool TcpFallbackEnabled => Profile == QuicStreamProfile.StreamCore && (TcpFallback ?? true);
 
     /// <summary>Mirrors the Config tri-state FastTCP semantics for documentation and preview.</summary>
     public FastTcpMode FastTcpMode
@@ -196,16 +195,15 @@ public static class CarrierSettingsDocument
     private static bool TryReadQuic(JsonObject quic, out CarrierDocumentState? state)
     {
         state = null;
-        QuicStreamProfile profile = QuicStreamProfile.StreamCoreV1;
+        QuicStreamProfile profile = QuicStreamProfile.StreamCore;
         if (!TryString(quic, "profile", allowNull: false, out string? profileText))
             return false;
         if (profileText is not null)
         {
             profile = profileText switch
             {
-                "streamCoreV1" => QuicStreamProfile.StreamCoreV1,
-                "tlsTcpV1" => QuicStreamProfile.TlsTcpV1,
-                "http3Exit" => QuicStreamProfile.Http3Exit,
+                "streamCore" => QuicStreamProfile.StreamCore,
+                "tlsTcp" => QuicStreamProfile.TlsTcp,
                 _ => (QuicStreamProfile)(-1),
             };
             if (!Enum.IsDefined(profile))
@@ -228,20 +226,6 @@ public static class CarrierSettingsDocument
                 return false;
         }
 
-        QuicStreamLookProfile lookProfile = QuicStreamLookProfile.Default;
-        if (!TryString(quic, "lookProfile", allowNull: false, out string? lookText))
-            return false;
-        if (lookText is not null)
-        {
-            lookProfile = lookText switch
-            {
-                "default" => QuicStreamLookProfile.Default,
-                "u2Look" => QuicStreamLookProfile.U2Look,
-                _ => (QuicStreamLookProfile)(-1),
-            };
-            if (!Enum.IsDefined(lookProfile))
-                return false;
-        }
 
         if (!TryBool(quic, "tcpFallback", out bool? tcpFallback))
             return false;
@@ -341,7 +325,6 @@ public static class CarrierSettingsDocument
         state = new CarrierDocumentState(
             profile,
             tlsBackend,
-            lookProfile,
             tcpFallback,
             windowBytes ?? ConfigDefaults.TlsTcpFlowWindowBytes,
             raw is not null,

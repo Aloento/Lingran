@@ -68,6 +68,15 @@ public interface IEntryUdpFlow : IAsyncDisposable
     ValueTask<EntryDatagram?> ReceiveAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>An ICMP or ICMPv6 echo flow bound to one remote destination by an `IClientHost`.</summary>
+public interface IEntryIcmpFlow : IAsyncDisposable
+{
+    /// <summary>Sends one echo payload and waits for the matching reply; null means no reply arrived in time.</summary>
+    /// <param name="payload">Echo payload without the eight-byte echo header.</param>
+    /// <param name="cancellationToken">Cancels the pending echo.</param>
+    ValueTask<ReadOnlyMemory<byte>?> EchoAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default);
+}
+
 /// <summary>
 /// Optional capability for an in-process UDP flow whose transport can resume a receive continuation on the
 /// thread that delivers the datagram. The consumer's continuation must therefore never block or synchronously

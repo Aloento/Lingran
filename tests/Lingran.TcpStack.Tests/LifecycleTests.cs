@@ -68,7 +68,7 @@ public sealed class LifecycleTests
     public async Task DisposeAsync_StopsActiveFlow_CleansItsStreams_ThenDisposesListenerAndStack()
     {
         FakeLog log = new();
-        FakeTcpStack stack = new(log);
+        TestTcpStack stack = new(log);
         RecordingSink sink = new();
         DuplexStreamPair clientPair = DuplexStreamPair.Create();
         DuplexStreamPair upstreamPair = DuplexStreamPair.Create();
@@ -86,7 +86,7 @@ public sealed class LifecycleTests
         try
         {
             await stack.Listener.Accepting.WithTimeout("the direct accept loop to start");
-            FakeTcpClient client = new(clientPair.A, TestEndpoints.Destination, TestEndpoints.Source, log, "flow-client");
+            TestTcpClient client = new(clientPair.A, TestEndpoints.Destination, TestEndpoints.Source, log, "flow-client");
             stack.Listener.Enqueue(client);
             await handlerEntered.Task.WithTimeout("the handler to be entered");
             await TestTimeout.UntilAsync(

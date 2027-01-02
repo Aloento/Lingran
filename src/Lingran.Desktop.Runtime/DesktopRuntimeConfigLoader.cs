@@ -84,9 +84,15 @@ internal static class DesktopRuntimeConfigLoader
         if (config.SystemProxy.Enabled)
             diagnostics.Add(new DesktopRuntimeDiagnostic(UnsupportedCode, "$.systemProxy.enabled",
                 "System proxy is not supported by the desktop runtime. No system setting is read or changed."));
-        if (config.Tun.Mode != TunMode.Disabled || config.Tun.IncludeIpv6 || config.Tun.Routes.Length != 0)
-            diagnostics.Add(new DesktopRuntimeDiagnostic(UnsupportedCode, "$.tun",
-                "TUN capture is not wired to this runtime. The TUN section must be disabled and empty."));
+        if (config.Tun.Mode != TunMode.Disabled)
+        {
+            if (options.EnableSystemDns)
+                diagnostics.Add(new DesktopRuntimeDiagnostic(DesktopTunRuntime.SystemDnsConflictCode, "$.tun",
+                    DesktopTunRuntime.SystemDnsConflictMessage));
+            DesktopRuntimeDiagnostic? tunOptions = DesktopTunRuntime.ValidateOptions(options);
+            if (tunOptions is not null)
+                diagnostics.Add(tunOptions);
+        }
         if (config.LanShare.Enabled)
             diagnostics.Add(new DesktopRuntimeDiagnostic(UnsupportedCode, "$.lanShare.enabled",
                 "LAN sharing is not supported. The local entry is loopback only."));
@@ -102,7 +108,8 @@ internal static class DesktopRuntimeConfigLoader
             return new DesktopConfigLoadResult(null, diagnostics);
 
         ClientConfig hostConfig = config.Dns.Mode == DnsMode.Custom ? config with { Dns = new DnsConfig() } : config;
-        hostConfig = hostConfig with { SystemProxy = new SystemProxyConfig { Enabled = false } };
+        // The host-plan mapper rejects capture it cannot own; the desktop runtime starts ProxyTunHost separately from the original Tun config.
+        hostConfig = hostConfig with { SystemProxy = new SystemProxyConfig { Enabled = false }, Tun = new TunConfig() };
         ClientHostConfigResult mapped = ClientHostConfigLoader.FromClientConfig(hostConfig);
         if (!mapped.IsValid)
             return new DesktopConfigLoadResult(null, mapped.Diagnostics.Select(ToRuntimeDiagnostic).ToArray());
@@ -161,9 +168,16 @@ internal static class DesktopRuntimeConfigLoader
             UsesCustomDns = config.Dns.Mode == DnsMode.Custom,
             HasPolicyRules = plan.Rules.Count != 0,
             Carrier = DesktopRuntimeCarrierPlan.From(config.QuicStream),
+            TunMode = config.Tun.Mode,
+            TunIncludeIpv6 = config.Tun.IncludeIpv6,
+            TunRoutes = config.Tun.Routes.ToArray(),
         };
+        IReadOnlyList<DesktopRuntimeDiagnostic> systemDnsWarnings = DesktopSystemDns.ValidateForLoad(config.Dns, frozen);
+        IReadOnlyList<DesktopRuntimeDiagnostic> warnings = built.Warnings.Count == 0
+            ? systemDnsWarnings
+            : systemDnsWarnings.Count == 0 ? built.Warnings : [.. built.Warnings, .. systemDnsWarnings];
         return new DesktopConfigLoadResult(
-            new DesktopLoadedConfig(config, plan, built.Snapshot!, summary, frozen, built.Warnings),
+            new DesktopLoadedConfig(config, plan, built.Snapshot!, summary, frozen, warnings),
             []);
     }
 

@@ -5,7 +5,7 @@ using Lingran.Mobile.iOS.Core;
 namespace Lingran.Mobile.iOS.Platforms.Ios;
 
 /// <summary>
-/// Production app-side controller: validates the shared App Group L3 configuration, installs a
+/// Production app-side controller: validates the shared App Group VPN configuration, installs a
 /// NETunnelProviderManager pointing at the packet-tunnel extension, and starts/stops its session.
 /// The extension process independently loads the same config, trust roots and secret files from the
 /// App Group container. No server address, trust root or credential is fabricated in code.
@@ -62,7 +62,7 @@ public sealed class IosVpnProviderController : IIosVpnController
         var protocol = new NETunnelProviderProtocol
         {
             ProviderBundleIdentifier = ProviderBundleIdentifier,
-            ServerAddress = "lingran-l3",
+            ServerAddress = "lingran-vpn",
         };
         // Full capture opts into include-all-networks + enforced routes (no fallback outside the
         // tunnel); split capture keeps NetworkExtension's split-routing behavior.
@@ -71,9 +71,9 @@ public sealed class IosVpnProviderController : IIosVpnController
             protocol.ExcludeLocalNetworks = excludeLocalNetworks;
         if (bypassGuard.EnforceRoutes is bool enforceRoutes && OperatingSystem.IsIOSVersionAtLeast(16, 4))
             protocol.EnforceRoutes = enforceRoutes;
-        protocol.ProviderConfiguration = new NSDictionary<NSString, NSObject>(new NSString("l3"), new NSString("v1"));
+        protocol.ProviderConfiguration = new NSDictionary<NSString, NSObject>(new NSString("vpn"), new NSString("v1"));
         manager.ProtocolConfiguration = protocol;
-        manager.LocalizedDescription = "Lingran L3";
+        manager.LocalizedDescription = "Lingran VPN";
         manager.Enabled = true;
         manager.OnDemandEnabled = false;
         await manager.SaveToPreferencesAsync().WaitAsync(cancellationToken).ConfigureAwait(false);

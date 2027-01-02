@@ -9,6 +9,7 @@ public enum DropReason : byte
     Ipv6Disabled = 3,
     Protected = 4,
     UnsupportedProtocol = 5,
+    /// <summary>Non-echo ICMP or an echo request that could not be answered.</summary>
     Icmp = 6,
     DnsFailed = 7,
     DnsUnavailable = 8,
@@ -54,6 +55,11 @@ public readonly struct PipelineSnapshot
     public long TcpDelegated { get; init; }
     public long TcpReplyPackets { get; init; }
     public long UdpForwarded { get; init; }
+    public long IcmpEchoRequests { get; init; }
+    public long IcmpForwarded { get; init; }
+    public long IcmpReplied { get; init; }
+    public long IcmpEchoDropped { get; init; }
+    public long IcmpEchoTimedOut { get; init; }
     public long DeviceReadErrors { get; init; }
 }
 
@@ -71,6 +77,11 @@ public sealed class TunPipelineCounters
     private long _tcpDelegated;
     private long _tcpReplyPackets;
     private long _udpForwarded;
+    private long _icmpEchoRequests;
+    private long _icmpForwarded;
+    private long _icmpReplied;
+    private long _icmpEchoDropped;
+    private long _icmpEchoTimedOut;
     private long _deviceReadErrors;
     private readonly long[] _drops = new long[ReasonCount];
 
@@ -92,6 +103,11 @@ public sealed class TunPipelineCounters
     internal void RecordTcpDelegated() => Interlocked.Increment(ref _tcpDelegated);
     internal void RecordTcpReplyPacket() => Interlocked.Increment(ref _tcpReplyPackets);
     internal void RecordUdpForwarded() => Interlocked.Increment(ref _udpForwarded);
+    internal void RecordIcmpEchoRequest() => Interlocked.Increment(ref _icmpEchoRequests);
+    internal void RecordIcmpForwarded() => Interlocked.Increment(ref _icmpForwarded);
+    internal void RecordIcmpReplied() => Interlocked.Increment(ref _icmpReplied);
+    internal void RecordIcmpEchoDropped() => Interlocked.Increment(ref _icmpEchoDropped);
+    internal void RecordIcmpEchoTimedOut() => Interlocked.Increment(ref _icmpEchoTimedOut);
     internal void RecordDeviceReadError() => Interlocked.Increment(ref _deviceReadErrors);
 
     /// <summary>Current count for one drop reason.</summary>
@@ -141,6 +157,11 @@ public sealed class TunPipelineCounters
             TcpDelegated = Interlocked.Read(ref _tcpDelegated),
             TcpReplyPackets = Interlocked.Read(ref _tcpReplyPackets),
             UdpForwarded = Interlocked.Read(ref _udpForwarded),
+            IcmpEchoRequests = Interlocked.Read(ref _icmpEchoRequests),
+            IcmpForwarded = Interlocked.Read(ref _icmpForwarded),
+            IcmpReplied = Interlocked.Read(ref _icmpReplied),
+            IcmpEchoDropped = Interlocked.Read(ref _icmpEchoDropped),
+            IcmpEchoTimedOut = Interlocked.Read(ref _icmpEchoTimedOut),
             DeviceReadErrors = Interlocked.Read(ref _deviceReadErrors),
         };
     }
@@ -151,7 +172,7 @@ public sealed class TunPipelineOptions
     /// <summary>Read buffer size; must be between 40 and <see cref="IpPacketCodec.MaxPacketLength"/>.</summary>
     public int MaxPacketLength { get; init; } = IpPacketCodec.MaxPacketLength;
     public bool VerifyIpv4HeaderChecksum { get; init; } = true;
-    /// <summary>Verify UDP/TCP checksums before routing. Disable only for devices with checksum offload.</summary>
+    /// <summary>Verify UDP/TCP/ICMP checksums before routing. Disable only for devices with checksum offload.</summary>
     public bool VerifyTransportChecksums { get; init; } = true;
     /// <summary>IPv6 is off by default; received IPv6 packets are dropped and counted.</summary>
     public bool AllowIpv6 { get; init; }
@@ -163,8 +184,10 @@ public sealed class TunPipelineOptions
     /// enforces an explicit destination allowlist should set it.
     /// </summary>
     public bool AllowProtectedDestinations { get; init; }
-    /// <summary>Hop limit for synthesized DNS replies.</summary>
+    /// <summary>Hop limit for synthesized DNS and ICMP replies.</summary>
     public byte ReplyHopLimit { get; init; } = 64;
+    /// <summary>Maximum wait for an ICMP echo transport reply before dropping the request and counting a timeout.</summary>
+    public TimeSpan IcmpEchoTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public UdpNatOptions Nat { get; init; } = new();
 
     internal void Validate()
@@ -172,6 +195,8 @@ public sealed class TunPipelineOptions
         if (MaxPacketLength < IpPacketCodec.MinIPv6HeaderLength || MaxPacketLength > IpPacketCodec.MaxPacketLength)
             throw new ArgumentOutOfRangeException(nameof(MaxPacketLength), $"MaxPacketLength must be in {IpPacketCodec.MinIPv6HeaderLength}..{IpPacketCodec.MaxPacketLength}.");
         if (ReplyHopLimit == 0) throw new ArgumentOutOfRangeException(nameof(ReplyHopLimit), "ReplyHopLimit must be 1..255.");
+        if (IcmpEchoTimeout <= TimeSpan.Zero || IcmpEchoTimeout.TotalMilliseconds > uint.MaxValue - 1)
+            throw new ArgumentOutOfRangeException(nameof(IcmpEchoTimeout), "IcmpEchoTimeout must be positive and fit the platform timer range.");
         ArgumentNullException.ThrowIfNull(Nat);
     }
 }

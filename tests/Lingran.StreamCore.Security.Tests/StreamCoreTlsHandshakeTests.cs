@@ -143,7 +143,7 @@ public sealed class StreamCoreTlsHandshakeTests
                 Assert.Equal(SslProtocols.Tls13, server.SslProtocol);
                 Assert.Equal(StreamCoreTlsProtocol.Alpn, client.NegotiatedApplicationProtocol);
                 Assert.Equal(StreamCoreTlsProtocol.Alpn, server.NegotiatedApplicationProtocol);
-                Assert.Equal("ts1-streamcore/1", client.NegotiatedApplicationProtocol.ToString());
+                Assert.Equal("h3", client.NegotiatedApplicationProtocol.ToString());
                 Assert.True(client.IsAuthenticated);
                 Assert.True(server.IsAuthenticated);
                 Assert.Null(client.Identity);
@@ -562,7 +562,7 @@ public sealed class StreamCoreTlsHandshakeTests
     }
 
     [Fact]
-    public async Task TLS13_in_TLS_TS1Q_admission_rejects_wrong_expired_and_revoked_tokens()
+    public async Task TLS13_in_TLS_admission_rejects_wrong_expired_and_revoked_tokens()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
 
@@ -606,7 +606,7 @@ public sealed class StreamCoreTlsHandshakeTests
     }
 
     [Fact]
-    public async Task TLS13_admission_times_out_when_the_TLS_peer_never_answers_TS1Q()
+    public async Task TLS13_admission_times_out_when_the_TLS_peer_never_answers_admission()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
         (InMemoryTlsCarrier clientCarrier, InMemoryTlsCarrier serverCarrier) = TlsTestPair.Create();
@@ -640,7 +640,7 @@ public sealed class StreamCoreTlsHandshakeTests
     }
 
     [Fact]
-    public async Task TLS13_server_admission_times_out_when_client_never_sends_TS1Q()
+    public async Task TLS13_server_admission_times_out_when_client_never_sends_admission()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
         (BearerTokenService service, _) = TestTokens.CreateService();
@@ -681,9 +681,9 @@ public sealed class StreamCoreTlsHandshakeTests
         (BearerTokenService service, _) = TestTokens.CreateService();
         byte[][] payloads =
         [
-            [0x54, 0x53, 0x31],
-            [0x42, 0x53, 0x31, 0x51, 0x01, 0x00, 0x00, 0x01, 0x41],
-            [0x54, 0x53, 0x31, 0x51, 0x01, 0x00, 0x00, 0x00],
+            [0x4C, 0x52, 0x41],
+            [0x42, 0x52, 0x41, 0x51, 0x01, 0x00, 0x00, 0x01, 0x41],
+            [0x4C, 0x52, 0x41, 0x51, 0x01, 0x00, 0x00, 0x00],
         ];
         StreamCoreTlsFailureKind[] expected =
         [
@@ -714,6 +714,74 @@ public sealed class StreamCoreTlsHandshakeTests
             await rawClient;
             StreamCoreTlsException error = Assert.IsType<StreamCoreTlsException>(serverException);
             Assert.Equal(expected[index], error.Kind);
+            Assert.Equal(1, serverCarrier.DisposeCalls);
+            await clientCarrier.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Portable_client_ClientHello_offers_only_standard_h3_alpn()
+    {
+        using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
+        (BearerTokenService service, _) = TestTokens.CreateService();
+        var (token, issued) = await TestTokens.IssueAsync(service, "alpn-client");
+        using (issued)
+        {
+            InMemoryDuplexStreamPair pair = InMemoryDuplexStreamPair.Create();
+            var recording = new RecordingClientStream(pair.Left);
+            var clientCarrier = new InMemoryTlsCarrier(pair.Left, recording);
+            var serverCarrier = new InMemoryTlsCarrier(pair.Right);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var clientOptions = new StreamCoreTlsClientOptions
+            {
+                TargetHost = "localhost",
+                TrustRoots = bundle.Roots(),
+                BearerToken = token,
+                TlsBackend = StreamCoreTlsBackend.Portable,
+            };
+            Task<StreamCoreTlsSession> clientTask = StreamCoreTlsSecurity.AuthenticateAsClientAsync(clientCarrier, clientOptions, timeout.Token);
+            Task<StreamCoreTlsSession> serverTask = StreamCoreTlsSecurity.AuthenticateAsServerAsync(serverCarrier, ServerOptions(bundle, service), timeout.Token);
+            StreamCoreTlsSession client = await clientTask.WaitAsync(timeout.Token);
+            StreamCoreTlsSession server = await serverTask.WaitAsync(timeout.Token);
+            try
+            {
+                string[] offered = ClientHelloAlpnReader.Read(recording.RecordedBytes);
+                Assert.Equal(new[] { "h3" }, offered);
+                Assert.Equal("h3", client.NegotiatedApplicationProtocol.ToString());
+                Assert.Equal("h3", server.NegotiatedApplicationProtocol.ToString());
+            }
+            finally
+            {
+                await client.DisposeAsync();
+                await server.DisposeAsync();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task StreamCore_server_rejects_clients_offering_other_alpn()
+    {
+        using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
+        (BearerTokenService service, _) = TestTokens.CreateService();
+        foreach (string offeredAlpn in new[] { "ftp", "h2" })
+        {
+            (InMemoryTlsCarrier clientCarrier, InMemoryTlsCarrier serverCarrier) = TlsTestPair.Create();
+            Task<Exception?> rawClient = CaptureFailureAsync(async () =>
+            {
+                using Stream ssl = await PortableTls13.ConnectAsync(clientCarrier.Stream, new PortableTls13ClientOptions
+                {
+                    TargetHost = bundle.Hostname,
+                    TrustRoots = [bundle.Root],
+                    AlpnProtocol = offeredAlpn,
+                    HandshakeTimeout = TimeSpan.FromSeconds(20),
+                });
+            });
+            Task<StreamCoreTlsSession> serverTask = StreamCoreTlsSecurity.AuthenticateAsServerAsync(serverCarrier, ServerOptions(bundle, service));
+            Exception? serverException = await CaptureSessionFailureAsync(() => serverTask);
+            StreamCoreTlsException error = Assert.IsType<StreamCoreTlsException>(serverException);
+            Assert.Equal(StreamCoreTlsFailureKind.AlpnMismatch, error.Kind);
+            Assert.Contains("h3", error.Message, StringComparison.Ordinal);
+            Assert.NotNull(await rawClient);
             Assert.Equal(1, serverCarrier.DisposeCalls);
             await clientCarrier.DisposeAsync();
         }

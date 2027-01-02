@@ -5,9 +5,9 @@ using Lingran.StreamCore.Security;
 
 namespace Lingran.FastTcp.Raw;
 
-/// <summary>One authenticated raw-carrier session: TLS 1.3 + TS1Q over a StreamCore session on appearance transport.</summary>
+/// <summary>One authenticated raw-carrier session: TLS 1.3 + admission over a StreamCore session on appearance transport.</summary>
 public sealed record FastTcpRawTlsClientSession(
-    StreamCoreTlsSession Session, FakeTcpAppearanceSessionTransport AppearanceTransport) : IAsyncDisposable
+    StreamCoreTlsSession Session, FastTcpAppearanceSessionTransport AppearanceTransport) : IAsyncDisposable
 {
     public Stream Stream => Session.Stream;
     public IPEndPoint LocalEndPoint => AppearanceTransport.LocalEndPoint;
@@ -17,7 +17,7 @@ public sealed record FastTcpRawTlsClientSession(
 
 /// <summary>One server-side authenticated raw-listener session.</summary>
 public sealed record FastTcpRawTlsServerSession(
-    StreamCoreTlsSession Session, FakeTcpAppearanceSessionTransport AppearanceTransport,
+    StreamCoreTlsSession Session, FastTcpAppearanceSessionTransport AppearanceTransport,
     IPEndPoint RemoteEndPoint, IPEndPoint LocalEndPoint) : IAsyncDisposable
 {
     public Stream Stream => Session.Stream;
@@ -25,15 +25,15 @@ public sealed record FastTcpRawTlsServerSession(
 }
 
 /// <summary>
-/// TLS 1.3/TS1Q composition for raw FastTCP carriers. Lives in Lingran.StreamCore.Security so the FastTcp
+/// TLS 1.3/admission composition for raw FastTCP carriers. Lives in Lingran.StreamCore.Security so the FastTcp
 /// appearance/raw layer does not depend on Auth or the TLS stack (Auth references FastTcp).
 /// </summary>
 public static class FastTcpRawTlsExtensions
 {
     /// <summary>
-    /// Opens an appearance transport and completes the StreamCore cookie handshake, TLS 1.3 authentication and TS1Q
+    /// Opens an appearance transport and completes the StreamCore cookie handshake, TLS 1.3 authentication and StreamCore admission
     /// admission. When record look is enabled the caller must supply a ProtocolConfig sized through
-    /// <see cref="FakeTcpAppearanceClientOptions.CreateSessionProtocolConfig"/>; an oversized symbol budget is rejected
+    /// <see cref="FastTcpAppearanceClientOptions.CreateSessionProtocolConfig"/>; an oversized symbol budget is rejected
     /// before any SYN is emitted.
     /// </summary>
     public static async Task<FastTcpRawTlsClientSession> ConnectTlsAsync(this FastTcpRawCarrier carrier,
@@ -45,11 +45,11 @@ public static class FastTcpRawTlsExtensions
         {
             if (tlsOptions.ProtocolConfig is null)
                 throw new ArgumentException("StreamCoreTlsClientOptions.ProtocolConfig is required when the TLS record look is enabled; build it with CreateSessionProtocolConfig so it fits the MTU geometry.", nameof(tlsOptions));
-            FakeTcpStreamCoreGeometry.ValidateForRecordLook(tlsOptions.ProtocolConfig,
+            FastTcpStreamCoreGeometry.ValidateForRecordLook(tlsOptions.ProtocolConfig,
                 carrier.Options.LocalAddress.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6,
                 carrier.Options.EnableTcpTimestamps, carrier.Options.MtuBytes);
         }
-        FakeTcpAppearanceSessionTransport transport = await carrier.ConnectAsync(localPort, cancellationToken).ConfigureAwait(false);
+        FastTcpAppearanceSessionTransport transport = await carrier.ConnectAsync(localPort, cancellationToken).ConfigureAwait(false);
         StreamCoreTlsSession session;
         try
         {
@@ -64,7 +64,7 @@ public static class FastTcpRawTlsExtensions
     }
 
     /// <summary>
-    /// Accepts the next StreamCore session and completes TLS 1.3 server authentication and TS1Q bearer admission.
+    /// Accepts the next StreamCore session and completes TLS 1.3 server authentication and StreamCore bearer admission.
     /// With TLS record look enabled the supplied ProtocolConfig is geometry-checked; a missing or oversized config is
     /// rejected before the transport is consumed. Ownership of accepted transports is transferred to the TLS session.
     /// </summary>
@@ -77,11 +77,11 @@ public static class FastTcpRawTlsExtensions
         {
             if (tlsOptions.ProtocolConfig is null)
                 throw new ArgumentException("StreamCoreTlsServerOptions.ProtocolConfig is required when the TLS record look is enabled; build it with CreateSessionProtocolConfig so it fits the MTU geometry.", nameof(tlsOptions));
-            FakeTcpStreamCoreGeometry.ValidateForRecordLook(tlsOptions.ProtocolConfig,
+            FastTcpStreamCoreGeometry.ValidateForRecordLook(tlsOptions.ProtocolConfig,
                 listener.Options.ListenEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6,
                 listener.Options.EnableTcpTimestamps, listener.Options.MtuBytes);
         }
-        FakeTcpStreamCoreAcceptedSession accepted = await listener.AcceptAsync(cancellationToken).ConfigureAwait(false);
+        FastTcpStreamCoreAcceptedSession accepted = await listener.AcceptAsync(cancellationToken).ConfigureAwait(false);
         StreamCoreTlsSession session;
         try
         {

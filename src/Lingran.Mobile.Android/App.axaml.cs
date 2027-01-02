@@ -8,6 +8,9 @@ using Lingran.Desktop.Core.State;
 using Lingran.Desktop.Core.ViewModels;
 using Lingran.Mobile.Android.Platforms.Android;
 using Lingran.Mobile.Android.Views;
+using Lingran.Mobile.Core.Configuration;
+using Lingran.Mobile.Core.Import;
+using Lingran.Mobile.Core.L3;
 
 namespace Lingran.Mobile.Android;
 
@@ -26,7 +29,7 @@ public partial class App : Avalonia.Application
             DesktopShellServices services = DesktopShellServices.CreateLocal(
                 localizer, snapshotDirectory, dispatcher: new AndroidUiDispatcher());
             var shell = new MainWindowViewModel(services);
-            _shell = new AndroidShellViewModel(shell, localizer);
+            _shell = new AndroidShellViewModel(shell, localizer, CreateImportStore());
             singleView.MainView = new MobileShellView { DataContext = _shell };
             ApplyAppearance(shell.Appearance.Preference);
             shell.Appearance.PreferenceChanged += (_, _) => ApplyAppearance(shell.Appearance.Preference);
@@ -53,5 +56,20 @@ public partial class App : Avalonia.Application
         return string.IsNullOrWhiteSpace(files)
             ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
             : files;
+    }
+
+    private static MobileConfigImportStore? CreateImportStore()
+    {
+        try
+        {
+            string directory = AndroidL3ClientRuntime.ConfigurationDirectory;
+            MobileClientConfigPaths paths = MobileClientConfigPaths.FromDirectory(directory);
+            return new MobileConfigImportStore(paths.ConfigPath, paths.TrustRootPath);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or NotSupportedException
+            or PathTooLongException or System.Security.SecurityException)
+        {
+            return null;
+        }
     }
 }

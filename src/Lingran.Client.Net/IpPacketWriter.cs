@@ -4,7 +4,7 @@ using System.Net.Sockets;
 namespace Lingran.Client.Net;
 
 /// <summary>
-/// Builds complete IPv4/IPv6 UDP, TCP and ICMP-unreachable packets with valid checksums.
+/// Builds complete IPv4/IPv6 UDP, TCP and ICMP echo/unreachable packets with valid checksums.
 /// Intended for tests, DNS/NAT reply construction and adapters that synthesize packets.
 /// </summary>
 public static class IpPacketWriter
@@ -180,6 +180,136 @@ public static class IpPacketWriter
         ushort checksum = TcpCodec.ComputeChecksum(source.Family, source, destinationAddress, tcp);
         BinaryPrimitives.WriteUInt16BigEndian(tcp[16..], checksum);
         return totalLength;
+    }
+
+    /// <summary>Builds an IPv4/IPv6 ICMP Echo Request (type 8 / 128, code 0) with a valid checksum.</summary>
+    public static byte[] BuildIcmpEchoRequest(
+        IpVersion version,
+        IpAddress source,
+        IpAddress destination,
+        ushort identifier,
+        ushort sequenceNumber,
+        ReadOnlySpan<byte> payload = default,
+        byte hopLimit = 64,
+        byte trafficClass = 0,
+        uint flowLabel = 0)
+    {
+        byte type = version == IpVersion.IPv4 ? IcmpCodec.EchoRequestIPv4 : IcmpCodec.EchoRequestIPv6;
+        return BuildIcmpEcho(version, source, destination, type, identifier, sequenceNumber, payload, hopLimit, trafficClass, flowLabel);
+    }
+
+    /// <summary>Writes an IPv4/IPv6 ICMP Echo Request and returns its length.</summary>
+    public static int WriteIcmpEchoRequest(
+        Span<byte> destination,
+        IpVersion version,
+        IpAddress source,
+        IpAddress destinationAddress,
+        ushort identifier,
+        ushort sequenceNumber,
+        ReadOnlySpan<byte> payload = default,
+        byte hopLimit = 64,
+        byte trafficClass = 0,
+        uint flowLabel = 0)
+    {
+        byte type = version == IpVersion.IPv4 ? IcmpCodec.EchoRequestIPv4 : IcmpCodec.EchoRequestIPv6;
+        return WriteIcmpEcho(destination, version, source, destinationAddress, type, identifier, sequenceNumber, payload, hopLimit, trafficClass, flowLabel);
+    }
+
+    /// <summary>Builds an IPv4/IPv6 ICMP Echo Reply (type 0 / 129, code 0) with a valid checksum.</summary>
+    public static byte[] BuildIcmpEchoReply(
+        IpVersion version,
+        IpAddress source,
+        IpAddress destination,
+        ushort identifier,
+        ushort sequenceNumber,
+        ReadOnlySpan<byte> payload = default,
+        byte hopLimit = 64,
+        byte trafficClass = 0,
+        uint flowLabel = 0)
+    {
+        byte type = version == IpVersion.IPv4 ? IcmpCodec.EchoReplyIPv4 : IcmpCodec.EchoReplyIPv6;
+        return BuildIcmpEcho(version, source, destination, type, identifier, sequenceNumber, payload, hopLimit, trafficClass, flowLabel);
+    }
+
+    /// <summary>Writes an IPv4/IPv6 ICMP Echo Reply and returns its length.</summary>
+    public static int WriteIcmpEchoReply(
+        Span<byte> destination,
+        IpVersion version,
+        IpAddress source,
+        IpAddress destinationAddress,
+        ushort identifier,
+        ushort sequenceNumber,
+        ReadOnlySpan<byte> payload = default,
+        byte hopLimit = 64,
+        byte trafficClass = 0,
+        uint flowLabel = 0)
+    {
+        byte type = version == IpVersion.IPv4 ? IcmpCodec.EchoReplyIPv4 : IcmpCodec.EchoReplyIPv6;
+        return WriteIcmpEcho(destination, version, source, destinationAddress, type, identifier, sequenceNumber, payload, hopLimit, trafficClass, flowLabel);
+    }
+
+    private static byte[] BuildIcmpEcho(
+        IpVersion version,
+        IpAddress source,
+        IpAddress destination,
+        byte type,
+        ushort identifier,
+        ushort sequenceNumber,
+        ReadOnlySpan<byte> payload,
+        byte hopLimit,
+        byte trafficClass,
+        uint flowLabel)
+    {
+        ValidateAddresses(version, source, destination);
+        ValidateEchoPayload(version, payload);
+        var packet = new byte[HeaderLength(version) + IcmpCodec.HeaderLength + payload.Length];
+        int written = WriteIcmpEcho(packet, version, source, destination, type, identifier, sequenceNumber, payload, hopLimit, trafficClass, flowLabel);
+        return written == packet.Length ? packet : packet[..written];
+    }
+
+    private static int WriteIcmpEcho(
+        Span<byte> destination,
+        IpVersion version,
+        IpAddress source,
+        IpAddress destinationAddress,
+        byte type,
+        ushort identifier,
+        ushort sequenceNumber,
+        ReadOnlySpan<byte> payload,
+        byte hopLimit,
+        byte trafficClass,
+        uint flowLabel)
+    {
+        ValidateAddresses(version, source, destinationAddress);
+        ValidateEchoPayload(version, payload);
+        int ipHeaderLength = HeaderLength(version);
+        int icmpLength = IcmpCodec.HeaderLength + payload.Length;
+        int totalLength = ipHeaderLength + icmpLength;
+        if (destination.Length < totalLength) throw new ArgumentException("Destination is too short for the packet.", nameof(destination));
+
+        byte protocol = version == IpVersion.IPv4 ? IpProtocol.Icmp : IpProtocol.IcmpV6;
+        if (version == IpVersion.IPv4)
+            IpPacketCodec.WriteIPv4Header(destination, source, destinationAddress, protocol, icmpLength, hopLimit, trafficClass: trafficClass);
+        else
+            IpPacketCodec.WriteIPv6Header(destination, source, destinationAddress, protocol, icmpLength, hopLimit, trafficClass, flowLabel);
+
+        Span<byte> icmp = destination.Slice(ipHeaderLength, icmpLength);
+        icmp[0] = type;
+        icmp[1] = 0;
+        icmp[2] = 0;
+        icmp[3] = 0;
+        BinaryPrimitives.WriteUInt16BigEndian(icmp[4..], identifier);
+        BinaryPrimitives.WriteUInt16BigEndian(icmp[6..], sequenceNumber);
+        if (!payload.IsEmpty) payload.CopyTo(icmp[IcmpCodec.HeaderLength..]);
+        ushort checksum = IcmpCodec.ComputeChecksum(source.Family, source, destinationAddress, icmp);
+        BinaryPrimitives.WriteUInt16BigEndian(icmp[2..], checksum);
+        return totalLength;
+    }
+
+    private static void ValidateEchoPayload(IpVersion version, ReadOnlySpan<byte> payload)
+    {
+        int maxPayload = version == IpVersion.IPv4 ? IcmpCodec.MaxEchoPayloadIPv4 : IcmpCodec.MaxEchoPayloadIPv6;
+        if (payload.Length > maxPayload) throw new ArgumentOutOfRangeException(nameof(payload), "ICMP echo payload exceeds the IP maximum.");
     }
 
     /// <summary>

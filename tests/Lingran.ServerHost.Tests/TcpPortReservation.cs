@@ -8,7 +8,7 @@ namespace Lingran.ServerHost.Tests;
 
 /// <summary>
 /// Reserves the IPv4 TCP namespace for one numeric port without listening on it.
-/// Used to keep the anti-detect probe's TCP-on-QUIC-port negative observation causal:
+/// Used to keep the probe's TCP-on-QUIC-port negative observation causal:
 /// another test's ephemeral TCP listener can otherwise claim the numeric port after a
 /// one-shot preflight check. Holding unlistened sockets makes a TCP connect fail while
 /// the host itself remains the only UDP owner.

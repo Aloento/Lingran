@@ -238,7 +238,6 @@ public sealed class FluentExperienceBindingTests
         [
             ("settings.carrier.CarrierProfileLabel", "CarrierProfileOptions", "SelectedCarrierProfile", null),
             ("settings.carrier.CarrierTlsBackendLabel", "CarrierTlsBackendOptions", "SelectedCarrierTlsBackend", "IsCarrierTlsBackendEnabled"),
-            ("settings.carrier.CarrierLookProfileLabel", "CarrierLookProfileOptions", "SelectedCarrierLookProfile", "IsCarrierLookProfileEnabled"),
             ("settings.carrier.CarrierTcpFallbackLabel", "CarrierTcpFallbackOptions", "SelectedCarrierTcpFallback", "IsCarrierTcpFallbackEnabled"),
             ("settings.carrier.CarrierFastTcpModeLabel", "CarrierFastTcpModeOptions", "SelectedCarrierFastTcpMode", "IsCarrierFastTcpModeEnabled"),
             ("settings.carrier.CarrierRawProtocolLabel", "CarrierRawProtocolOptions", "SelectedCarrierRawProtocol", null),
@@ -267,7 +266,8 @@ public sealed class FluentExperienceBindingTests
         XElement[] optionTemplates = settings.Descendants()
             .Where(element => element.Name.LocalName == "DataTemplate" && (string?)element.Attribute(Xaml + "DataType") == "pres:CarrierOption")
             .ToArray();
-        Assert.Equal(combos.Length, optionTemplates.Length);
+        // The TUN mode selector also uses the shared CarrierOption template.
+        Assert.Equal(combos.Length + 1, optionTemplates.Length);
         Assert.All(optionTemplates, template =>
             Assert.Contains(template.Descendants(), element => element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding Label}"));
 

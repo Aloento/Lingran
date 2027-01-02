@@ -10,5 +10,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Lingran.Client.Net/Lingran.Client.Net.csproj" />
+    <ProjectReference Include="../../src/Lingran.TcpStack/Lingran.TcpStack.csproj" />
   </ItemGroup>
 </Project>

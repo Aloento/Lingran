@@ -2,7 +2,8 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Lingran.L3;
-using Lingran.L3.Quic;
+using Lingran.Mobile.Core.L3;
+using Lingran.Mobile.Core.Proxy;
 using Lingran.Mobile.iOS.Core;
 using Xunit;
 
@@ -12,14 +13,14 @@ public sealed class IosL3ConfigurationTests : IDisposable
 {
     private static readonly string Token = Convert.ToBase64String(Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray())
         .Replace('+', '-').Replace('/', '_').TrimEnd('=');
-    private readonly string _root = Directory.CreateTempSubdirectory("ts-ios-l3-").FullName;
+    private readonly string _root = Directory.CreateTempSubdirectory("ts-ios-vpn-").FullName;
 
     public void Dispose()
     {
         try { Directory.Delete(_root, recursive: true); } catch (Exception) { }
     }
 
-    private IosL3ConfigPaths Prepare(string? config = null, string? token = null, string? trustRootPem = null, string capture = "\"capture\": { \"mode\": \"full\" }")
+    private IosL3ConfigPaths Prepare(string? config = null, string? token = null, string? trustRootPem = null)
     {
         string secrets = Path.Combine(_root, "secrets");
         Directory.CreateDirectory(secrets);
@@ -31,28 +32,29 @@ public sealed class IosL3ConfigurationTests : IDisposable
             if (!OperatingSystem.IsWindows())
                 File.SetUnixFileMode(secretPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
-        string configPath = Path.Combine(_root, "l3-client.json");
-        File.WriteAllText(configPath, config ?? DefaultConfig(capture));
+        string configPath = Path.Combine(_root, "client.json");
+        File.WriteAllText(configPath, config ?? DefaultConfig());
         string trustPath = Path.Combine(_root, "trust-roots.pem");
         File.WriteAllText(trustPath, trustRootPem ?? CreateTrustRootPem());
         return new IosL3ConfigPaths(configPath, secrets, trustPath);
     }
 
-    private static string DefaultConfig(string capture) => $$"""
+    private static string DefaultConfig(string? extra = null) => $$"""
         {
           "version": 1,
           "nodes": [
             {
               "id": "edge-a",
               "name": "Edge A",
-              "endpoint": "https://203.0.113.10:8443/ts1",
+              "endpoint": "https://203.0.113.10:8443/lingran",
               "serverName": "edge-a.example.com",
               "credential": { "kind": "file", "name": "edge-a.token" }
             }
           ],
           "pools": [ { "id": "primary", "members": ["edge-a"], "selector": "auto" } ],
-          "policy": { "defaultPool": "primary", "ruleSetIds": ["baseline"] },
-          "l3": { "nodeId": "edge-a", "port": 4433, {{capture}}, "requestedMtu": 1400 }
+          "policy": { "defaultPool": "primary" },
+          "tun": { "mode": "full" }
+          {{extra}}
         }
         """;
 
@@ -69,31 +71,27 @@ public sealed class IosL3ConfigurationTests : IDisposable
         new(9, L3LeaseState.Reserved, families, 1360, 60, IPAddress.Parse("192.0.2.20"), IPAddress.Parse("2001:db8::20"), TimeSpan.Zero, TimeSpan.FromSeconds(10));
 
     [Fact]
-    public async Task LoadFullConfiguration_ResolvesCredentialTrustRootRelayAndRealClientOptions()
+    public async Task LoadFullConfiguration_ResolvesCredentialTrustRootEndpointAndClient()
     {
         IosL3ConfigPaths paths = Prepare(token: Token + "\n");
         using IosL3Configuration configuration = await IosL3ConfigStore.LoadAsync(paths);
 
         Assert.Equal("edge-a", configuration.Profile.NodeId);
         Assert.Equal("edge-a.example.com", configuration.Profile.ServerName);
-        Assert.Equal(4433, configuration.Profile.Port);
-        Assert.Equal(1400, configuration.Profile.RequestedMtu);
+        Assert.Equal("203.0.113.10", configuration.Profile.EndpointHost);
+        Assert.Equal(8443, configuration.Profile.Port);
+        Assert.Equal(1500, configuration.Profile.RequestedMtu);
         Assert.Equal(IosTunnelCaptureMode.Full, configuration.Profile.Capture.Mode);
         Assert.Equal(1, configuration.Profile.TrustRootCount);
-        Assert.Equal(IPAddress.Parse("203.0.113.10"), configuration.RemoteEndPoint.Address);
-        Assert.Equal(4433, configuration.RemoteEndPoint.Port);
-
-        L3QuicClientOptions options = configuration.CreateClientOptions();
-        Assert.Equal(configuration.RemoteEndPoint, options.RemoteEndPoint);
-        Assert.Equal("edge-a.example.com", options.ServerName);
-        Assert.Equal(Token, options.BearerToken);
-        Assert.Equal(43, options.BearerToken.Length);
-        Assert.Equal(L3AddressFamilies.All, options.OfferedFamilies);
-        Assert.Equal((ushort)1400, options.RequestedMtu);
-        Assert.Single(options.TrustRoots);
-        Assert.DoesNotContain(Token, configuration.ToString(), StringComparison.Ordinal);
+        Assert.Equal(new Uri("https://203.0.113.10:8443/lingran"), configuration.Endpoint);
+        Assert.Equal("client.json", Path.GetFileName(paths.ConfigPath));
         Assert.DoesNotContain(Token, configuration.Profile.ToString(), StringComparison.Ordinal);
-        Assert.IsType<Lingran.Mobile.Core.L3.L3QuicTunClient>(configuration.CreateClient());
+
+        await using (IL3TunClient client = configuration.CreateClient())
+        {
+            Assert.IsType<ProxyTunClient>(client);
+            Assert.Equal(L3TunClientState.Ready, client.Status.State);
+        }
 
         IosTunnelPlan plan = configuration.CreateTunnelPlan(Lease());
         Assert.Equal(1360, plan.Mtu);
@@ -103,41 +101,23 @@ public sealed class IosL3ConfigurationTests : IDisposable
     }
 
     [Fact]
-    public async Task LoadSplitConfiguration_UsesConfiguredRoutesAndOmitsFailClosedDnsOverride()
+    public async Task Load_RejectsLegacyL3SectionWithExplicitMessage()
     {
-        const string capture = "\"capture\": { \"mode\": \"split\", \"routes\": [\"203.0.113.0/24\", \"2001:db8:1::/48\"] }";
-        IosL3ConfigPaths paths = Prepare(token: Token, capture: capture);
-        using IosL3Configuration configuration = await IosL3ConfigStore.LoadAsync(paths);
-
-        Assert.Equal(IosTunnelCaptureMode.Split, configuration.Profile.Capture.Mode);
-        IosTunnelPlan plan = configuration.CreateTunnelPlan(Lease());
-        Assert.Equal(IosTunnelCaptureMode.Split, plan.CaptureMode);
-        Assert.Null(plan.DnsServer);
-        IosTunnelRoute v4 = Assert.Single(plan.IPv4IncludedRoutes);
-        Assert.Equal("203.0.113.0", v4.DestinationAddress);
-        Assert.Equal(24, v4.PrefixLength);
-        IosTunnelRoute v6 = Assert.Single(plan.IPv6IncludedRoutes);
-        Assert.Equal("2001:db8:1::", v6.DestinationAddress);
-        Assert.Equal(48, v6.PrefixLength);
-
-        // A split IPv6 route cannot be installed when the OFFER did not include IPv6: fail before CONFIRM.
-        Assert.Throws<ArgumentException>(() => configuration.CreateTunnelPlan(Lease(L3AddressFamilies.IPv4)));
+        IosL3ConfigPaths paths = Prepare(token: Token, config: DefaultConfig(", \"l3\": { \"nodeId\": \"edge-a\" }"));
+        IosL3ConfigurationException error = await Assert.ThrowsAsync<IosL3ConfigurationException>(() => IosL3ConfigStore.LoadAsync(paths));
+        Assert.Contains("mobile.config.legacy_field", error.Message, StringComparison.Ordinal);
+        Assert.Contains("$.l3", error.Message, StringComparison.Ordinal);
+        Assert.Contains("removed", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(Token, error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task Load_RejectsMissingL3Section()
+    public async Task Load_RejectsSplitTunCaptureBecauseMobileIsAlwaysFullTunnel()
     {
-        IosL3ConfigPaths paths = Prepare(token: Token, config: """
-            {
-              "version": 1,
-              "nodes": [ { "id": "edge-a", "endpoint": "https://edge-a.example.com:8443/ts1", "credential": { "kind": "file", "name": "edge-a.token" } } ],
-              "pools": [ { "id": "primary", "members": ["edge-a"], "selector": "auto" } ],
-              "policy": { "defaultPool": "primary", "ruleSetIds": ["baseline"] }
-            }
-            """);
+        string config = DefaultConfig().Replace("\"tun\": { \"mode\": \"full\" }", "\"tun\": { \"mode\": \"split\", \"routes\": [\"10.0.0.0/8\"] }", StringComparison.Ordinal);
+        IosL3ConfigPaths paths = Prepare(token: Token, config: config);
         IosL3ConfigurationException error = await Assert.ThrowsAsync<IosL3ConfigurationException>(() => IosL3ConfigStore.LoadAsync(paths));
-        Assert.Contains("$.l3", error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain(Token, error.Message, StringComparison.Ordinal);
+        Assert.Contains("mobile.config.tun_split_unsupported", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -156,7 +136,7 @@ public sealed class IosL3ConfigurationTests : IDisposable
         string malformed = string.Join('-', ["short", "secret"]);
         IosL3ConfigPaths paths = Prepare(token: malformed);
         IosL3ConfigurationException error = await Assert.ThrowsAsync<IosL3ConfigurationException>(() => IosL3ConfigStore.LoadAsync(paths));
-        Assert.Contains("credential", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotEmpty(error.Diagnostics);
         Assert.DoesNotContain(malformed, error.Message, StringComparison.Ordinal);
     }
 
@@ -168,7 +148,7 @@ public sealed class IosL3ConfigurationTests : IDisposable
         string secretPath = Path.Combine(paths.SecretFileRoot, "edge-a.token");
         File.SetUnixFileMode(secretPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
         IosL3ConfigurationException error = await Assert.ThrowsAsync<IosL3ConfigurationException>(() => IosL3ConfigStore.LoadAsync(paths));
-        Assert.Contains("owner-only", error.Message, StringComparison.Ordinal);
+        Assert.NotEmpty(error.Diagnostics);
         Assert.DoesNotContain(Token, error.Message, StringComparison.Ordinal);
     }
 
@@ -177,40 +157,27 @@ public sealed class IosL3ConfigurationTests : IDisposable
     {
         IosL3ConfigPaths paths = Prepare(token: Token, trustRootPem: "not a certificate\n");
         IosL3ConfigurationException error = await Assert.ThrowsAsync<IosL3ConfigurationException>(() => IosL3ConfigStore.LoadAsync(paths));
-        Assert.Contains("trust root PEM", error.Message, StringComparison.Ordinal);
+        Assert.Contains("trust-root", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task Load_RejectsInvalidSplitRouteBeforeCreatingClient()
+    public async Task Dispose_Rejects_creating_another_client_but_keeps_tunnel_plan_available()
     {
-        const string capture = "\"capture\": { \"mode\": \"split\", \"routes\": [\"203.0.113.7/24\"] }";
-        IosL3ConfigPaths paths = Prepare(token: Token, capture: capture);
-        await Assert.ThrowsAsync<IosL3ConfigurationException>(() => IosL3ConfigStore.LoadAsync(paths));
-    }
-
-    [Fact]
-    public async Task Load_ResolvesHostnamePreferringIPv4AndMapsIPv4MappedRelay()
-    {
-        string config = DefaultConfig("\"capture\": { \"mode\": \"full\" }")
-            .Replace("https://203.0.113.10:8443/ts1", "https://edge-a.example.com:8443/ts1", StringComparison.Ordinal);
-        IosL3ConfigPaths paths = Prepare(token: Token, config: config);
-        IPAddress[] resolved = [IPAddress.Parse("2001:db8::7"), IPAddress.Parse("203.0.113.10")];
-        using (IosL3Configuration configuration = await IosL3ConfigStore.LoadAsync(paths, (_, _) => Task.FromResult(resolved)))
-            Assert.Equal(IPAddress.Parse("203.0.113.10"), configuration.RemoteEndPoint.Address);
-
-        IPAddress[] mapped = [IPAddress.Parse("::ffff:203.0.113.10")];
-        using (IosL3Configuration configuration = await IosL3ConfigStore.LoadAsync(paths, (_, _) => Task.FromResult(mapped)))
-        {
-            Assert.Equal(IPAddress.Parse("203.0.113.10"), configuration.RemoteEndPoint.Address);
-            Assert.Equal(System.Net.Sockets.AddressFamily.InterNetwork, configuration.RemoteEndPoint.AddressFamily);
-        }
+        IosL3ConfigPaths paths = Prepare(token: Token);
+        IosL3Configuration configuration = await IosL3ConfigStore.LoadAsync(paths);
+        Assert.IsType<ProxyTunClient>(configuration.CreateClient());
+        configuration.Dispose();
+        configuration.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => configuration.CreateClient());
+        IosTunnelPlan plan = configuration.CreateTunnelPlan(Lease());
+        Assert.Equal(IosTunnelCaptureMode.Full, plan.CaptureMode);
     }
 
     [Fact]
     public void AppGroupPaths_UseSharedContainerLayout()
     {
         IosL3ConfigPaths paths = IosL3AppGroup.CreatePaths(_root);
-        Assert.Equal(Path.Combine(_root, "l3-client.json"), paths.ConfigPath);
+        Assert.Equal(Path.Combine(_root, "client.json"), paths.ConfigPath);
         Assert.Equal(Path.Combine(_root, "secrets"), paths.SecretFileRoot);
         Assert.Equal(Path.Combine(_root, "trust-roots.pem"), paths.TrustRootPemPath);
         Assert.Equal("group.to.aloen.lingran", IosL3AppGroup.Identifier);

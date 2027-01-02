@@ -68,7 +68,7 @@ public sealed class IosTunnelPlanTests
     {
         ArgumentException error = Assert.Throws<ArgumentException>(() => IosTunnelPlan.Create(Lease(L3AddressFamilies.IPv6)));
         Assert.Contains("IPv4", error.Message, StringComparison.Ordinal);
-        Assert.Contains("before CONFIRM", error.Message, StringComparison.Ordinal);
+        Assert.Contains("requires an IPv4 address", error.Message, StringComparison.Ordinal);
     }
 
     [Theory]

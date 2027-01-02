@@ -31,7 +31,7 @@ public sealed record FastTcpStatistics
     public long ConnectRefusals { get; init; }
 }
 
-/// <summary>Point-in-time state of one connection, for tests and experiment output.</summary>
+/// <summary>Point-in-time state of one connection for diagnostics.</summary>
 public sealed record FastTcpConnectionSnapshot
 {
     public long ConnectionId { get; init; }

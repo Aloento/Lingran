@@ -2,48 +2,75 @@
 
 **简体中文** | [English](../en/protocols.md) · [文档索引](index.md)
 
-> [!IMPORTANT]
-> 当前 main `e5dfbe80`（2027-01-02）只有一个默认 UDP 载体 **StreamCoreV1** 和一个 TCP 回退 **T1/TLS-TCP**（`quicStream.tcpFallback` 默认 `true`）。`tlsTcpV1` 直接选择 T1，`http3Exit` 是显式启用的 cover。已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再被接受。最终目标是共享一个隧道核心的三级：StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）；每个载体保留唯一容量权威，不允许上层绕过拥塞控制另铺恒定速率泵。默认配置仍为两级 StreamCoreV1 → T1；当前 main 增加显式 opt-in 的三级链（`fastTcpRaw` 配 `fastTcpFallback=true` 及独立 raw 端口；配 `tcpFallback=false` 可 raw-only），FastTCP 仍默认关闭、未通过同场淘汰线，不是合格的产品默认。对 raw 会话，`protocolProfile: lossyWan` 是进一步的两端 opt-in，使用共享 TunnelCore mux + AdaptiveFlowWindow；它与旧的直连 lossyWan 对端线协议不兼容。
+Lingran 有三种高速承载：**StreamCore**、**FastTCP raw** 与 **TLS-TCP**。三者都端到端承载 TCP、UDP 与 ICMPv4/ICMPv6 echo。默认单节点配置按 **StreamCore → FastTCP raw → TLS-TCP** 排序：StreamCore 是 UDP 主承载，FastTCP raw 是使用独立端口的中间层，TLS-TCP 是同端口、为新流准备的回落。`tlsTcp` 直接选择 TLS-TCP，`fastTcpFallback: false` 或 `tcpFallback: false` 移除可选层。通过 TUN 或移动端 VPN 捕获流量是这些承载之上的一层，不是第四种承载；见 [TUN 与 VPN](tun.md)。
 
 ## 一览
 
-| 模式 / 配置 | ALPN | 传输 | 出口 | 状态 |
-| :--- | :--- | :--- | :--- | :--- |
-| **StreamCoreV1**（`streamCoreV1`，默认） | `ts1-streamcore/1` | UDP + TLS 1.3，每 TCP 流一个 StreamCore 会话 | 仅 TCP | 已接入；CLI、ServerHost 与 Desktop 运行时默认 UDP 载体 |
-| **T1/TLS-TCP**（`tlsTcpV1` 或默认回退） | `ts1-tls-tcp/1` | 真实 TCP + TLS 1.3 多路复用 | 仅 TCP | 已接入；唯一回退与直接仅 TCP 选项 |
-| **HTTP/3 cover**（`http3Exit`） | `h3` 与 cover 监听器 | UDP HTTP/3 加 TCP HTTP/1.1+HTTP/2 cover | 仅 TCP | 显式启用 |
-| **QUIC-L3/1**（`l3` 配置段） | `ts1-quic-l3/1` | 经 TUN 的 QUIC DATAGRAM | IPv4/IPv6 原始 IP | CLI/ServerHost 显式启用 |
+| 模式或层级 | 线上传输 | TCP、UDP 与 ICMP 路径 | 可用性 |
+| :--- | :--- | :--- | :--- |
+| **StreamCore**（`streamCore`，默认） | UDP + TLS 1.3，ALPN `h3` | 每个 TCP 流使用一个 StreamCore/TLS 会话；UDP 关联与 ICMPv4/ICMPv6 echo 使用共享 UDP 监听器上经过认证的加密不可靠数据报 | 默认主承载；单节点默认启用 FastTCP raw 与同端口 TLS-TCP 回退 |
+| **FastTCP raw**（`quicStream.fastTcpRaw`） | 经 Linux TUN 或 Windows WinDivert 的原始 IP 包；Kestrel 引导/cover | UDP 与 ICMP echo 使用原生外观数据报，与可靠 TCP 流分开 | 准入密钥与 raw 设备可用时的默认中间层；否则警告并跳过 |
+| **TLS-TCP**（`tlsTcp` 或默认回退） | 真实 TCP + TLS 1.3，ALPN `h2` | 多路复用 TCP 流；每个 UDP 关联在 TLS-TCP 流内使用有界 FIFO 消息流；ICMP echo 在单个流内串行传输 | 自动回退与直连配置；比原生数据报慢，但只要 TCP 可用即可用 |
+| **TUN 或 VPN 捕获**（不是承载） | 平台 TUN 设备或移动端 VPN API | TCP 由用户态 TCP 栈处理；UDP 与 ICMP echo 经同一策略与活跃承载 | CLI 与桌面端支持全局或分流；Android 与 iOS 支持全局隧道 |
 
-## StreamCoreV1 与 T1 回退
+## StreamCore、FastTCP raw 与 TLS-TCP 回退
 
-客户端与服务端的 `quicStream.profile` 默认 `streamCoreV1`；在 `streamCoreV1` 上省略或 null 的 `tcpFallback` 表示 `true`。服务端为 StreamCoreV1 绑定共享 UDP 监听器，并在启用回退时于**相同绑定 IP 与数值端口**绑定 T1 TLS 监听器。因此 TCP 与 UDP 共用该端口；公共 HTTPS cover 监听器仍需按[服务器配置](server.md)所述与端口重叠。
+`quicStream.profile` 接受 `streamCore`（默认）或 `tlsTcp`。在 `streamCore` 上，省略 `tcpFallback` 表示 `true`，服务器在**相同绑定 IP 与数值端口**上同时绑定共享 UDP 监听器与 TLS-TCP 监听器。FastTCP raw 不是 profile：单节点省略 raw 字段时，它在 TCP `quicStream.port + 1` 上自动启用（例如 8443 → 8444）。省略 `fastTcpFallback` 时，只要 TLS-TCP 回退启用，就启用该中间层。`fastTcpFallback: false` 保留两层 StreamCore → TLS-TCP 链；`tcpFallback: false` 移除 TLS-TCP。带有 raw 配置块、`tcpFallback: false` 且没有 `fastTcpFallback` 时，是显式 raw-only 模式，raw 不可用时失败关闭。
 
-StreamCoreV1 使用强制 ALPN `ts1-streamcore/1` 的 TLS 1.3、位于 TLS 内的 TS1Q bearer 准入、严格远端端点/会话 ID 解复用、StreamCore cookie 握手以及每条 TCP 出口流一个 TLS/StreamCore 会话。出口随后应用既有数值允许列表与 TcpExit 连接器。TLS 后端可选 `auto`（默认）、`platform` 或 `portable`；只有 `streamCoreV1` 接受非 auto 设置。调用方必须提供 PEM 信任根，证书主机名校验严格。没有 0-RTT、DATAGRAM 出口、UDP 出口或流内 mux。
+客户端按最优优先尝试各层，仅当所有更优层不可用或失效时才使用较低层。后台恢复探测只会把新流切回已恢复的层。已有 TCP、UDP 与 ICMP 流仍归打开它们的承载所有，承载失效时这些流失败；不迁移、不重放、不逐包切换。所有配置层都不可用时，新流失败关闭，没有直连路径。默认链缺少 FastTCP raw 前置条件时会产生警告（`cli.fasttcp_raw_skipped` 或 `desktop_runtime.fasttcp_raw_skipped`），流量继续经 StreamCore → TLS-TCP，证书、域名与令牌校验不会放松。活跃承载切换离开持有 UDP/ICMP 流的承载时，这些关联会被关闭，不会交给新承载。
 
-wire v3 默认协商（`ProtocolConfig.EnableWireV3 = true`）：会话先在 v2 帧中宣告 v3 能力，双方都宣告后发送方向切换到带 8 字节派生会话标签的 27 字节紧凑头；仅支持 v2 的对端继续使用 40 字节头。`ProtocolConfig.SymbolBytes` 默认 1412，共享批量接收（`EnableSharedBatchReceive`）默认开启。这些当前 main 默认值尚未由托管 CI 或门槛级 A1 运行资格认定。
+## StreamCore
 
-客户端启动时执行真实 UDP 就绪探测。若 UDP 无法启动、握手失败或停止承载流量，有界指数恢复探测与熔断器会把 UDP 主用标记为不可用，并让**新流**走 T1。已有流不迁移、不重放；Open 失败不会在另一载体重试。后台探测只影响后续流；`tcpFallback: false` 禁用回退。T1 只接受 TCP 出口，因此回退期间 UDP ASSOCIATE 请求失败关闭。真实回退与双监听器行为由 main 的聚焦测试固定（`e54e2a35`，以及 failover 竞态修复 `1159bf3f`）。
+StreamCore 使用 TLS 1.3 与标准 ALPN `h3`，在 TLS 内执行 StreamCore admission，按远端端点/会话 id 严格解复用，使用 cookie 握手，每个 TCP 出口流一个 TLS/StreamCore 会话。出口执行数值允许列表与 TCP 连接器。TLS 后端选择为 `auto`（默认）、`platform` 或 `portable`；只有 `streamCore` 接受非 auto 值。调用方必须提供 PEM 信任根，并严格校验证书主机名。没有 0-RTT，StreamCore 可靠流上也不多路复用流。
 
-StreamCoreV1 通过 `--streamcore-rate-control`（或配置）提供 `fate`（默认）、`brutal` 与 `bbr` 速率控制模式，`--streamcore-rate-mbps` 仅对 `brutal` 有效。Linux 构建在客户端自有 socket 与服务端共享监听器上提供共享 UDP `recvmmsg`/`sendmmsg` 快路径和可选 `UDP_SEGMENT`（GSO）/`UDP_GRO` offload（`--streamcore-udp-offload`，默认关闭）；非 Linux 或探测失败时回退托管路径。2027-01-01 A1 Linux 执行了已连接引擎路径，`BatchGsoSendmsgCalls`/`BatchGroDatagrams` 非零，16/64 Mbps 短回环样本精确；共享监听器 offload 端到端与完整安静窗口矩阵仍未验证。已记录的 A1 样本与之后分支级弱网候选都不是门槛结果；当前 main 不声明速度、公平性或抗检测通过。见 [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md)。
+**原生 UDP 与 ICMP 路径。** UDP 关联的建立与生命周期使用独立的、经过认证的 TLS 1.3 + StreamCore admission 控制会话。该 TLS 会话内返回随机关联 id 与两个独立的 AES-256-GCM 密钥。用户载荷随后以不可靠、无序的原生 `LRUD` 数据报直接在共享 UDP 监听器上传输，每包认证头覆盖方向、关联 id、计数器与长度，并带 64 包重放窗口。ICMPv4/ICMPv6 echo 使用无端口的 kind=3 控制打开，在各自经过认证的 StreamCore 会话与加密 `LRUD` 数据报上传输；它不是 TCP 流，也不携带目标端口。不添加重传、排序或队头阻塞。单个数据报最多携带 65468 字节载荷（线上 65507 字节）；没有 IP 分片，超大数据报会被丢弃。
 
-## TLS 1.3 流后端
+出口按数值允许列表授权每个 UDP 目标，并先创建上游套接字，再把客户端数据端点绑定到首个经过认证的数据报。它从不解析域名；域名目标只在客户端通过自定义 DNS 解析，SOCKS5 UDP 回复头保留原始域名。服务器限制包括每关联空闲超时、有界数据报队列、每关联包速率以及全局/每 IP 关联上限；认证失败绝不绑定或转发。ICMP echo 在数值目标位于已配置允许列表 CIDR 内时获准，要求在 echo 超时内收到回复，并受并发关联上限约束。
 
-`Lingran.TlsPortable` 是便携/Desktop T1 路径使用的纯 C# 仅 TLS 1.3 流后端。它支持 AES-GCM/ChaCha20-Poly1305，强制精确 ALPN，仅显式自定义根信任，不支持 0-RTT、PSK、ticket、会话恢复、客户端证书、CRL、OCSP 或 CT。服务端私钥必须可导出。其吞吐可能低于原生 TLS 且 CPU 更高；分帧、实测证据与限制见 [TLS 1.3 与 T1/TLS-TCP](tls-tcp.md)。
+StreamCore 通过 `--streamcore-rate-control`（或配置）提供速率控制模式 `fate`（默认）、`brutal` 与 `bbr`，`--streamcore-rate-mbps` 仅对 `brutal` 有效。Linux 构建在客户端自有套接字与服务器共享监听器上提供共享 UDP `recvmmsg`/`sendmmsg` 快路径，以及可选启用的 `UDP_SEGMENT`（GSO）/`UDP_GRO` offload（`--streamcore-udp-offload`，默认关闭）；非 Linux 或探测失败时回退到托管路径。
 
-## HTTP/3 cover 配置
+## TLS 1.3 与 TLS-TCP
 
-两端都必须设置 `quicStream.profile: http3Exit`，并与公共 cover 监听器/端口匹配。服务端在 TCP 提供 HTTP/1.1 与 HTTP/2，在 UDP 提供 HTTP/3；出口流仅 TCP。没有 WebTransport、0-RTT、HTTP/3 DATAGRAM 或 HTTP/2 回退。`http3Exit` 上的客户端可设 `lookProfile: u2Look` 选择托管 QuicLook 客户端外观；服务端认证与配置不变。u2Look 仅 CUBIC，并拒绝冲突的窗口/缓冲/数据报调优。它是外观选项，不是速度或抗检测资格，已记录的回环吞吐仍比原生 MsQuic 慢约 2 倍。
+TLS-TCP 是真实 TCP 连接，使用 TLS 1.3、标准 HTTPS ALPN `h2`，并在 TLS 内执行 StreamCore admission。它使用 10 字节帧、最大 64 KiB 数据帧、按流信用窗口（默认 4 MiB）、半关闭支持与内核 TCP 拥塞控制来多路复用 TCP 出口流。`tlsTcp` 直接选择它；`streamCore` 配置上的 `tcpFallback: false` 关闭自动回退监听器。Linux 上默认后端优先原生 OpenSSL 3 并请求 kTLS，原生 OpenSSL 不可用时回退；`LINGRAN_TLS_TCP_TLS_BACKEND=portable|platform|openssl|auto` 覆盖选择，`LINGRAN_TLS_TCP_KTLS=0` 关闭 kTLS。
 
-## QUIC-L3/1 原始 IP 隧道
+**TLS-TCP 内的 UDP 与 ICMP。** 只要 TLS 会话已连接，TLS-TCP 出口会话就提供 UDP 与 ICMP。每个 UDP 关联在一条 TLS-TCP 隧道流内作为有界 FIFO 消息流承载，使用独立写入器与读取器、有界队列并统计丢弃最旧消息。投递尽力而为，并按关联保持顺序；关联之间没有逐数据报恢复。ICMPv4/ICMPv6 echo 在单条 TLS-TCP 流内串行承载，不带请求标签，超时会关闭该流。这种 UDP-over-TLS-TCP 路径比原生数据报慢，会继承 TCP 队头阻塞与丢包行为，但在 UDP 被封锁、只有 TCP 可用时仍可使用。切换活跃承载会关闭已有 UDP 与 ICMP 关联，而不是迁移它们。
 
-QUIC-L3/1 独立于 `quicStream`：配置 `l3` 段并以 `--l3 --l3-state-dir` 运行。它使用 ALPN `ts1-quic-l3/1`、严格 TLS 1.3 MsQuic 会话、TS1Q 准入、动态租约、TUN 捕获与内核处理的转发/NAT/ICMP。客户端支持 Linux、Windows 与 macOS；网关支持 Linux、macOS 14+ 与 Windows（WinDivert Model R2）。网关为符合条件的过大完整 TUN 数据包合成有界的、面向发送方的 IPv4 Fragmentation Needed / IPv6 Packet Too Big，并在仅 TCP/UDP 策略中只放行精确 PMTU 错误。2027-01-01 的 Linux x86_64 PMTU 运行通过 IPv4/IPv6 target-probe EMSGSIZE、小包恢复与清理；TCP/UDP-only nft `related` 隔离、Windows 到 Windows 网关拓扑与 macOS full-tunnel 仍未证明。见 [L3 宿主](l3-host.md)。
+TLS-TCP 多载体自动策略默认启用，但只在存在有效且为正的 `LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS` 测量值时生效。达到或超过 300 Mbps 时选择 4 个载体（范围 2–6）、固定 24 MiB 窗口、最多 8 条流；更低值保持 1 个自适应载体。没有有效探测值时保持单载体手动默认值，因此弱链路或未测量链路不会被切到固定的高带宽调优。`LINGRAN_TLS_TCP_AUTO_HB=0` 关闭策略，`LINGRAN_TLS_TCP_CARRIERS` 显式设置载体数量。
 
-## 已移除的配置
+`Lingran.TlsPortable` 是平台 TLS 1.3 不可用时便携与桌面路径使用的纯 C#、仅 TLS 1.3 的流后端。它支持 AES-GCM 与 ChaCha20-Poly1305，要求精确 ALPN，仅信任显式自定义根，不支持 0-RTT、PSK、tickets、恢复、客户端证书、CRL、OCSP 或 CT。服务器私钥必须可导出。与原生 TLS 相比，吞吐可能更低、CPU 占用更高。
 
-LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 在 `bc0d059e` 中删除。未知或已移除的 `quicStream.profile` 字符串、旧 `legacyV0`、FEC/DATAGRAM/UDP 出口字段与旧 thin-QUIC 设置会使配置校验失败。`Lingran.QuicStreams` 与 MsQuic 仍保留在代码树中，用于显式启用的 HTTP/3 cover/u2Look 路径与 L3，而不是隐藏的默认 TCP 载体。不存在回退到已移除配置的路径；StreamCore 的内部恢复不是已移除的 QUIC-FEC/1 产品配置。
+## FastTCP raw 载体
+
+FastTCP raw 是默认单节点 `streamCore` 配置的中间层，不是 `quicStream.profile`。单节点且没有 `quicStream` 配置块（或省略 raw 字段）时，两端推导出匹配的默认值：
+
+- **端口：** 三层链使用 `quicStream.port + 1`（例如 8443 → 8444）。该端口必须不同于 StreamCore/TLS-TCP 端口及任何 cover 监听器；服务端口为 65535 时需要显式 raw 端口。客户端 `fastTcpRaw.serverPort` 与服务端 `fastTcpRaw.port` 显式覆盖时须匹配。
+- **密钥：** 两端在 `LINGRAN_FASTTCP_ADMISSION_KEY` 中设置相同准入密钥（至少 16 字节，base64、base64url 或 hex）。密钥不会存入 JSON 或写入日志；`admissionKeyEnv` 在两端覆盖变量名。
+- **配置：** 两端 `protocolProfile: lossyWan` 选择 BBR、100 Mbps 初始 pacing 与经验证的弱网调优。显式 `default` 选择原始调优，并须与对端一致。
+- **客户端端点：** 引导基础 URI 由节点端点 authority 推导（`https://<host>:<endpoint port>/`），raw 服务器地址由端点主机或 IP 解析，本地源地址来自到 raw 端口的路由探测。显式 `coverBaseUri`、`serverAddress`、`localAddress` 与 `serverPort` 覆盖这些字段。
+- **设备：** Linux 自动检测已有 TUN 接口并需要 CAP_NET_ADMIN 或 root；Windows 自动发现应用旁随包的 WinDivert 2.2.2 x64 DLL 与驱动，或使用显式 `winDivertDllPath` 与 `winDivertFilter`；Linux 接受显式 `linuxTunInterface`。Windows x64 归档包含固定文件，并在 `validateOfficialWinDivertSupply` 为 true（默认）时于加载时校验。
+
+**原生数据报路径。** FastTCP raw 通过其原生不可靠外观数据报通道承载 UDP 与 ICMPv4/ICMPv6 echo，而不是通过可靠 TCP 流、TLS 多路复用器或隧道核心。它使用 AES-256-GCM 方向密钥、分离的控制与数据密钥和计数器，以及有界队列。数据报帧作为伪 TCP 外观载荷传输，可选 TLS record-look 掩码，因此与 TCP 流量保持相同的 raw 载体外观。出口直接在该数据报通道上打开 UDP 关联与 ICMP echo 关联，并通过相同的数值允许列表授权；没有可靠重传，也没有跨关联排序。
+
+当 `fastTcpRaw` 省略或 `enabled` 不为 false 时，服务器为 `streamCore` 自动启用 raw 监听器，使用现有令牌存储与每次启动的 authority 在配置的真实 cover 监听器上挂载引导端点，并在 `bind` 上绑定独立的 raw TCP 端口。不分发 raw 密钥文件：每端读取配置的环境变量。`fastTcpRaw.enabled: false` 可停用。显式 `enabled: true` 与显式 raw CLI 参数保持严格，缺少前置条件时校验或启动失败。
+
+## TUN 与 VPN 捕获层
+
+TUN 与 VPN 捕获由三种承载共用，本身不是承载。CLI 与桌面端打开平台 TUN 设备，保护本地与中继端点，并把允许的包送入同一用户态流水线。TCP 包由进程内 TCP 终结器处理，并与回环代理流一样经过同一 `ClientHost` 策略、最新出口健康状态与选中的出口分发。UDP 包（包括发往 UDP/53 的 DNS）与 ICMPv4 echo（以及捕获 IPv6 时的 ICMPv6 echo）经同一 `ClientHost` UDP 与 ICMP 路径分发，因此使用活跃承载的原生数据报或其有界 TLS-TCP 流。流水线设置 `InterceptDns=false`，且没有直连传输：不会绕过选中的承载，承载健康也不会改变策略决定。
+
+全局模式捕获全部 IPv4，并在 `includeIpv6` 启用时捕获 IPv6；分流模式只捕获配置的 CIDR；Android 与 iOS 始终运行全局隧道。自定义 DNS、受管系统代理、Fake-IP 与规则集存储不会与 TUN 组合。配置、保护、日志与验证状态见 [TUN 与 VPN](tun.md)。
+
+## ALPN 与主动探测
+
+TLS-TCP（包括 StreamCore 回退）宣告并要求标准 HTTPS ALPN `h2`；StreamCore 宣告并要求标准 HTTP/3 ALPN `h3`。服务器只接受这些值，因此提供旧项目自定义令牌的对端会 TLS 握手失败。这些标准令牌不是完整伪装：StreamCore 与 TLS-TCP 仍绑定自己的端口而不是公开 HTTPS cover 监听器，TLS 握手在 StreamCore bearer admission 之前完成，TCP 监听器不实现 HTTP/2，而且 StreamCore 是 UDP 上的 TLS，不是 HTTP/3 栈。对这些专用端口的主动探测仍可区分该服务。
 
 ## 传输限制
 
-- StreamCoreV1、T1 与 http3Exit 都只承载 TCP 出口；当前没有配置承载 UDP 出口流量。仅当直连出口声明 UDP 时才接受 SOCKS5 UDP ASSOCIATE，而当前都不声明，所以失败关闭。
-- 无直连回退、开放中继、出口侧 DNS 解析、QUIC DATAGRAM 出口、0-RTT、HTTP/2 回退、WebTransport 或流量/速度测量。
-- 不声明性能、公平性、抗检测或生产资格；见[状态与限制](status.md)。
+- 三种承载都承载 TCP、UDP 与 ICMPv4/ICMPv6 echo，但投递语义不同：StreamCore 与 FastTCP raw 保持 UDP/ICMP 不可靠且无序；TLS-TCP 在 TLS-TCP 流内以有界、尽力而为的有序流承载它们，因此较慢。超过 65468 字节载荷（线上 65507 字节）的数据报在原生 UDP 路径上会被丢弃；没有 IP 分片。
+- 没有直连回退、开放中继、出口侧 DNS 解析、0-RTT、HTTP/2 回退或 WebTransport。已有流绝不迁移或重放；所有配置承载都不健康时，新流失败关闭。
+- 服务器允许规则是数值的：TCP 与 UDP 必须同时匹配目标 CIDR 与列出的目标端口；ICMPv4/ICMPv6 echo 没有端口，要求目标地址位于已配置 CIDR 内。客户端策略规则可匹配 `tcp` 或 `udp` 传输；ICMP echo 遵循默认池与相同的保护和策略评估。
+- FastTCP raw 与 `lossyWan` 是单节点三层路径的默认组成部分。raw 监听器需要 Linux TUN 加 CAP_NET_ADMIN/root，或 Windows 上随包的 WinDivert 供给（或显式路径）；不可用时默认三层路径会记录清晰警告并降级到较低层。
+- 流量与速度计数只统计经桌面运行时本地回环入口的 TCP 载荷（见[桌面流量统计](client.md)）；CLI、TUN、VPN 与移动端宿主不报告这些计数。目标机器上真实 TUN/VPN 端到端流量验证仍未完成；见 [TUN 与 VPN](tun.md)。
+
+---
+
+**简体中文** | [English](../en/protocols.md)

@@ -52,7 +52,7 @@ public sealed class ClientHostDomainTests
     }
 
     [Fact]
-    public async Task Dns_host_domain_targets_use_numeric_ts1_exit_for_socks5_and_http_connect()
+    public async Task Dns_host_domain_targets_use_numeric_selected_exit_for_socks5_and_http_connect()
     {
         await using DomainDnsFixture dns = DomainDnsFixture.Create((query, type) => DomainDns.Answer(query, type));
         await using HostBuild build = await ClientHostTestData.CreateHostAsync(
@@ -148,7 +148,7 @@ public sealed class ClientHostDomainTests
     [InlineData(PolicyActionKind.Block)]
     [InlineData(PolicyActionKind.Reject)]
     [InlineData(PolicyActionKind.Dns)]
-    public async Task Resolved_real_address_is_reevaluated_before_any_ts1_flow(PolicyActionKind kind)
+    public async Task Resolved_real_address_is_reevaluated_before_any_exit_flow(PolicyActionKind kind)
     {
         await using DomainDnsFixture dns = DomainDnsFixture.Create((query, type) => DomainDns.Answer(query, type));
         var resolver = new CountingDomainResolver(dns.Resolver);
@@ -174,7 +174,7 @@ public sealed class ClientHostDomainTests
     [Theory]
     [InlineData(DomainNames.LoopbackOnly)]
     [InlineData(DomainNames.PrivateOnly)]
-    public async Task Protected_or_private_only_answers_fail_closed_without_a_ts1_flow(string domain)
+    public async Task Protected_or_private_only_answers_fail_closed_without_an_exit_flow(string domain)
     {
         await using DomainDnsFixture dns = DomainDnsFixture.Create((query, type) => DomainDns.Answer(query, type));
         var resolver = new CountingDomainResolver(dns.Resolver);
@@ -243,7 +243,7 @@ public sealed class ClientHostDomainTests
 
     [Theory]
     [MemberData(nameof(ResolverFailureCases))]
-    public async Task Resolver_failures_and_empty_answers_fail_closed_without_a_ts1_flow(string kind)
+    public async Task Resolver_failures_and_empty_answers_fail_closed_without_an_exit_flow(string kind)
     {
         var resolver = new DelegateDomainResolver((_, _) => kind switch
         {

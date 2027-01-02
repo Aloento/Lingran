@@ -7,10 +7,11 @@ namespace Lingran.Mobile.iOS.Tunnel;
 
 /// <summary>
 /// NetworkExtension implementation of <see cref="IIosTunnelPlatform"/>. It translates an
-/// <see cref="IosTunnelPlan"/> derived from the negotiated L3 lease into NEPacketTunnelNetworkSettings
-/// (IPv4 + IPv6 interface addresses, included default routes, MTU and fail-closed DNS), calls
-/// setTunnelNetworkSettings before CONFIRM is sent, clears settings with nil on teardown, and returns
-/// a PacketTunnelFlowDevice over the provider's NEPacketTunnelFlow. It never opens a raw TUN fd.
+/// <see cref="IosTunnelPlan"/> derived from the tunnel interface description into
+/// NEPacketTunnelNetworkSettings (IPv4 + IPv6 interface addresses, included default routes, MTU and
+/// fail-closed DNS), applies tunnel network settings, clears settings with nil on teardown, and
+/// returns a PacketTunnelFlowDevice over the provider's NEPacketTunnelFlow. It never opens a raw
+/// TUN fd.
 /// </summary>
 public sealed class NetworkExtensionTunnelPlatform : IIosTunnelPlatform
 {

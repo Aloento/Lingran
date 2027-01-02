@@ -220,7 +220,7 @@ internal sealed class RecordingSink : ITcpPacketSink
     }
 }
 
-internal sealed class FakeTcpListener : ITcpListener
+internal sealed class TestTcpListener : ITcpListener
 {
     private readonly Channel<ITcpClient> _clients = Channel.CreateUnbounded<ITcpClient>();
     private readonly TaskCompletionSource _accepting = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -231,7 +231,7 @@ internal sealed class FakeTcpListener : ITcpListener
     private int _stopCalls;
     private int _disposeCalls;
 
-    public FakeTcpListener(FakeLog log)
+    public TestTcpListener(FakeLog log)
     {
         _log = log;
     }
@@ -294,7 +294,7 @@ internal sealed class FakeTcpListener : ITcpListener
     }
 }
 
-internal sealed class FakeTcpStack : ITcpStack
+internal sealed class TestTcpStack : ITcpStack
 {
     private readonly object _gate = new();
     private readonly List<byte[]> _received = [];
@@ -305,13 +305,13 @@ internal sealed class FakeTcpStack : ITcpStack
     private int _dropAllConnectionsCalls;
     private int _disposeCalls;
 
-    public FakeTcpStack(FakeLog? log = null)
+    public TestTcpStack(FakeLog? log = null)
     {
         _log = log ?? new FakeLog();
-        Listener = new FakeTcpListener(_log);
+        Listener = new TestTcpListener(_log);
     }
 
-    public FakeTcpListener Listener { get; }
+    public TestTcpListener Listener { get; }
     public Action<IpPacket>? OnPacketSend { get; set; }
     public Action<IpPacket>? OnProcessIncoming { get; set; }
 
@@ -381,7 +381,7 @@ internal sealed class FakeTcpStack : ITcpStack
 
 }
 
-internal sealed class FakeTcpClient : ITcpClient
+internal sealed class TestTcpClient : ITcpClient
 {
     private readonly Stream _stream;
     private readonly FakeLog? _log;
@@ -391,7 +391,7 @@ internal sealed class FakeTcpClient : ITcpClient
     private int _disposeCalls;
     private int _isDisposed;
 
-    public FakeTcpClient(Stream stream, IPEndPoint destination, IPEndPoint source, FakeLog? log = null, string name = "flow-client")
+    public TestTcpClient(Stream stream, IPEndPoint destination, IPEndPoint source, FakeLog? log = null, string name = "flow-client")
     {
         _stream = stream;
         _log = log;
@@ -456,16 +456,16 @@ internal sealed class AdapterHarness : IAsyncDisposable
     private AdapterHarness(ITcpConnectionHandler handler, RecordingSink? sink, VpnHoodTcpTerminatorOptions? options)
     {
         Log = new FakeLog();
-        Stack = new FakeTcpStack(Log);
+        Stack = new TestTcpStack(Log);
         Sink = sink;
         Terminator = new VpnHoodTcpTerminator(handler, Stack, sink, options);
     }
 
     public FakeLog Log { get; }
-    public FakeTcpStack Stack { get; }
+    public TestTcpStack Stack { get; }
     public RecordingSink? Sink { get; }
     public VpnHoodTcpTerminator Terminator { get; }
-    public FakeTcpListener Listener => Stack.Listener;
+    public TestTcpListener Listener => Stack.Listener;
 
     public static async Task<AdapterHarness> StartAsync(
         ITcpConnectionHandler handler,
