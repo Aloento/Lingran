@@ -398,7 +398,7 @@ public sealed class ReportSecurityTests
 
     private static ProtocolConfig RepairPacingConfig(double initialLoss) => TestSupport.DirectConfig(
         symbolBytes: 100, symbolCount: 8, baseRows: 1, extraRows: 0, repairMaxPerReport: 1,
-        repairBytesPerReport: 20 * 140, repairBytesPerSecond: 200 * 140, adaptiveInitialLossEstimate: initialLoss);
+        repairBytesPerReport: 20 * 140, repairBytesPerSecond: 200 * 140, adaptiveInitialLoss: initialLoss);
 
     private static ReportEntry Partial(uint blockId, ulong mask, byte receivedData) => new()
     {
