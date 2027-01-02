@@ -557,6 +557,9 @@ public static class WeakNetBench
         var process = Process.GetCurrentProcess();
         var freq = Stopwatch.Frequency;
         long startTick = Stopwatch.GetTimestamp();
+        long runStartTick = startTick;
+        long firstReadTick = 0;
+        long warmupDeliveredTick = 0;
         process.Refresh();
         TimeSpan cpuStart = process.TotalProcessorTime;
         Dictionary<string, double> threadCpuStart = CaptureThreadCpu(process);
@@ -604,6 +607,7 @@ public static class WeakNetBench
                 if (n <= 0) break;
                 if (sha is not null) sha.AppendData(buffer, 0, n);
                 long tick = Stopwatch.GetTimestamp();
+                if (firstReadTick == 0) firstReadTick = tick;
                 read += n;
                 while (read >= nextBoundary && completedChunks < chunkCount)
                 {
@@ -614,6 +618,7 @@ public static class WeakNetBench
                 if (!warmupCaptured && read >= warmupBytes)
                 {
                     warmupCaptured = true;
+                    warmupDeliveredTick = tick;
                     startTick = tick;
                     process.Refresh();
                     cpuStart = process.TotalProcessorTime;
@@ -733,6 +738,12 @@ public static class WeakNetBench
         double tailSeconds = hasAllCompletions && tailBoundaryIndex < chunkCount ? (completionTicks[chunkCount - 1] - completionTicks[tailBoundaryIndex]) / (double)freq : 0;
         double steadySeconds = (endTick - startTick) / (double)freq;
         long windowBytes = read - warmupBytes;
+        double FirstEventMs(long tick) => tick > 0 ? (tick - runStartTick) * 1000.0 / freq : -1.0;
+        double firstMeasuredSubmitMs = FirstEventMs(submitTicks[warmupChunks]);
+        double finalCompletionMs = FirstEventMs(completionTicks[chunkCount - 1]);
+        double warmupDrainInsideOfficialWindowSeconds = warmupDeliveredTick > 0 && submitTicks[warmupChunks] > 0
+            ? (warmupDeliveredTick - submitTicks[warmupChunks]) / (double)freq
+            : -1.0;
         if (windowBytes < 1) windowBytes = Math.Max(0, read - 0);
         double cpuSeconds = Math.Max(0, (cpuEnd - cpuStart).TotalSeconds);
         double p95 = Percentile(completionTicks.Skip(warmupChunks).Select((t, i) => (t - submitTicks[i + warmupChunks]) * 1000.0 / freq).Where(v => v > 0).ToArray(), 0.95);
@@ -780,6 +791,10 @@ public static class WeakNetBench
             tailChunks,
             steadySeconds,
             steadyGoodputMbps = steadySeconds > 0 ? windowBytes * 8.0 / steadySeconds / 1e6 : 0.0,
+            firstReadMs = FirstEventMs(firstReadTick),
+            firstMeasuredSubmitMs,
+            finalCompletionMs = finalCompletionMs,
+            warmupDrainInsideOfficialWindowSeconds,
             cpuSeconds,
             cpuSecondsPerGiB = windowBytes > 0 ? cpuSeconds / (windowBytes / (double)(1L << 30)) : 0.0,
             allocMiB = (allocEnd - allocStart) / (double)MiB,
