@@ -14,6 +14,7 @@ namespace Lingran.TlsTcp;
 /// TLS 1.3 record layer; no 0-RTT, no custom TCP header, no packet duplication. The default is one carrier:
 /// A1 v2 evidence (1b7fbb55, 33 runs) showed that striping across 2/4/8 carriers did not beat a single TLS/TCP
 /// connection at 120 ms with 1% or 5% loss, so more than one carrier is available only as an explicit opt-in.
+/// LINGRAN_T1_AUTO_HB=1 (with LINGRAN_T1_INITIAL_PROBE_MBPS) can opt into high-bandwidth carriers from an initial probe; default off.
 /// </summary>
 internal static class TlsTcpCarrierTuning
 {
@@ -28,13 +29,19 @@ internal static class TlsTcpCarrierTuning
     {
         ArgumentNullException.ThrowIfNull(environment);
         string? configured = environment(CarriersVariable)?.Trim();
-        if (string.IsNullOrEmpty(configured)) return DefaultCarriers;
-        if (int.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out int count)
-            && count >= MinCarriers && count <= MaxCarriers)
+        if (!string.IsNullOrEmpty(configured))
         {
-            return count;
+            if (int.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out int count)
+                && count >= MinCarriers && count <= MaxCarriers)
+            {
+                return count;
+            }
+            Console.Error.WriteLine("t1-carrier-tuning: invalid " + CarriersVariable + " value; using default " + DefaultCarriers.ToString(CultureInfo.InvariantCulture) + ".");
+            return DefaultCarriers;
         }
-        Console.Error.WriteLine("t1-carrier-tuning: invalid " + CarriersVariable + " value; using default " + DefaultCarriers.ToString(CultureInfo.InvariantCulture) + ".");
+        // Opt-in initial-probe policy (off by default): high-bandwidth probes use HB carriers, low-bandwidth use N=1.
+        TunnelLinkTuningDecision? auto = TunnelLinkTuningPolicy.Decide(environment, log: true);
+        if (auto is not null) return auto.Carriers;
         return DefaultCarriers;
     }
 }

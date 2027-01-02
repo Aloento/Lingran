@@ -41,6 +41,8 @@ internal sealed record TunnelEffectiveWindowSettings(
 /// LINGRAN_T1_ADAPTIVE_WINDOW_HEADROOM_PERCENT (default 100, bounded 0..1600) and
 /// LINGRAN_T1_ADAPTIVE_WINDOW_MIN_HEADROOM_BYTES (default 1 MiB, 0 disables the floor) bound temporary recovery headroom;
 /// LINGRAN_T1_ADAPTIVE_WINDOW_DEADBAND_PERCENT (default 15, bounded 0..50) suppresses baseline grow/shrink churn.
+/// LINGRAN_T1_AUTO_HB=1 with a valid LINGRAN_T1_INITIAL_PROBE_MBPS selects fixed 16 MiB on high-bandwidth probes or adaptive on
+/// low-bandwidth probes, unless an explicit fixed/adaptive window setting is present (manual settings win).
 /// </summary>
 internal static class TunnelEffectiveWindowTuning
 {
@@ -75,6 +77,7 @@ internal static class TunnelEffectiveWindowTuning
         string? adaptiveValue = environment(AdaptiveVariable)?.Trim();
         bool adaptive = string.Equals(adaptiveValue, "1", StringComparison.OrdinalIgnoreCase)
             || string.Equals(adaptiveValue, "true", StringComparison.OrdinalIgnoreCase);
+        bool adaptiveExplicit = !string.IsNullOrEmpty(adaptiveValue);
         int floor = ParseBytes(environment(FloorVariable));
         int start = ParseBytes(environment(StartVariable));
         if (adaptive)
@@ -90,6 +93,30 @@ internal static class TunnelEffectiveWindowTuning
                     + " headroomPercent=" + headroomPercent.ToString(CultureInfo.InvariantCulture)
                     + " minHeadroom=" + minHeadroom.ToString(CultureInfo.InvariantCulture)
                     + " deadbandPercent=" + deadband.ToString(CultureInfo.InvariantCulture));
+            return TunnelEffectiveWindowSettings.Adaptive(floor, start, headroomPercent, minHeadroom, deadband);
+        }
+        // An explicit ADAPTIVE_WINDOW=0 is a manual opt-out; do not let auto mode override it.
+        if (adaptiveExplicit) return TunnelEffectiveWindowSettings.Off;
+        TunnelLinkTuningDecision? auto = TunnelLinkTuningPolicy.Decide(environment, log);
+        if (auto is not null)
+        {
+            if (auto.WindowMode == TunnelEffectiveWindowMode.Fixed)
+            {
+                if (log)
+                    Console.Error.WriteLine("t1-effective-window: mode=fixed bytes=" + auto.FixedWindowBytes.ToString(CultureInfo.InvariantCulture) + " auto=high");
+                return TunnelEffectiveWindowSettings.Fixed(auto.FixedWindowBytes);
+            }
+            if (floor <= 0) floor = DefaultFloorBytes;
+            if (start <= 0) start = DefaultStartBytes;
+            int headroomPercent = ParseRange(environment(HeadroomPercentVariable), 0, 1600, DefaultHeadroomPercent);
+            int minHeadroom = ParseBytesAllowZero(environment(MinHeadroomVariable), DefaultMinHeadroomBytes);
+            int deadband = ParseRange(environment(DeadbandVariable), 0, 50, DefaultDeadbandPercent);
+            if (log)
+                Console.Error.WriteLine("t1-effective-window: mode=adaptive floor=" + floor.ToString(CultureInfo.InvariantCulture)
+                    + " start=" + start.ToString(CultureInfo.InvariantCulture) + " bdpMultiplier=2"
+                    + " headroomPercent=" + headroomPercent.ToString(CultureInfo.InvariantCulture)
+                    + " minHeadroom=" + minHeadroom.ToString(CultureInfo.InvariantCulture)
+                    + " deadbandPercent=" + deadband.ToString(CultureInfo.InvariantCulture) + " auto=low");
             return TunnelEffectiveWindowSettings.Adaptive(floor, start, headroomPercent, minHeadroom, deadband);
         }
         return TunnelEffectiveWindowSettings.Off;
