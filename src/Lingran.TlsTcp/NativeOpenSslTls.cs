@@ -238,6 +238,7 @@ internal static class NativeOpenSsl
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_set_max_proto_version(IntPtr ctx, int version);
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_ctrl(IntPtr ctx, int command, nint larg, IntPtr parg);
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern ulong SSL_CTX_set_options(IntPtr ctx, ulong options);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern ulong SSL_set_options(IntPtr ssl, ulong options);
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void SSL_CTX_set_verify(IntPtr ctx, int mode, IntPtr callback);
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_set_max_early_data(IntPtr ctx, uint earlyData);
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_use_certificate(IntPtr ctx, IntPtr certificate);
@@ -334,6 +335,11 @@ internal sealed class NativeOpenSslTlsStream : Stream
             ssl = NativeOpenSsl.SSL_new(ctx);
             NativeOpenSsl.Debug("ssl=" + ssl.ToString("X"));
             if (ssl == IntPtr.Zero) throw new TlsTcpAuthenticationException("tls.handshake_failed", "OpenSSL could not allocate a TLS session: " + NativeOpenSsl.LastError());
+            if (ktls)
+            {
+                ulong sslApplied = NativeOpenSsl.SSL_set_options(ssl, ktlsOption);
+                NativeOpenSsl.Debug("ktls ssl_options=0x" + sslApplied.ToString("x"));
+            }
             if (!server)
             {
                 if (NativeOpenSsl.SSL_set_alpn_protos(ssl, NativeOpenSsl.AlpnWire, (uint)NativeOpenSsl.AlpnWire.Length) != 0)
