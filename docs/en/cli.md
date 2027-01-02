@@ -7,11 +7,13 @@
 ## Client commands
 
 ```text
-lingran check-config --config <file> [--secret-file-root <dir>] [--check-secrets] [--trust-root <file>] [--dns-trust-root <file>] [--l3 --l3-state-dir <dir>] [--rule-set-store <dir>] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]]
+lingran check-config --config <file> [--secret-file-root <dir>] [--check-secrets] [--trust-root <file>] [--dns-trust-root <file>] [--l3 --l3-state-dir <dir>] [--rule-set-store <dir>] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--system-dns --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]]
 lingran simulate-policy --config <file> --facts <file> [--rule-set-store <dir>]
-lingran run --config <file> [--secret-file-root <dir>] [--trust-root <file>] [--dns-trust-root <file>] [--rule-set-store <dir>] [--streamcore-rate-control fate|brutal|bbr] [--streamcore-rate-mbps <n>] [--streamcore-udp-offload] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--tun-adapter <name> --tun-state-dir <dir> [--tun-create] [--tun-wintun-dll <file>]] [--l3 --l3-state-dir <dir>]
+lingran run --config <file> [--secret-file-root <dir>] [--trust-root <file>] [--dns-trust-root <file>] [--rule-set-store <dir>] [--streamcore-rate-control fate|brutal|bbr] [--streamcore-rate-mbps <n>] [--streamcore-udp-offload] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--tun-adapter <name> --tun-state-dir <dir> [--tun-create] [--tun-wintun-dll <file>]] [--l3 --l3-state-dir <dir>] [--system-dns --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]]
 lingran system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]
 lingran system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+lingran system-dns-restore --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]
+lingran system-dns-recover --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]
 lingran rule-sets-bootstrap --store <dir>
 lingran network-tuning status
 lingran network-tuning apply --consent [--persist]
@@ -21,7 +23,7 @@ lingran help
 
 ### check-config
 
-Parse and validate the JSON document, absolute paths and default route policy without opening sockets. `--check-secrets` additionally resolves credentials and validates host composition (certificate/key, listeners and carrier configuration); it requires `--trust-root`. Exit codes: `0` accepted, `1` runtime or policy failure, `2` usage error, `3` check-config rejection.
+Parse and validate the JSON document, absolute paths and default route policy without opening sockets. `--check-secrets` additionally resolves credentials and validates host composition (certificate/key, listeners and carrier configuration); it requires `--trust-root`. Exit codes: `0` accepted, `1` runtime or policy failure, `2` usage error, `3` check-config rejection. With `--system-dns`, it also checks takeover policy and the state directory and prints the selected target, listeners and direct upstream mode; it does not bind port 53, write a journal or modify OS DNS settings.
 
 ### simulate-policy
 
@@ -40,13 +42,19 @@ Omitted flow fields stay unknown. The result is one of `block`, `reject` or `rou
 
 ### run
 
-Composes the configured client host, starts the loopback SOCKS5/HTTP CONNECT listener and waits for Ctrl+C. Default `streamCoreV1` uses StreamCoreV1 over UDP with same-port T1 fallback; `tlsTcpV1` selects T1 directly; `http3Exit` selects the HTTP/3 cover profile. `--trust-root` is required (1–64 PEM CERTIFICATE blocks) and replaces platform trust for all `quicStream` carriers. `--l3 --l3-state-dir <dir>` is a separate explicit mode and requires an `l3` section plus `--trust-root`.
+Composes the configured client host, starts the loopback SOCKS5/HTTP CONNECT listener and waits for Ctrl+C. Default `streamCoreV1` uses StreamCoreV1 over UDP with same-port T1 fallback; `tlsTcpV1` selects T1 directly; `http3Exit` selects the HTTP/3 cover profile. `--trust-root` is required (1–64 PEM CERTIFICATE blocks) and replaces platform trust for all `quicStream` carriers. `--l3 --l3-state-dir <dir>` is a separate explicit mode and requires an `l3` section plus `--trust-root`. `--system-dns` is a separate explicit opt-in that redirects the system resolver to a local forwarder; see below.
 
 StreamCoreV1 options: `--streamcore-rate-control fate|brutal|bbr` (default `fate`), `--streamcore-rate-mbps <n>` (only with `brutal`, `0 < n <= 100000`), and `--streamcore-udp-offload` (Linux GSO/GRO, default off; unsupported kernels fall back to the managed path). Requesting `--streamcore-udp-offload` on non-Linux or for a non-StreamCoreV1 profile is rejected. `--tls12-compatibility` is a ServerHost option and is rejected for QUIC.
 
 ### system-proxy-restore and system-proxy-recover
 
 `systemProxy.enabled` requires per-run `--system-proxy-consent <windows|linux-gnome|macos>` and `--system-proxy-app-data <existing absolute directory>` on every run of `check-config` and `run`. On macOS use `--system-proxy-service <name>` to select one `networksetup` service (one value; multiple values are rejected). These options are invalid when `systemProxy.enabled` is false, except for the two explicit journal commands. `system-proxy-restore` writes captured values back from the journal and returns; `system-proxy-recover` recovers the journal from an interrupted session. Normal exit restores values before releasing the listener; a failed restore retains the journal and exits nonzero. There is no crash auto-restore or watchdog.
+
+### system-dns, system-dns-restore and system-dns-recover
+
+`--system-dns` is an opt-in on `run` (and accepted by `check-config` for validation) that requires `--system-dns-state-dir <existing absolute non-reparse directory>`; its `journal.json` and `writer.lock` entries, when present, must be regular files. It requires custom DNS with encrypted `doh`/`dot` upstreams using IP-literal endpoints and `--dns-trust-root`, or `udp`/`tcp` upstreams on loopback addresses; `system` mode, Fake-IP, remote plaintext and hostname endpoints are rejected. On Windows, `--system-dns-interface <name>` optionally selects an adapter; without it the active IPv4 default-route adapter is used. On macOS, `--system-dns-service <name>` is required and selects the exact `networksetup` service. Linux rejects both target options.
+
+The client binds `127.0.0.1:53` and `[::1]:53` over UDP and TCP and forwards queries to the configured upstreams directly, not through the proxy tunnel. Binding or policy failure leaves OS DNS unchanged. It writes an integrity-checked journal of the original resolver state before changing it; a failed or cancelled step rolls back completed changes and exits nonzero; if rollback cannot be verified, the journal is kept and recovery is required. Normal exit and cancellation restore what was changed before the listeners stop. An unresolved journal blocks the next takeover (`cli.system_dns_recovery_required`) until you run `system-dns-restore` (write captured values back) or `system-dns-recover` (recover an interrupted session) with the same state directory and target options and enough privileges. A failed restore keeps the journal and exits nonzero. There is no crash auto-recovery or watchdog. `--system-dns` conflicts with `--l3` and `--tun-*`.
 
 ### rule-sets-bootstrap
 
@@ -66,6 +74,10 @@ Linux-only and never automatic. `status` is read-only. `apply --consent` require
 | `--check-secrets` | `check-config` only: resolve credentials and validate host composition; requires `--trust-root`. |
 | `--trust-root <file>` | PEM CERTIFICATE bundle (1–64 anchors) replacing platform trust for StreamCoreV1, T1/TLS-TCP and http3Exit; required by `run` and `check-config --check-secrets`. |
 | `--dns-trust-root <file>` | PEM CERTIFICATE bundle (1–64 anchors) for DoH/DoT DNS upstreams; required when custom DNS uses either encrypted upstream. |
+| `--system-dns` | `run` and `check-config` only: opt in to OS resolver takeover with a loopback DNS forwarder. Requires `--system-dns-state-dir` and custom encrypted or loopback DNS policy; `run` requires administrator rights. Conflicts with `--l3` and `--tun-*`. |
+| `--system-dns-state-dir <dir>` | Existing absolute, non-reparse directory for the takeover journal; required with `--system-dns` and for `system-dns-restore`/`system-dns-recover`. |
+| `--system-dns-interface <name>` | Windows target adapter; omitted selects the active IPv4 default-route adapter. Valid with `--system-dns` and the two maintenance commands. |
+| `--system-dns-service <name>` | macOS `networksetup` service name; required there. Valid with `--system-dns` and the two maintenance commands. |
 | `--rule-set-store <dir>` | Use the active bundle of an initialized local update store instead of embedded rule sets. Rejected with `tun` or `l3`. |
 | `--streamcore-rate-control <mode>` | `fate` (default), `brutal` or `bbr` for `streamCoreV1` flows. |
 | `--streamcore-rate-mbps <n>` | Fixed send rate for `brutal` only; `0 < n <= 100000`. |

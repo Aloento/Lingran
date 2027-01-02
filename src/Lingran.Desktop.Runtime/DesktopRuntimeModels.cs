@@ -316,6 +316,7 @@ public static class DesktopRuntimeCapabilities
         new() { Id = "policy.builtin-rulesets", Name = "Compiled rules and built-in rule sets", Available = true, Detail = "Compiled by PolicyCompiler with BuiltinPolicyRuleSetCatalog, or an explicit RuleSetBundleStore snapshot loaded at configuration load." },
         new() { Id = "diagnostics.config-derived", Name = "Config-derived diagnostic checks", Available = true, Detail = "DiagnosticEngine checks backed by registered config probes and the rule-set snapshot probe; no network measurement is implied." },
         new() { Id = "system-proxy", Name = "System proxy", Available = false, Detail = "Not supported. System proxy settings are never read, changed or restored." },
+        new() { Id = "system-dns", Name = "System DNS takeover (explicit opt-in)", Available = true, Detail = "Off by default. Requires a custom DNS configuration, explicit DoH/DoT trust roots and IP-literal endpoints (or loopback-only plain DNS), and administrator/root privileges. Listens on loopback UDP/TCP port 53 and connects directly to the configured upstreams; queries are not routed through the proxy tunnel. Restores the captured system DNS settings on disconnect and keeps a recovery journal." },
         new() { Id = "tun", Name = "TUN / system routing", Available = false, Detail = "Not wired to an end-to-end runtime. Tun fields fail closed when enabled." },
         new() { Id = "fake-ip", Name = "Fake-IP DNS", Available = false, Detail = "Not supported. Fake-IP fields fail closed; no implicit DNS fallback exists." },
         new() { Id = "lan-share", Name = "LAN sharing", Available = false, Detail = "Not supported. The entry listens on loopback only." },
@@ -338,12 +339,36 @@ public sealed record DesktopRuntimeLoadOptions
     public string? RuleSetStorePath { get; init; }
     /// <summary>Explicit environment for credential lookups. Null uses the process environment. The dictionary values are secrets and never appear in ToString.</summary>
     public IReadOnlyDictionary<string, string?>? SecretEnvironment { get; init; }
+    /// <summary>Explicit opt-in to system DNS takeover on Connect. Disabled by default; failure never breaks the proxy connection.</summary>
+    public bool EnableSystemDns { get; init; }
+    /// <summary>Optional directory for the system DNS lock and recovery journal. Null uses LocalApplicationData/Lingran.</summary>
+    public string? SystemDnsStateDirectory { get; init; }
+    /// <summary>Optional Windows interface name; null selects the active IPv4 default-route interface.</summary>
+    public string? SystemDnsInterface { get; init; }
+    /// <summary>Required macOS enabled network service name for system DNS takeover; null on other platforms.</summary>
+    public string? SystemDnsService { get; init; }
 
     public override string ToString() => "DesktopRuntimeLoadOptions { TrustRootPath = " + (TrustRootPath is null ? "none" : "set")
         + ", DnsTrustRootPath = " + (DnsTrustRootPath is null ? "none" : "set")
         + ", SecretFileRoot = " + (SecretFileRoot is null ? "none" : "set")
         + ", RuleSetStorePath = " + (RuleSetStorePath is null ? "none" : "set")
-        + ", SecretEnvironment = " + (SecretEnvironment is null ? "process" : "explicit-redacted") + " }";
+        + ", SecretEnvironment = " + (SecretEnvironment is null ? "process" : "explicit-redacted")
+        + ", EnableSystemDns = " + (EnableSystemDns ? "true" : "false")
+        + ", SystemDnsStateDirectory = " + (SystemDnsStateDirectory is null ? "default" : "set")
+        + ", SystemDnsInterface = " + (SystemDnsInterface is null ? "none" : "set")
+        + ", SystemDnsService = " + (SystemDnsService is null ? "none" : "set") + " }";
+}
+
+/// <summary>Non-secret projection of the system DNS takeover attempt for the current connection.</summary>
+public sealed record DesktopRuntimeSystemDns
+{
+    public bool Enabled { get; init; }
+    public bool Active { get; init; }
+    public string? Target { get; init; }
+    public string? Outcome { get; init; }
+    public string? Message { get; init; }
+
+    public override string ToString() => Enabled ? (Active ? "Enabled (active on " + Target + ")" : "Enabled (not active)") : "Disabled";
 }
 
 /// <summary>Result of a non-connecting full preflight of the loaded configuration. Nothing is bound and no network request is sent.</summary>
@@ -370,7 +395,7 @@ public static class DesktopRuntimeValidationNotEvaluated
     [
         "server-reachability: ValidateAsync does not open a connection; ConnectAsync composes and starts the configured carrier (StreamCoreV1 UDP/TLS 1.3 with T1/TLS-TCP fallback by default, or the explicitly configured TLS-TCP, HTTP/3 exit, FastTCP raw or three-tier profile) and reports the real handshake and active exit carrier.",
         "policy-health-probes: ValidateAsync compiles the policy and enables ClientHost-derived health at runtime only; it runs no latency or reachability measurement.",
-        "tun, system-proxy, fake-ip, lan-share, relay: unsupported and fail closed; no system setting is read or changed.",
+        "tun, system-proxy, fake-ip, lan-share, relay: unsupported and fail closed; validation reads or changes no system setting. System DNS takeover is an explicit opt-in that starts only on ConnectAsync and restores the original settings on disconnect; its DNS upstream is contacted directly, not through the proxy tunnel.",
         "node-snapshot-store: not part of Original configuration loading; no snapshot bundle is read or written by this runtime.",
     ];
 }
@@ -396,6 +421,8 @@ public sealed record DesktopRuntimeSnapshot
     /// <summary>Real TCP traffic counters for the current connection, or null while no host is connected.</summary>
     public DesktopRuntimeTrafficSnapshot? Traffic { get; init; }
     public IReadOnlyList<DesktopRuntimeLogEntry> LogEntries { get; init; } = [];
+    /// <summary>Current system DNS takeover state for this connection; null when no connection is active.</summary>
+    public DesktopRuntimeSystemDns? SystemDns { get; init; }
     public IReadOnlyList<DesktopRuntimeFeature> Features { get; init; } = DesktopRuntimeCapabilities.All;
 
     public bool HasConfiguration => Configuration is not null;

@@ -62,6 +62,8 @@
       "tests/Lingran.Tun.Host.Tests/Lingran.Tun.Host.Tests.csproj",
       "src/Lingran.SystemProxy.Host/Lingran.SystemProxy.Host.csproj",
       "tests/Lingran.SystemProxy.Host.Tests/Lingran.SystemProxy.Host.Tests.csproj",
+      "src/Lingran.SystemDns.Host/Lingran.SystemDns.Host.csproj",
+      "tests/Lingran.SystemDns.Host.Tests/Lingran.SystemDns.Host.Tests.csproj",
       "src/Lingran.Desktop.Core/Lingran.Desktop.Core.csproj",
       "src/Lingran.Desktop.Runtime/Lingran.Desktop.Runtime.csproj",
       "src/Lingran.Desktop/Lingran.Desktop.csproj",

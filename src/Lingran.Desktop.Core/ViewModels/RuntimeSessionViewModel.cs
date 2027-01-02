@@ -207,6 +207,22 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
         ? count.ToString(CultureInfo.InvariantCulture)
         : "—";
 
+    /// <summary>Whether this connection has a system DNS takeover status to display.</summary>
+    public bool HasSystemDnsStatus => _snapshot.SystemDns is { Enabled: true };
+
+    /// <summary>Active or inactive system DNS takeover status for this connection.</summary>
+    public string SystemDnsStatusText => _snapshot.SystemDns is { Enabled: true } status
+        ? status.Active
+            ? _text.Format("runtime.systemDns.active", status.Target ?? "—")
+            : _text["runtime.systemDns.inactive"]
+        : string.Empty;
+
+    /// <summary>Runtime-provided explanation or warning for the system DNS takeover attempt.</summary>
+    public string SystemDnsDetailText => _snapshot.SystemDns is { Enabled: true, Message: { Length: > 0 } message } ? message : string.Empty;
+
+    /// <summary>Whether the runtime provided a system DNS warning or explanation to display.</summary>
+    public bool HasSystemDnsDetail => !string.IsNullOrEmpty(SystemDnsDetailText);
+
     /// <summary>Elapsed connected time; the window's one-second tick refreshes this without polling the network.</summary>
     public string UptimeText => _snapshot.Uptime is { } uptime
         ? string.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}:{2:00}", (long)uptime.TotalHours, uptime.Minutes, uptime.Seconds)

@@ -4,6 +4,7 @@ using Lingran.FastTcp.Raw;
 using Lingran.MsQuic.Hosting;
 using Lingran.Policy;
 using Lingran.QuicStreams;
+using Lingran.SystemDns.Host;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
 using Lingran.StreamCore.Security;
@@ -27,6 +28,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
 {
     private global::Lingran.ClientHost.ClientHost? _host;
     private DesktopDnsRuntime? _dns;
+    private SystemDnsSession? _systemDns;
     private DesktopTrustRootStore? _httpTrust;
     private DesktopTrustRootStore? _dnsTrust;
     private int _disposed;
@@ -42,6 +44,73 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
 
     internal global::Lingran.ClientHost.ClientHost Host => _host ?? throw new ObjectDisposedException(nameof(DesktopRuntimeComposition));
     internal QuicStreamClientOptions? QuicOptions { get; }
+    internal bool SystemDnsEnabled => _systemDns is { IsRunning: true };
+
+    /// <summary>
+    /// Starts the explicit system DNS takeover for a verified connection, if enabled. Listeners are
+    /// bound before the OS DNS settings are changed. Any failure is returned as a warning and never
+    /// stops the proxy connection; a partially applied change is rolled back by the DNS session.
+    /// </summary>
+    internal async ValueTask<DesktopSystemDnsStart> StartSystemDnsTakeoverAsync(DesktopLoadedConfig loaded, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(loaded);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        DesktopRuntimeLoadOptions options = loaded.Options;
+        if (!options.EnableSystemDns)
+            return new DesktopSystemDnsStart(false, new DesktopRuntimeSystemDns { Enabled = false, Active = false }, null);
+
+        DesktopSystemDnsPreparation preparation = DesktopSystemDns.Prepare(loaded.Config.Dns, options, _dnsTrust?.Certificates);
+        if (preparation.WarningCode is not null || preparation.Plan?.Session is null || preparation.WarningMessage is not null)
+        {
+            string code = preparation.WarningCode ?? DesktopSystemDns.UnavailableCode;
+            string message = preparation.WarningMessage ?? "System DNS takeover could not be prepared. No system DNS setting was changed.";
+            return new DesktopSystemDnsStart(false,
+                new DesktopRuntimeSystemDns { Enabled = true, Active = false, Target = preparation.Plan?.TargetDescription, Message = message },
+                new DesktopRuntimeDiagnostic(code, "$.systemDns", message, DesktopRuntimeDiagnosticSeverity.Warning));
+        }
+
+        SystemDnsSession session = preparation.Plan.Session;
+        _systemDns = session;
+        cancellationToken.ThrowIfCancellationRequested();
+        SystemDnsStartResult start;
+        try
+        {
+            start = await session.StartAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw; // Composition disposal restores any applied or journaled change.
+        }
+        catch (Exception)
+        {
+            start = new SystemDnsStartResult(null, session.ApplyResult,
+                "System DNS takeover failed unexpectedly. Any verified rollback was attempted; if a recovery journal remains, use system-dns-recover before reconnecting. The proxy connection continues without system DNS takeover.");
+        }
+
+        if (start.Succeeded && session.IsRunning)
+        {
+            SystemDnsOperationResult applied = start.Apply ?? session.ApplyResult!;
+            return new DesktopSystemDnsStart(true,
+                new DesktopRuntimeSystemDns
+                {
+                    Enabled = true, Active = true, Target = session.TargetDescription,
+                    Outcome = applied.Outcome.ToString(), Message = applied.Message,
+                }, null);
+        }
+
+        // The session already rolled back on failure and stopped any listeners it started; it holds no
+        // resources now. Do not run a second restore here: a remaining journal is reported for explicit recovery.
+        Interlocked.CompareExchange(ref _systemDns, null, session);
+        SystemDnsOperationResult? result = start.Apply ?? session.ApplyResult;
+        string failureMessage = (start.Error ?? "System DNS takeover was not applied.") + " The proxy connection continues without system DNS takeover.";
+        return new DesktopSystemDnsStart(false,
+            new DesktopRuntimeSystemDns
+            {
+                Enabled = true, Active = false, Target = session.TargetDescription,
+                Outcome = result?.Outcome.ToString(), Message = failureMessage,
+            },
+            new DesktopRuntimeDiagnostic(DesktopSystemDns.UnavailableCode, "$.systemDns", failureMessage, DesktopRuntimeDiagnosticSeverity.Warning));
+    }
 
     internal static QuicStreamClientOptions BuildHttp3ExitOptions(ClientConfig config, IReadOnlyList<System.Security.Cryptography.X509Certificates.X509Certificate2> trustRoots)
     {
@@ -325,6 +394,24 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
         }
         finally
         {
+            SystemDnsSession? systemDns = Interlocked.Exchange(ref _systemDns, null);
+            if (systemDns is not null)
+            {
+                try
+                {
+                    SystemDnsOperationResult restore = await systemDns.StopAsync().ConfigureAwait(false);
+                    if (!restore.Succeeded)
+                    {
+                        throw new InvalidOperationException(
+                            "System DNS settings could not be restored (" + restore.Outcome + "): " + restore.Message
+                            + " Run system-dns-recover with the same target options and administrator privileges before reconnecting.");
+                    }
+                }
+                catch (Exception exception)
+                {
+                    first ??= exception;
+                }
+            }
             DesktopDnsRuntime? dns = Interlocked.Exchange(ref _dns, null);
             if (dns is not null)
             {
