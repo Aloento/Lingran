@@ -1,0 +1,374 @@
+{
+  "kind": "lingran-fair-matrix-recipe",
+  "version": 1,
+  "status": "documentation manifest only; FairBench does not execute this file directly. A1 execution awaits lead GO.",
+  "updatedUtc": "2027-01-02T10:56:00Z",
+  "scope": "streamcore-gate-fair: same-window B/D/E/F matrix for candidate42e16792 vs cab62 baseline vs Hysteria2 fair-BBR, with explicit HY multiEndpoint/singleEndpoint topology control; separate formal 3-rep high-loss windows at 20ms and 120ms for iid 10/15/20% and GE 5%/burst4.",
+  "package": {
+    "path": "C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-fair-20270102/streamcore-gate-fair-cab62-candidate42-linux-arm64.tar.gz",
+    "bytes": 226155498,
+    "sha256": "7c81849ea001a11c9f425a1868c7e327db1e9a494f79805c8de658c60273819f",
+    "layout": {
+      "fairbench": "fairbench/",
+      "candidate42Product": "candidate42/product",
+      "cab62Product": "cab62/product",
+      "platformRunner": "runners/platform.runner.json",
+      "hyRunners": "runners/hysteria2-v2.14.1-bbr*.linux-arm64.runner.json"
+    },
+    "note": "FairBench is a Linux arm64 framework-dependent publish from current branch v1/agent/streamcore-gate HEAD plus the routed-netem C# changes; product arms are Linux arm64 self-contained CLI/ServerHost publishes from the named Git commits. HY binary is NOT in the package; stage from A1 pinned cache and verify SHA-256."
+  },
+  "binaries": {
+    "candidate42": {
+      "commit": "42e16792805eb41afc72703cac564c73423de251",
+      "branch": "v1/agent/streamcore-gate",
+      "cliDll": "candidate42/product/cli/lingran.dll",
+      "cliDllSha256": "6488c45ae5cee2bcd320b5170500e5f8fc17d178026b0ddeea8e4a66d12215c6",
+      "serverStreamCoreDllSha256": "a61a73ea3f695a6bed30fa8beed96ae172f7289edf71f3a3c49b84851fbdfc11",
+      "serverHostDllSha256": "64641b88bd41612f1e04692c36a0d587bf48b03a5ac675f96e8c19ab73b53d6f",
+      "rateControl": "fate",
+      "acceptedReceiveBufferBytes": 32768
+    },
+    "cab62": {
+      "commit": "cab62dd791a598b4128017c6e07108576e99c2e6",
+      "cliDll": "cab62/product/cli/lingran.dll",
+      "cliDllSha256": "d506a376d8e681b30fa5151bef85a154ddda06e210f48dbba17ae5c06ee8d5de",
+      "serverStreamCoreDllSha256": "d875fc934a3e915cf29a3bf40a216b680814681fdff2131deee22ace9097b3ff",
+      "serverHostDllSha256": "71d3cdc5d576ec0557d4601fdf838e96b8e45fb87831edf870ff027b09a1e8da",
+      "rateControl": "fate",
+      "acceptedReceiveBufferBytes": "default/fallback"
+    },
+    "fairbench": {
+      "dllSha256": "6700f80c8408f395483170a4b196a18cee2a59f7b1a0129450621af59080a296",
+      "streamCoreDllSha256": "28a370323ccfb30db2670d8c0b8f25c5d6f26f0085807624c50b0a39283b1813"
+    },
+    "hysteria": {
+      "version": "v2.14.1",
+      "file": "hysteria-linux-arm64",
+      "archivePath": "linux-arm64/hysteria-linux-arm64 or tmp/fair/upstream/hysteria-linux-arm64",
+      "sha256": "01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18",
+      "note": "official pinned binary supplied by lead/A1 cache; never commit"
+    }
+  },
+  "runners": {
+    "platform.runner.json": {
+      "sha256": "9a2c07a9f9a7c007ae5b203d91527596aae36ab949b796cf9f4a0763cc970f70",
+      "multiEndpoint": true,
+      "actualSocketEndpoints": "StreamCoreV1 opens one UDP socket per proxied TCP flow; prior A1 window recorded clientEndpointCount=2"
+    },
+    "hysteria2-v2.14.1-bbr.linux-arm64.runner.json": {
+      "sha256": "f631af31ef8f08a11de7d121d9e4938a854e81707463a5947ba85bf562f781a4",
+      "multiEndpoint": true,
+      "actualClientEndpointCountLocalSmoke": 1,
+      "note": "primary fair BBR HY runner: no bandwidth block; shaper permits multiple client endpoints like the platform runner, but HY itself uses one QUIC UDP socket"
+    },
+    "hysteria2-v2.14.1-bbr-single.linux-arm64.runner.json": {
+      "sha256": "244a26b3f15dce30e0b8dacfd43ccd455f6966a07e22ab16787e37d99cf802e0",
+      "multiEndpoint": false,
+      "actualClientEndpointCountLocalSmoke": 1,
+      "note": "explicit topology-sensitivity control; same HY BBR config without --multi-endpoint"
+    }
+  },
+  "common": {
+    "arm": "proxy",
+    "transportShape": "udp",
+    "mbps": 100,
+    "queueKiB": 1024,
+    "chunkKiB": 64,
+    "bytesMiB": 32,
+    "warmupMiB": 8,
+    "steadyStateArgs": [
+      "--steady-state",
+      "--steady-state-skip-percent",
+      "10"
+    ],
+    "timeoutSeconds": 180,
+    "seeds": "seed=rep for rep1..3",
+    "armOrder": "rotate by rep; record order in manifest",
+    "lossDirection": "forward only; reverse-loss-pct omitted (=0)",
+    "rateControlNote": "StreamCore arms always pass --streamcore-rate-control fate; HY runners have no bandwidth block and never use a streamcore flag. Brutal/fixed-rate HY runners are not allowed as hard-gate evidence.",
+    "workloadNote": "24MiB measured + 8MiB warmup, 64KiB chunks; use --transport-shape udp explicitly for clarity (default)."
+  },
+  "windows": [
+    {
+      "id": "W1-gate-BDEF",
+      "title": "Same-window B/D/E/F gate + baseline + HY topology control",
+      "cells": [
+        {
+          "id": "B",
+          "rttMs": 120,
+          "lossPct": 0,
+          "lossModel": "iid"
+        },
+        {
+          "id": "D",
+          "rttMs": 20,
+          "lossPct": 1,
+          "lossModel": "iid"
+        },
+        {
+          "id": "E",
+          "rttMs": 120,
+          "lossPct": 5,
+          "lossModel": "iid"
+        },
+        {
+          "id": "F",
+          "rttMs": 20,
+          "lossPct": 5,
+          "lossModel": "iid"
+        }
+      ],
+      "arms": [
+        "candidate42",
+        "cab62",
+        "hy_multi",
+        "hy_single"
+      ],
+      "reps": 3,
+      "runs": 48,
+      "armOrderByRep": {
+        "1": [
+          "candidate42",
+          "cab62",
+          "hy_multi",
+          "hy_single"
+        ],
+        "2": [
+          "cab62",
+          "hy_multi",
+          "hy_single",
+          "candidate42"
+        ],
+        "3": [
+          "hy_multi",
+          "hy_single",
+          "candidate42",
+          "cab62"
+        ]
+      },
+      "runnerByArm": {
+        "candidate42": "candidate42/runners/platform.runner.json",
+        "cab62": "cab62/runners/platform.runner.json",
+        "hy_multi": "runners/hysteria2-v2.14.1-bbr.linux-arm64.runner.json",
+        "hy_single": "runners/hysteria2-v2.14.1-bbr-single.linux-arm64.runner.json"
+      },
+      "upstreamDirByArm": {
+        "candidate42": "candidate42/product",
+        "cab62": "cab62/product",
+        "hy_multi": "tmp/fair/upstream",
+        "hy_single": "tmp/fair/upstream"
+      },
+      "extraArgsByArm": {
+        "candidate42": [
+          "--streamcore-rate-control",
+          "fate"
+        ],
+        "cab62": [
+          "--streamcore-rate-control",
+          "fate"
+        ],
+        "hy_multi": [],
+        "hy_single": []
+      },
+      "primaryComparison": "candidate42 vs hy_multi (fair BBR) on D/E/F; cab62 baseline included in same window; hy_single is the topology/asymmetry sensitivity control. Gate conclusion uses valid exact/SHA rows only and reports medians/dispersion."
+    },
+    {
+      "id": "W2-highloss-20ms",
+      "title": "Formal high-loss iid 10/15/20% and GE 5%/burst4 at 20ms",
+      "rttMs": 20,
+      "cells": [
+        {
+          "id": "L10-20",
+          "rttMs": 20,
+          "lossPct": 10,
+          "lossModel": "iid"
+        },
+        {
+          "id": "L15-20",
+          "rttMs": 20,
+          "lossPct": 15,
+          "lossModel": "iid"
+        },
+        {
+          "id": "L20-20",
+          "rttMs": 20,
+          "lossPct": 20,
+          "lossModel": "iid"
+        },
+        {
+          "id": "GE5-b4-20",
+          "rttMs": 20,
+          "lossPct": 5,
+          "lossModel": "gilbert-elliott",
+          "lossGeBurstMeanPackets": 4
+        }
+      ],
+      "arms": [
+        "candidate42",
+        "cab62",
+        "hy_multi"
+      ],
+      "reps": 3,
+      "runs": 36,
+      "armOrderByRep": {
+        "1": [
+          "candidate42",
+          "cab62",
+          "hy_multi"
+        ],
+        "2": [
+          "cab62",
+          "hy_multi",
+          "candidate42"
+        ],
+        "3": [
+          "hy_multi",
+          "candidate42",
+          "cab62"
+        ]
+      },
+      "runnerByArm": {
+        "candidate42": "candidate42/runners/platform.runner.json",
+        "cab62": "cab62/runners/platform.runner.json",
+        "hy_multi": "runners/hysteria2-v2.14.1-bbr.linux-arm64.runner.json"
+      },
+      "upstreamDirByArm": {
+        "candidate42": "candidate42/product",
+        "cab62": "cab62/product",
+        "hy_multi": "tmp/fair/upstream"
+      },
+      "extraArgsByArm": {
+        "candidate42": [
+          "--streamcore-rate-control",
+          "fate"
+        ],
+        "cab62": [
+          "--streamcore-rate-control",
+          "fate"
+        ],
+        "hy_multi": []
+      },
+      "geNote": "For GE5-b4 add --loss-pct 5 --loss-ge-burst-mean 4; this is forward-only GE because reverse loss defaults to 0 and the shaper only enables GE on a direction with positive loss."
+    },
+    {
+      "id": "W3-highloss-120ms",
+      "title": "Formal high-loss iid 10/15/20% and GE 5%/burst4 at 120ms",
+      "rttMs": 120,
+      "cells": [
+        {
+          "id": "L10-120",
+          "rttMs": 120,
+          "lossPct": 10,
+          "lossModel": "iid"
+        },
+        {
+          "id": "L15-120",
+          "rttMs": 120,
+          "lossPct": 15,
+          "lossModel": "iid"
+        },
+        {
+          "id": "L20-120",
+          "rttMs": 120,
+          "lossPct": 20,
+          "lossModel": "iid"
+        },
+        {
+          "id": "GE5-b4-120",
+          "rttMs": 120,
+          "lossPct": 5,
+          "lossModel": "gilbert-elliott",
+          "lossGeBurstMeanPackets": 4
+        }
+      ],
+      "arms": [
+        "candidate42",
+        "cab62",
+        "hy_multi"
+      ],
+      "reps": 3,
+      "runs": 36,
+      "armOrderByRep": {
+        "1": [
+          "candidate42",
+          "cab62",
+          "hy_multi"
+        ],
+        "2": [
+          "cab62",
+          "hy_multi",
+          "candidate42"
+        ],
+        "3": [
+          "hy_multi",
+          "candidate42",
+          "cab62"
+        ]
+      },
+      "runnerByArm": {
+        "candidate42": "candidate42/runners/platform.runner.json",
+        "cab62": "cab62/runners/platform.runner.json",
+        "hy_multi": "runners/hysteria2-v2.14.1-bbr.linux-arm64.runner.json"
+      },
+      "upstreamDirByArm": {
+        "candidate42": "candidate42/product",
+        "cab62": "cab62/product",
+        "hy_multi": "tmp/fair/upstream"
+      },
+      "extraArgsByArm": {
+        "candidate42": [
+          "--streamcore-rate-control",
+          "fate"
+        ],
+        "cab62": [
+          "--streamcore-rate-control",
+          "fate"
+        ],
+        "hy_multi": []
+      },
+      "geNote": "For GE5-b4 add --loss-pct 5 --loss-ge-burst-mean 4."
+    }
+  ],
+  "metrics": [
+    "valid",
+    "bytesExact",
+    "sha256Match",
+    "goodputMbps(official)",
+    "postWarmupMbps",
+    "tailMbps",
+    "chunkLatencyMs.P95Ms",
+    "totalCpuSecondsPerGiB",
+    "endpointCpuSecondsPerGiB",
+    "wireToAppTotal/transportMetrics",
+    "packetsPerSecond",
+    "shaper queueDrops/lossDropped",
+    "config.multiEndpoint",
+    "shaperStats.clientEndpoints length"
+  ],
+  "estimatedWindows": [
+    {
+      "id": "W1-gate-BDEF",
+      "runs": 48,
+      "estimateMinutes": "6-9 including ~1.5-2min upload/extract/hash and cleanup",
+      "note": "cutoff gate recommended; stop new runs at GO+8min"
+    },
+    {
+      "id": "W2-highloss-20ms",
+      "runs": 36,
+      "estimateMinutes": "7-10 including staging/cleanup",
+      "note": "high-loss streams slower; use separate window"
+    },
+    {
+      "id": "W3-highloss-120ms",
+      "runs": 36,
+      "estimateMinutes": "8-12 including staging/cleanup",
+      "note": "high-loss + high RTT; use separate window; all estimates are pre-run and not measured A1 durations"
+    }
+  ],
+  "limitations": [
+    "No A1 execution has been performed for this package; only local Windows smoke/validation and unit tests.",
+    "Routed tc-netem CLI/helpers are unit-tested and rejected on Windows as designed; Linux netns veth+iptables/nft runtime is unverified because WSL is absent locally.",
+    "HY multiEndpoint runner only permits multiple client endpoints in the shaper; actual HY remains one endpoint (proven locally), so topology comparison is explicit and recorded, not claimed identical.",
+    "High-loss matrix is exploratory/formal future work, not an A1 result and not a substitute for 1%/5% hard gate."
+  ]
+}

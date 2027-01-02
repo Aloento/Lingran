@@ -496,10 +496,10 @@ public static partial class RunCommand
 
     private static async Task<int> RunAsync(string[] args)
     {
-        var bag = new OptionBag(args, 0, "--steady-state");
+        var bag = new OptionBag(args, 0, "--steady-state", "--netem-routed");
         bag.AllowOnly("--arm", "--bytes-mib", "--warmup-mib", "--chunk-kib", "--seed", "--rtt-ms", "--loss-pct", "--reverse-loss-pct", "--loss-ge-burst-mean",
             "--mbps", "--queue-kib", "--label", "--out", "--run-dir", "--runner", "--upstream-dir", "--initial-rate-mbps", "--floor-mbps", "--timeout-seconds", "--io-mode",
-            "--transport-shape", "--netem-address", "--streamcore-rate-control", "--streamcore-rate-mbps",
+            "--transport-shape", "--netem-address", "--netem-routed", "--netem-resolve-host", "--streamcore-rate-control", "--streamcore-rate-mbps",
             "--steady-state", "--steady-state-skip-percent");
         string arm = bag.Required("--arm").ToLowerInvariant();
         if (arm is not ("streamcore" or "proxy" or "direct")) throw new ArgumentException("--arm must be streamcore, proxy or direct");
@@ -511,8 +511,17 @@ public static partial class RunCommand
         string netemAddress = bag.String("--netem-address", "");
         if (tcpNetem && netemAddress.Length > 0 && (!IPAddress.TryParse(netemAddress, out IPAddress? exitCandidate) || exitCandidate.AddressFamily != AddressFamily.InterNetwork))
             throw new ArgumentException("--netem-address must be an IPv4 address for the netns dummy exit interface");
+        bool netemRouted = bag.Has("--netem-routed");
+        string netemResolveHost = bag.String("--netem-resolve-host", "");
+        if (!tcpNetem && (netemRouted || netemResolveHost.Length > 0))
+            throw new ArgumentException("--netem-routed/--netem-resolve-host require --transport-shape tcp-netem");
+        if (netemResolveHost.Length > 0)
+        {
+            if (!netemRouted) throw new ArgumentException("--netem-resolve-host requires --netem-routed");
+            NetemShaping.ValidateResolveHostname(netemResolveHost);
+        }
         if (tcpNetem && Environment.GetEnvironmentVariable(NetemShaping.InsideEnvironment) != "1")
-            return await NetemShaping.RunInNetnsAsync(args, netemAddress).ConfigureAwait(false);
+            return await NetemShaping.RunInNetnsAsync(args, netemAddress, netemRouted, netemResolveHost).ConfigureAwait(false);
         int bytesMiB = bag.Int("--bytes-mib", 192);
         int warmupMiB = bag.Int("--warmup-mib", 64);
         int chunkKiB = bag.Int("--chunk-kib", 64);

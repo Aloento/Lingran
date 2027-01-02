@@ -394,6 +394,55 @@ public sealed class FairBenchTests
     }
 
     [Fact]
+    public void NetemShaping_RoutedTopologyBuildersCreateVethNatAndHostsFile()
+    {
+        NetemShaping.ValidateResolveHostname("www.microsoft.com");
+        Assert.Throws<ArgumentException>(() => NetemShaping.ValidateResolveHostname("bad host"));
+        Assert.Throws<ArgumentException>(() => NetemShaping.ValidateResolveHostname("bad/host"));
+        List<string[]> setup = NetemShaping.BuildRoutedSetupCommands("lfair-12345678", "lfh12345678", "lfn12345678", "192.0.2.1/30", "192.0.2.2/30", "192.0.2.1");
+        Assert.Equal(7, setup.Count);
+        Assert.DoesNotContain(setup, c => c.SequenceEqual(["netns", "add", "lfair-12345678"]));
+        Assert.Contains(setup, c => c.SequenceEqual(["link", "add", "lfh12345678", "type", "veth", "peer", "name", "lfn12345678"]));
+        Assert.Contains(setup, c => c.SequenceEqual(["link", "set", "lfn12345678", "netns", "lfair-12345678"]));
+        Assert.Contains(setup, c => c.SequenceEqual(["addr", "add", "192.0.2.1/30", "dev", "lfh12345678"]));
+        Assert.Contains(setup, c => c.SequenceEqual(["netns", "exec", "lfair-12345678", "ip", "addr", "add", "192.0.2.2/30", "dev", "lfn12345678"]));
+        Assert.Contains(setup, c => c.SequenceEqual(["netns", "exec", "lfair-12345678", "ip", "route", "add", "default", "via", "192.0.2.1", "dev", "lfn12345678"]));
+        List<string[]> iptAdd = NetemShaping.BuildRoutedNatCommands(true, "lfair_12345678", "lfh12345678", "eth0", "192.0.2.2", add: true);
+        List<string[]> iptDel = NetemShaping.BuildRoutedNatCommands(true, "lfair_12345678", "lfh12345678", "eth0", "192.0.2.2", add: false);
+        Assert.Equal(3, iptAdd.Count);
+        Assert.Equal(3, iptDel.Count);
+        Assert.Contains(iptAdd, c => c.Contains("MASQUERADE") && c.Contains("192.0.2.2/32") && c.Contains("eth0"));
+        Assert.Contains(iptAdd, c => c.Contains("FORWARD") && c.Contains("lfh12345678") && c.Contains("ACCEPT"));
+        Assert.All(iptDel, c => Assert.Contains("-D", c));
+        List<string[]> nftAdd = NetemShaping.BuildRoutedNatCommands(false, "lfair_12345678", "lfh12345678", "eth0", "192.0.2.2", add: true);
+        List<string[]> nftDel = NetemShaping.BuildRoutedNatCommands(false, "lfair_12345678", "lfh12345678", "eth0", "192.0.2.2", add: false);
+        Assert.Contains(nftAdd, c => c.SequenceEqual(["add", "table", "inet", "lfair_12345678"]));
+        Assert.Contains(nftAdd, c => c.Contains("masquerade") && c.Contains("192.0.2.2/32") && c.Contains("eth0"));
+        Assert.Contains(nftAdd, c => c.Contains("hook") && c.Contains("forward"));
+        Assert.Single(nftDel);
+        Assert.Equal(["delete", "table", "inet", "lfair_12345678"], nftDel[0]);
+        string hosts = NetemShaping.BuildRoutedHostsContent(["203.0.113.7", "not-an-ip", "203.0.113.7", "2001:db8::1"], "www.microsoft.com");
+        Assert.Equal("127.0.0.1 localhost\n203.0.113.7 www.microsoft.com\n", hosts);
+        Assert.Throws<InvalidOperationException>(() => NetemShaping.BuildRoutedHostsContent(["2001:db8::1"], "www.microsoft.com"));
+    }
+
+    [Fact]
+    public void CommittedHysteriaFairBbrRunners_DisableBandwidthAndDeclareTopologyFlags()
+    {
+        string bench = LocateBenchDll();
+        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(bench)!, "..", "..", "..", "..", ".."));
+        string examples = Path.Combine(root, "tests", "Lingran.FairBench", "examples");
+        RunnerSpec multi = RunnerSpec.Load(Path.Combine(examples, "hysteria2-v2.14.1-bbr.linux-arm64.runner.json"));
+        RunnerSpec single = RunnerSpec.Load(Path.Combine(examples, "hysteria2-v2.14.1-bbr-single.linux-arm64.runner.json"));
+        Assert.True(multi.MultiEndpoint);
+        Assert.False(single.MultiEndpoint);
+        Assert.Equal("hysteria-linux-arm64", multi.Client.Exe);
+        string clientText = multi.Files.Single(file => file.Path == "{runDir}/client.yaml").Content;
+        Assert.DoesNotContain("bandwidth:", clientText);
+        Assert.Contains("server: 127.0.0.1:{shaperClientPort}", clientText);
+    }
+
+    [Fact]
     public void CommittedProductRunners_LoadWithExpectedFixtures()
     {
         string bench = LocateBenchDll();
