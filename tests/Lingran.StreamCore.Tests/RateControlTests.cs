@@ -386,6 +386,114 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void Fate_ColdBoostRateGateRejectsBelowNinetyPercentDelivery()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; double maxPace = 0; bool sawBoost = false;
+        for (int i = 0; i < 120; i++)
+        {
+            FeedFateStep(c, ref now, ref packets, 40e6, 20_000);
+            sawBoost |= c.LastTransitionReason is "startup-cold-boost" or "cruise-cold-boost";
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        Assert.False(sawBoost, "40 Mbps delivery from a 50 Mbps probe must not pass the 0.90 rate gate");
+        Assert.True(maxPace < 100e6, $"rate gate allowed an unconfirmed 100 Mbps boost: {maxPace / 1e6:F1} Mbps");
+        Assert.True(c.DeliveredRateMaxBps <= 55e6);
+    }
+
+    [Fact]
+    public void Fate_ColdBoostBelowSaturationDrainsWithoutCruiseOrOvershoot()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; double maxPace = 0; bool sawBoost = false; bool sawCruise = false; bool sawDrain = false;
+        for (int i = 0; i < 60; i++)
+        {
+            FeedFateStep(c, ref now, ref packets, 70e6, 20_000);
+            sawBoost |= c.LastTransitionReason == "startup-cold-boost";
+            sawCruise |= c.LastTransitionReason == "cruise-cold-boost";
+            sawDrain |= c.LastTransitionReason is "drain-startup-boost-saturation" or "drain-saturation";
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        Assert.True(sawBoost);
+        Assert.False(sawCruise, "70 Mbps fresh delivery must not confirm Cruise at the 100 Mbps boost");
+        Assert.True(sawDrain, "below-saturation fresh delivery after boost must Drain");
+        Assert.True(maxPace <= 100e6 + 1.0, $"post-boost path overshot to {maxPace / 1e6:F1} Mbps");
+    }
+
+    [Fact]
+    public void Fate_ColdBoostDelaySpikeAfterBoostDrainsInsteadOfCruise()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; bool boosted = false;
+        for (int i = 0; i < 40 && !boosted; i++)
+        {
+            FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+            boosted = c.LastTransitionReason == "startup-cold-boost";
+        }
+        Assert.True(boosted);
+        Assert.Equal(100e6, c.PacingRateBps, 0);
+        FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+        // 70 ms is a real delay spike above the 60 ms gate even though one sample has not yet inflated SRTT.
+        FeedFateStep(c, ref now, ref packets, 100e6, 70_000);
+        Assert.Equal(RateControlState.Drain, c.State);
+        Assert.Equal("drain-startup-boost-rtt", c.LastTransitionReason);
+        double maxPace = c.PacingRateBps;
+        bool sawBoostCruise = false;
+        for (int i = 0; i < 20; i++)
+        {
+            FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+            sawBoostCruise |= c.LastTransitionReason == "cruise-cold-boost";
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        Assert.False(sawBoostCruise, "a post-boost RTT spike must not enter Cruise via the boost path");
+        // The immediate spike takes the boost-specific Drain; after healthy reports normal Cruise probing may resume,
+        // but neither Cruise-at-boost nor Startup's 1.5x growth toward 150 Mbps is allowed.
+        Assert.True(maxPace <= 115e6, $"post-boost delay spike allowed excessive pacing {maxPace / 1e6:F1} Mbps");
+    }
+
+    [Fact]
+    public void Fate_ColdBoostApplicationLimitedPauseKeepsPendingUntilFreshDelivery()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; bool boosted = false;
+        for (int i = 0; i < 40 && !boosted; i++)
+        {
+            FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+            boosted = c.LastTransitionReason == "startup-cold-boost";
+        }
+        Assert.True(boosted);
+        for (int i = 0; i < 6; i++)
+        {
+            now += 50_000;
+            c.OnApplicationLimited(now, true);
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.OnRttSample(now, 20_000);
+            c.OnRound(now);
+            Assert.Equal(RateControlState.Startup, c.State);
+            Assert.InRange(c.PacingRateBps, 99e6, 101e6);
+        }
+        // Flow-window/application-limited pauses clear delivery history; the pending boost must wait for fresh delivery,
+        // then confirm Cruise without ever taking the normal 1.5x Startup growth to 150 Mbps.
+        bool sawCruise = false; double maxPace = c.PacingRateBps;
+        for (int i = 0; i < 60; i++)
+        {
+            FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+            sawCruise |= c.LastTransitionReason == "cruise-cold-boost";
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        Assert.True(sawCruise, "healthy fresh delivery did not confirm the pending boost after pause");
+        Assert.InRange(maxPace, 99e6, 115e6);
+    }
+
+    [Fact]
     public void Fate_HighRttNeverUsesColdBoost()
     {
         var cfg = FateConfig(initialMbps: 50.0);

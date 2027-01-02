@@ -476,10 +476,11 @@ internal sealed class FateRateController : IRateController
                 // A low-RTT, low-loss path that delivered the initial probe at close to its pacing can safely try
                 // the 100 Mbps cold-start target. High-RTT paths, lossy paths, and links already showing RTT
                 // inflation keep the conservative 50 Mbps Startup and its bounded growth.
-                if (!_coldStartBoostUsed
-                    && !IsRttInflated()
+                bool coldStartPathHealthy = !IsRttInflated()
                     && _srttUs > 0 && _srttUs <= ColdStartBoostMaxRttUs
-                    && _latestRttUs > 0 && _latestRttUs <= ColdStartBoostMaxRttUs
+                    && _latestRttUs > 0 && _latestRttUs <= ColdStartBoostMaxRttUs;
+                if (!_coldStartBoostUsed
+                    && coldStartPathHealthy
                     && startupReference >= PacingRateBps * ColdStartBoostMinDeliveryRatio
                     && HighLoss <= ColdStartBoostMaxLoss
                     && PacingRateBps < ColdStartBoostTargetBps)
@@ -495,7 +496,9 @@ internal sealed class FateRateController : IRateController
                 }
                 if (_coldStartBoostUsed && PacingRateBps >= ColdStartBoostTargetBps)
                 {
-                    if (startupSaturationReference >= PacingRateBps * _startupSaturationRatio)
+                    // A delay spike after the boost, or a fresh delivery that fails to fill the boosted rate,
+                    // must not hand over to Cruise and must never take the normal 1.5x Startup growth to 150 Mbps.
+                    if (coldStartPathHealthy && startupSaturationReference >= PacingRateBps * _startupSaturationRatio)
                     {
                         State = RateControlState.Cruise;
                         LastTransitionReason = "cruise-cold-boost";
@@ -506,7 +509,7 @@ internal sealed class FateRateController : IRateController
                     }
                     else
                     {
-                        LastTransitionReason = "drain-startup-boost-saturation";
+                        LastTransitionReason = "drain-startup-boost-rtt";
                         EnterDrain(_drainMinRounds, _drainMaxRounds);
                     }
                     break;
