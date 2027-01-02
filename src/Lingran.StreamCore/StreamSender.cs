@@ -146,9 +146,11 @@ internal sealed class StreamSender
     private long _reportRepairTokensMax;
     private const uint MaxUntrustedReportSeqAdvance = 1u << 20;
     private readonly ReportAuthentication _reportAuth;
-    // True only for report-authentication-gated sessions before EnableReportAuthentication installs the key.
-    // No REPORT may be built or sent in that window, so partial blocks must not scale their parity down: the
-    // TLS 1.3 / TS1Q / nonce handshake bytes have no report-driven HARQ fallback until authentication completes.
+    // True for report-authentication-gated sessions until the first authenticated REPORT proves the peer also
+    // entered the post-TLS report-auth phase. No REPORT/HARQ can repair a lost small block before that point, so
+    // partial blocks must keep full base parity. This deliberately outlives EnableReportAuthentication: the peer's
+    // nonce/TLS tail can still be buffered in the sender when the local key is installed, and sealing it after the
+    // local enable with scaled parity (1 row) lets two lost packets deadlock the whole handshake.
     private bool _reportAuthenticationPending;
     private long _reportAuthenticationFailures;
     private long _reportAuthenticationPreKeyRejections;
@@ -517,8 +519,9 @@ internal sealed class StreamSender
         {
             // A short block has proportionally fewer data symbols to protect. Keep at least one parity row when
             // the full-block policy asked for protection so a single missing symbol still decodes without HARQ.
-            // While REPORT authentication is still pending, no HARQ repair can be requested, so short handshake
-            // blocks keep the full base-row protection instead of scaling parity down toward one row.
+            // Until the first authenticated REPORT is accepted, no HARQ repair can be requested, so short blocks
+            // (including TLS/TS1Q/nonce handshake tails sealed just after local key installation) keep full base-row
+            // protection instead of scaling parity down toward one row that two losses can erase.
             baseRows = Math.Max(1, (baseRows * dataCount + _cfg.K - 1) / _cfg.K);
         }
         if (baseRows > 0)
@@ -752,6 +755,12 @@ internal sealed class StreamSender
         }
         _lastReportSeq = report.ReportSeq;
         _reportsReceived++;
+        if (authenticationEnabled)
+        {
+            // A verified report with an authenticated tag is proof the peer installed the shared post-TLS key.
+            // Only now are request-driven HARQ repairs possible, so partial-block parity scaling may resume.
+            _reportAuthenticationPending = false;
+        }
         if (endAck)
         {
             _peerEndAcknowledged = true;
@@ -1084,7 +1093,9 @@ internal sealed class StreamSender
     internal void EnableReportAuthentication(ReadOnlySpan<byte> key)
     {
         _reportAuth.Enable(key);
-        _reportAuthenticationPending = false;
+        // Keep _reportAuthenticationPending true until the first authenticated REPORT is accepted: any partial
+        // block sealed before that (including a nonce/TLS tail already queued when the key was installed) still
+        // has no authenticated HARQ fallback and keeps full base parity.
         ResetBootstrapControlState();
     }
 
