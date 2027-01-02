@@ -1,6 +1,6 @@
 # streamcore-gate-df：D/F 20ms 启动排空与 Fate application-limited 修复（本地验证，待 A1）
 
-> 2027-01-02。当前分支 `v1/agent/streamcore-gate`，修复提交 `3fd95bc2950e48f8728bc078b834b8aec06f1ee1`。**本轮未登录 A1、未运行新的同窗 HY 对照，不能宣称 D/F 硬门已关闭。** 本地数据只用于定位、回归和设计下一次短窗。
+> 2027-01-02。当前分支 `v1/agent/streamcore-gate`，修复提交 `3fd95bc2950e48f8728bc078b834b8aec06f1ee1`。本文记录本地阶段；随后已获 lead GO 执行同窗 A1 短窗（20ms D/F × fix/cab62/hy_multi/hy_single ×3），结果、原始数字与 CLEANUP_OK 见 `docs/zh-CN/streamcore-gate-df-a1-2027-01-02.md`：**25/25 valid/exact/SHA，但 fix 相对 HY official 仍落后，硬门未过线。**
 
 ## 1. 结论摘要
 
@@ -71,7 +71,9 @@ Windows 同机交替运行 `base` 与 `fix`；两者均由本分支构建，`bas
 - W3c（120ms routed Xray，9 个完成 JSON valid + 1 formal 被 watchdog 终止，L20 n=2）：`docs/zh-CN/streamcore-gate-w3c-2027-01-02.md`。
 - 汇总与运行记录：`docs/zh-CN/streamcore-gate-fair-2027-01-02.md` §10–§16、`docs/zh-CN/streamcore-gate-highloss-runbook-2027-01-02.md`；共享原始归档目录 `C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/`。
 
-## 6. 下一扇 A1 短窗候选包（等待 lead GO，尚未登录）
+## 6. 已执行的 A1 短窗候选包与运行方案（结果见 A1 文档）
+
+> 本节是 GO 前准备的候选包与方案；随后按 lead GO 在 A1 以 T0=15:47:40Z 实际执行并完成清理，实测结果见 `docs/zh-CN/streamcore-gate-df-a1-2027-01-02.md`。
 
 - 包：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-df-local-20270102/streamcore-gate-df-cab62fix-3fd95bc2-linux-arm64.tar.gz`
 - 大小 **222360667 bytes**，SHA-256 **71a114f7d129e687d577f5c9fac56bb4b40a5e61fd15fb5a5b89b477a6b2f167**；`MANIFEST.sha256` **1700** 条（不含 manifest 自身，本地逐文件 SHA 复核 0 mismatch）。
@@ -105,7 +107,7 @@ $DOT $ROOT/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape udp
 
 ## 7. 已知限制与下一步
 
-- A1 仍是 unpinned：本轮未登录，短窗必须在 lead 明确 GO 后单独执行；不得把本地 Windows 数值或 W1 的 HY 数字当作本轮同窗硬门证据。
+- A1 短窗已在 lead GO 后执行并 `CLEANUP_OK`；仍不得把本地 Windows 数值或 W1 的 HY 数字当作本轮同窗硬门证据，实际 A1 结果见 A1 文档（未过线）。
 - 本地 host 噪声包括一个 F fix 慢 seed；D 的本地改善方向明确但幅度不要外推到 A1。
 - 修复只处理 early app-limited 粘滞；若 A1 仍见 F drain 落后，下一步单变量应优先查首轮 report/冷启动 boost 确认时序、warmup 起始 queue 深度、encoded parity/HARQ 初始化，而不是继续调大固定初始速率。
 - 包内 `cab62fix` 通过 cab62 `git archive` + 提交 `3fd95bc2` 的两文件补丁构建；未把任何上游二进制提交进仓库；A1 上传前应核对包 SHA-256 与 MANIFEST，超时/失败保留原样并回报，不自动重试。
