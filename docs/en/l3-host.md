@@ -9,7 +9,7 @@ QUIC-L3/1 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is 
 ## Scope
 
 - TLS 1.3 only, ALPN `ts1-quic-l3/1`, TS1Q bearer admission, QUIC DATAGRAM raw-IP transport with dynamic leases, and no fallback to StreamCoreV1, T1, HTTP/3 or UDP exit.
-- Linux and macOS 14+ kernel gateways handle forwarding, IPv4/IPv6 NAT and kernel ICMP/ICMPv6 errors. The macOS gateway adds a scoped, bounded C# IPv4 Fragmentation Needed fallback. The Windows WinDivert Model R2 gateway is a bounded C# engine over an operator-supplied WinDivert 2.2.2 driver for NAT, allowlist, state and translation of kernel-emitted ICMP errors; it is not WFP kernel NAT and does not synthesize ICMP replies itself.
+- Linux and macOS 14+ kernel gateways handle forwarding, IPv4/IPv6 NAT and kernel ICMP/ICMPv6 errors. The macOS gateway adds a scoped, bounded C# IPv4 Fragmentation Needed fallback. The Windows WinDivert Model R2 gateway is a bounded C# engine over the bundled or configured WinDivert 2.2.2 x64 DLL and driver for NAT, allowlist, state and translation of kernel-emitted ICMP errors; it is not WFP kernel NAT and does not synthesize ICMP replies itself.
 - On the server, `l3` and `quicStream` are mutually exclusive. `--tls12-compatibility` is rejected with `l3` (`host.l3_tls12_conflict`). Unsupported platforms fail closed (`host.l3_platform_unsupported`).
 - Desktop does not expose L3. In L3 mode the client never edits OS DNS, `/etc/resolv.conf` or system-proxy settings.
 
@@ -18,7 +18,7 @@ QUIC-L3/1 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is 
 | Platform | Client backend | Server gateway |
 | :--- | :--- | :--- |
 | **Linux** | TUN route/address backend; root or CAP_NET_ADMIN as needed. | Kernel gateway using nftables, conntrack and iproute2; root; IPv4 and IPv6. |
-| **Windows** | Wintun backend with elevation; owns scoped inbound ICMP firewall allowances for its tunnel adapter. | WinDivert Model R2 gateway with an operator-supplied WinDivert 2.2.2 directory containing the official x64 DLL/SYS; Administrator. |
+| **Windows** | Wintun backend with elevation; owns scoped inbound ICMP firewall allowances for its tunnel adapter. | WinDivert Model R2 gateway using Windows' bundled WinDivert 2.2.2 x64 DLL/driver (or an explicit `winDivertDllDirectory`); Administrator. |
 | **macOS** | utun backend with privileges; route changes are journaled. | macOS 14+ kernel gateway with PF anchors and IPv4/IPv6 NAT; root. |
 
 ## Server configuration
@@ -71,15 +71,15 @@ Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-
 Lingran.ServerHost serve --config /abs/path/server.json --allow-external-certificate-files
 ```
 
-On Linux or macOS 14+ the host selects that platform's kernel backend. On Windows it selects the WinDivert Model R2 gateway when `l3` supplies an adapter-alias `egressInterface` and an absolute `winDivertDllDirectory`; `serve` verifies the pinned WinDivert 2.2.2 DLL/SYS SHA-256 hashes and driver Authenticode before mutating TUN, routing or forwarding state. Missing or invalid Windows WinDivert supply fails closed (`host.l3_platform_unsupported` or a backend preflight error). Startup failure rolls back owned state; shutdown disposes the QUIC server before gateway rollback. Failed lease cleanup quarantines the lease.
+On Linux or macOS 14+ the host selects that platform's kernel backend. On Windows it selects the WinDivert Model R2 gateway when `l3` supplies an adapter-alias `egressInterface` and an absolute `winDivertDllDirectory`. Windows x64 archives stage the official WinDivert 2.2.2 x64 files in `server/`, so that extracted directory (or another verified copy) can be used as the value. `serve` verifies the pinned WinDivert 2.2.2 DLL/SYS SHA-256 hashes and driver Authenticode before mutating TUN, routing or forwarding state. Missing or invalid Windows WinDivert supply fails closed (`host.l3_platform_unsupported` or a backend preflight error). Startup failure rolls back owned state; shutdown disposes the QUIC server before gateway rollback. Failed lease cleanup quarantines the lease.
 
 ## Windows WinDivert server fields
 
-On Windows the `l3` section additionally needs these fields. WinDivert is operator-supplied and is not bundled with desktop archives.
+On Windows the `l3` section additionally needs these fields. Windows x64 archives include the unmodified official WinDivert 2.2.2 x64 `WinDivert.dll` and `WinDivert64.sys` beside the server executable (with license, notice, provenance and checksums under `licenses/`); the gateway still takes the verified directory explicitly through `winDivertDllDirectory`.
 
 | Field | Rule and default |
 | :--- | :--- |
-| `winDivertDllDirectory` | Required absolute, non-trailing directory path containing the WinDivert DLL/SYS. `check-config` checks syntax only; `serve` verifies pinned DLL/SYS SHA-256 hashes and driver Authenticode before any TUN/WFP/route/forwarding mutation. |
+| `winDivertDllDirectory` | Required absolute, non-trailing directory path containing the pinned WinDivert 2.2.2 DLL/SYS (for example the extracted `server` directory). `check-config` checks syntax only; `serve` verifies pinned DLL/SYS SHA-256 hashes and driver Authenticode before any TUN/WFP/route/forwarding mutation. |
 | `winDivertExternalIpv4`, `winDivertExternalIpv6` | Optional address literals; if omitted, the backend auto-selects usable egress-adapter addresses. `winDivertExternalIpv6` is forbidden when `includeIpv6` is false. |
 | `winDivertUdpIdleSeconds`, `winDivertTcpIdleSeconds`, `winDivertIcmpIdleSeconds` | Idle timeouts; defaults 60, 300 and 60 seconds. |
 | `winDivertPortRangeStart`, `winDivertPortRangeEnd` | NAT port range; defaults 49152 and 65535. |
@@ -166,7 +166,7 @@ Counter names include `OversizedPacketsDropped`, `PmtuSignalsGenerated`, `PmtuSi
 - Windows client to Windows WinDivert server L3 and macOS full-tunnel capture on a real route table have not been validated end to end; test your topology before relying on them. Windows client compact full-tunnel is exercised only against a WSL2 Linux kernel gateway.
 - The Windows client owns only its scoped inbound ICMP firewall allowances; the Windows WinDivert server gateway does not manage firewall or WFP state.
 - No L3 mode provides DNS proxying, system DNS takeover, an OS-wide kill switch or system-proxy integration. Desktop does not expose L3; Android and iOS configure L3 from app-private JSON.
-- WinDivert 2.2.2 is supplied by the operator (LGPL-3.0-only OR GPL-2.0-only upstream) and is not bundled. The macOS LaunchDaemon helper produces an unsigned plist and is not a signed installer.
+- WinDivert 2.2.2 is distributed unmodified with Windows x64 archives and is loaded only by explicit raw FastTCP and Windows L3 gateway paths; Lingran selects LGPL-3.0-only from the upstream LGPL-3.0-only OR GPL-2.0-only dual license and includes license, notice, provenance and source-offer files under `licenses/`. The macOS LaunchDaemon helper produces an unsigned plist and is not a signed installer.
 
 ## Related pages
 

@@ -121,8 +121,8 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--fasttcp-bootstrap-key-env <name>` | 可选 bootstrap HMAC 密钥环境变量（base64/base64url/hex，至少 32 字节）。 |
 | `--fasttcp-bootstrap-token-store <dir>` | 与 `token` 共享的持久 bearer 令牌目录（可选；显式模式默认内存）。 |
 | `--fasttcp-raw-linux-tun <if>` | 在现有 Linux TUN 接口上显式启用 raw FastTCP 监听器（root 或 CAP_NET_ADMIN）。 |
-| `--fasttcp-raw-windivert-dir <path>` | 通过操作者提供的 WinDivert 目录显式启用 raw FastTCP（Administrator）。 |
-| `--fasttcp-raw-windivert-filter <expr>` | 显式 WinDivert 网络层过滤器；与 `--fasttcp-raw-windivert-dir` 一起必需。 |
+| `--fasttcp-raw-windivert-dir <path>` | raw FastTCP 的可选显式 WinDivert.dll 路径或目录（Administrator）。Windows 上省略时，只要通过其他 raw 参数启用 raw FastTCP，就使用可执行文件旁随包提供的 WinDivert 2.2.2 x64 文件。 |
+| `--fasttcp-raw-windivert-filter <expr>` | 可选的显式 WinDivert 网络层过滤器。Windows 上省略时，从 raw 绑定地址与端口推导窄过滤器。 |
 | `--fasttcp-raw-key-env <name>` | 保存 raw FastTCP 准入密钥的环境变量（base64/base64url/hex，至少 16 字节）。 |
 | `--fasttcp-raw-port <port>` | 独立 raw FastTCP 监听端口；不同于 `quicStream.port`，三级回退时必需。 |
 | `--fasttcp-raw-protocol-profile <default\|lossy-wan>` | raw FastTCP 配置；`lossy-wan` 选择 BBR 与弱网 FEC 调优，且必须与客户端一致。 |

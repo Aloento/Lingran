@@ -29,9 +29,9 @@ Lingran 是为高丢包、不稳定网络链路优化的全能 C# L3 代理。�
 | **StreamCoreV1 + T1 回退**（默认） | 需要 UDP 主传输，并在新流上自动回退到 TCP | 两端 `quicStream.profile: streamCoreV1`（省略时相同），同一 UDP/TCP 绑定 IP 与端口，提供信任根，且端口不与 HTTPS cover 监听器冲突。`tcpFallback` 默认 `true`。[详情](protocols.md#streamcorev1-与-t1-回退) |
 | **仅 T1/TLS-TCP** | 需要纯 TCP 运行或明确排除 UDP 的诊断 | 两端 `quicStream.profile: tlsTcpV1`；仅 TCP 出口，内核 TCP 拥塞控制，需要信任根。[详情](protocols.md#tls-13-与-t1tls-tcp) |
 | **HTTP/3 cover** | 出口需要共享公开的 HTTP/3 cover 端口 | 两端 `quicStream.profile: http3Exit`；服务端 `quicStream` 端口必须匹配某个 cover 监听器。可选客户端 `lookProfile: u2Look`；仅 TCP 出口。[详情](protocols.md#http3-cover-配置) |
-| **FastTCP raw** | 需要 opt-in 的 raw 包载体，单独使用或作为中间层 | 客户端与服务端 `quicStream.fastTcpRaw`，服务端使用独立 raw 端口；`fastTcpFallback: true` 启用 StreamCoreV1 → FastTCP → T1。需要 Linux TUN 或操作者提供的 WinDivert。[详情](protocols.md#fasttcp-raw-载体) |
+| **FastTCP raw** | 需要 opt-in 的 raw 包载体，单独使用或作为中间层 | 客户端与服务端 `quicStream.fastTcpRaw`，服务端使用独立 raw 端口；`fastTcpFallback: true` 启用 StreamCore → FastTCP → TLS-TCP。需要 Linux TUN 或 WinDivert（Windows x64 归档已随包提供）。[详情](protocols.md#fasttcp-raw-载体) |
 | **QUIC-L3/1 原始 IP** | 需要带转发、NAT 与 ICMP 的 IPv4/IPv6 TUN 隧道 | 服务端使用 `l3` 配置段替代 `quicStream`；客户端 `l3` 配置段加 `run --l3 --l3-state-dir <dir>` 与 `--trust-root`。[详情](l3-host.md) |
-| **Windows TUN** | 需要在 Windows 前台捕获数值 IPv4 TCP | `tun` 配置段加 `run --tun-adapter ... --tun-state-dir ...`，Wintun 0.14.1 与提升权限。[详情](windows-tun.md) |
+| **Windows TUN** | 需要在 Windows 前台捕获数值 IPv4 TCP | `tun` 配置段加 `run --tun-adapter ... --tun-state-dir ...`，Wintun 0.14.1（Windows x64 归档已随包提供）与提升权限。[详情](windows-tun.md) |
 
 ## 参考与法律信息
 

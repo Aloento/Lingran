@@ -4,11 +4,10 @@ using System.Security.Cryptography;
 namespace Lingran.L3.Hosts;
 
 /// <summary>
-/// Pinned supply facts for the WinDivert data plane. Binaries are never vendored in this repository: the
-/// elevated CI workflow downloads the official v2.2.2 release, and the backend re-verifies the same hashes and the
-/// driver Authenticode signature (WinVerifyTrust) from the operator-supplied directory at preflight. Shipping remains
-/// subject to releaseApproved=false in WinDivertNativeSupply.json (LGPLv3 obligations and third-party driver trust
-/// decision).
+/// Pinned supply facts for the WinDivert data plane. The unmodified official v2.2.2 x64 binaries are distributed in
+/// Windows archives under native/win-x64/windivert with license, notice, provenance and checksum files. The backend
+/// re-verifies the pinned hashes and the driver Authenticode signature (WinVerifyTrust) from the configured (or
+/// archive-provided) directory at preflight.
 /// </summary>
 internal static class L3WinDivertSupply
 {
@@ -64,7 +63,7 @@ internal static class L3WinDivertSupply
 
     private static void VerifyFile(string path, string expectedSha256, string name)
     {
-        if (!File.Exists(path)) throw new L3GatewayException($"{name} was not found at '{path}'; supply the official WinDivert {Version} x64 directory (no vendoring in-repo).");
+        if (!File.Exists(path)) throw new L3GatewayException($"{name} was not found at '{path}'; reinstall the Windows x64 archive or supply the official WinDivert {Version} x64 directory.");
         byte[] hash = SHA256.HashData(File.ReadAllBytes(path));
         string actual = Convert.ToHexString(hash);
         if (!string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))

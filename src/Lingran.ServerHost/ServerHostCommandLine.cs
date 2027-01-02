@@ -41,8 +41,8 @@ public static class ServerHostCommandLine
         "  --fasttcp-bootstrap-key-env <name>   Optional bootstrap HMAC key env (base64/base64url/hex, >=32 bytes); raw uses an ephemeral key when omitted\n" +
         "  --fasttcp-bootstrap-token-store <dir> Durable Bearer token directory shared with the token command (optional; explicit mode defaults to in-memory)\n" +
         "  --fasttcp-raw-linux-tun <if>        Opt in to the raw FastTCP listener on an existing Linux TUN interface (root/CAP_NET_ADMIN)\n" +
-        "  --fasttcp-raw-windivert-dir <path>  Opt in to the raw FastTCP listener via operator-supplied WinDivert.dll/directory (Administrator)\n" +
-        "  --fasttcp-raw-windivert-filter <e>  Explicit WinDivert network-layer filter (required with --fasttcp-raw-windivert-dir)\n" +
+        "  --fasttcp-raw-windivert-dir <path>  Optional explicit WinDivert.dll path or directory for raw FastTCP (Administrator; Windows default: bundled WinDivert beside the executable)\n" +
+        "  --fasttcp-raw-windivert-filter <e>  Optional explicit WinDivert network-layer filter (default: derived from the raw bind address and port)\n" +
         "  --fasttcp-raw-key-env <name>        Environment variable with the raw FastTCP admission key (base64/base64url/hex, >=16 bytes)\n" +
         "  --fasttcp-raw-port <port>           Optional dedicated raw FastTCP TCP listen port (distinct from quicStream.port; required when tcpFallback=true for three-tier)\n" +
         "  --fasttcp-raw-protocol-profile <default|lossy-wan>  Raw FastTCP protocol profile (default: default; lossy-wan: BBR, initial 100 Mbps, lossy FEC tuning; must match client)\n" +
@@ -64,9 +64,10 @@ public static class ServerHostCommandLine
         "real TCP with TLS 1.3 (ALPN ts1-tls-tcp/1), TS1Q admission inside TLS and a length-framed credit-windowed\n" +
         "mux of TCP exit flows (T1 cannot carry UDP datagrams). quicStream.profile=http3Exit is the explicit\n" +
         "opt-in HTTP/3 cover/anti-detection profile and is never the default data plane.\n" +
-        "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
-        "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
-        "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
+        "When it contains l3, they validate and use the explicit QUIC-L3 kernel gateway listener\n" +
+        "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with l3.winDivertDllDirectory\n" +
+        "pointing at a directory containing the pinned WinDivert 2.2.2 files; Windows archives ship them in the server\n" +
+        "directory); unsupported platforms and missing supply fail closed.\n" +
         "--tls12-compatibility is rejected with quicStream or l3.\n";
 
 
@@ -1028,7 +1029,8 @@ public static class ServerHostCommandLine
         if (options.FastTcpRaw is not { } raw) return;
         string device = raw.Device.LinuxTunInterface is not null
             ? "linux-tun interface=" + SingleLine(raw.Device.LinuxTunInterface)
-            : "windivert supply=operator-provided filter=explicit";
+            : "windivert supply=" + (raw.Device.WinDivertDllPath is null ? "bundled" : "operator-provided") +
+              " filter=" + (string.IsNullOrWhiteSpace(raw.Device.WinDivertFilter) ? "auto" : "explicit");
         output.WriteLine("fasttcp-raw: device=" + device + " cover=real-kestrel tls=TLS 1.3 recordLook=on" +
             " port=" + (raw.Port is int port ? port.ToString(CultureInfo.InvariantCulture) : "quicStream") +
             " mtu=" + raw.MtuBytes.ToString(CultureInfo.InvariantCulture) +
@@ -1286,16 +1288,20 @@ public static class ServerHostCommandLine
             error = "--fasttcp-bootstrap-port requires --fasttcp-bootstrap-key-env <name>.";
             return false;
         }
-        bool hasRawDevice = parsed.FastTcpRawLinuxTun is not null || parsed.FastTcpRawWinDivertDir is not null;
-        bool hasRawOption = hasRawDevice || parsed.FastTcpRawKeyEnv is not null || parsed.FastTcpRawWinDivertFilter is not null || parsed.FastTcpRawProtocolProfile is not null || parsed.FastTcpRawPort is not null;
+        bool hasExplicitRawDevice = parsed.FastTcpRawLinuxTun is not null || parsed.FastTcpRawWinDivertDir is not null;
+        bool hasRawOption = hasExplicitRawDevice || parsed.FastTcpRawKeyEnv is not null || parsed.FastTcpRawWinDivertFilter is not null || parsed.FastTcpRawProtocolProfile is not null || parsed.FastTcpRawPort is not null;
         if (parsed.FastTcpRawLinuxTun is not null && parsed.FastTcpRawWinDivertDir is not null)
         {
             error = "--fasttcp-raw-linux-tun and --fasttcp-raw-windivert-dir are mutually exclusive.";
             return false;
         }
-        if (parsed.FastTcpRawWinDivertFilter is not null && parsed.FastTcpRawWinDivertDir is null)
+        bool implicitBundledWinDivert = OperatingSystem.IsWindows() && !hasExplicitRawDevice && parsed.FastTcpRawKeyEnv is not null;
+        bool hasRawDevice = hasExplicitRawDevice || implicitBundledWinDivert;
+        if (parsed.FastTcpRawWinDivertFilter is not null && parsed.FastTcpRawWinDivertDir is null && !implicitBundledWinDivert)
         {
-            error = "--fasttcp-raw-windivert-filter requires --fasttcp-raw-windivert-dir <path>.";
+            error = OperatingSystem.IsWindows()
+                ? "--fasttcp-raw-windivert-filter requires --fasttcp-raw-key-env <name> when no --fasttcp-raw-windivert-dir <path> is given."
+                : "--fasttcp-raw-windivert-filter requires --fasttcp-raw-windivert-dir <path>.";
             return false;
         }
         if (hasRawOption && !hasRawDevice)

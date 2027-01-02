@@ -205,7 +205,7 @@ public sealed class WindowsWinDivertEngineTests
     }
 
     [Fact]
-    public void SupplyManifest_PinsTwoNativeFiles_AndRequiresReleaseApproval()
+    public void SupplyManifest_PinsTwoNativeFiles_AndApprovesBundledDistribution()
     {
         DirectoryInfo? directory = new(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "global.json"))) directory = directory.Parent;
@@ -213,8 +213,8 @@ public sealed class WindowsWinDivertEngineTests
         using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory!.FullName, "src", "Lingran.L3.Hosts", "WinDivertNativeSupply.json")));
         JsonElement root = manifest.RootElement;
         Assert.Equal("2.2.2", root.GetProperty("version").GetString());
-        Assert.False(root.GetProperty("vendored").GetBoolean());
-        Assert.False(root.GetProperty("releaseApproved").GetBoolean());
+        Assert.True(root.GetProperty("vendored").GetBoolean());
+        Assert.True(root.GetProperty("releaseApproved").GetBoolean());
         Assert.Equal(2, root.GetProperty("usedNativeFileCount").GetInt32());
         Assert.Equal(L3WinDivertSupply.ArchiveSha256, root.GetProperty("archive").GetProperty("sha256").GetString());
         Assert.Equal("LGPL-3.0-only", root.GetProperty("license").GetProperty("selected").GetString());
@@ -223,6 +223,13 @@ public sealed class WindowsWinDivertEngineTests
         Assert.Equal(L3WinDivertSupply.DllSha256, files[0].GetProperty("sha256").GetString());
         Assert.Equal(L3WinDivertSupply.SysSha256, files[1].GetProperty("sha256").GetString());
         Assert.Equal("Valid", files[1].GetProperty("authenticodeStatus").GetString());
+        string bundled = Path.Combine(directory!.FullName, "native", "win-x64", "windivert");
+        Assert.True(File.Exists(Path.Combine(bundled, "WinDivert.dll")));
+        Assert.True(File.Exists(Path.Combine(bundled, "WinDivert64.sys")));
+        Assert.True(File.Exists(Path.Combine(bundled, "LICENSE.txt")));
+        Assert.True(File.Exists(Path.Combine(bundled, "NOTICE.txt")));
+        Assert.True(File.Exists(Path.Combine(bundled, "PROVENANCE.txt")));
+        Assert.True(File.Exists(Path.Combine(bundled, "SHA256SUMS")));
     }
 
     [Fact]

@@ -9,7 +9,7 @@ QUIC-L3/1 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它
 ## 范围
 
 - 仅 TLS 1.3，ALPN `ts1-quic-l3/1`，TS1Q bearer 准入，带动态租约的 QUIC DATAGRAM 原始 IP 传输，不回退到 StreamCoreV1、T1、HTTP/3 或 UDP 出口。
-- Linux 与 macOS 14+ 内核网关处理转发、IPv4/IPv6 NAT 与内核 ICMP/ICMPv6 错误。macOS 网关额外提供有界且有作用域的 C# IPv4 Fragmentation Needed 回退。Windows WinDivert Model R2 网关是运行在操作者提供的 WinDivert 2.2.2 驱动之上的有界 C# 引擎，负责 NAT、允许列表、状态与内核发出的 ICMP 错误转换；它不是 WFP 内核 NAT，也不自行合成 ICMP 回复。
+- Linux 与 macOS 14+ 内核网关处理转发、IPv4/IPv6 NAT 与内核 ICMP/ICMPv6 错误。macOS 网关额外提供有界且有作用域的 C# IPv4 Fragmentation Needed 回退。Windows WinDivert Model R2 网关是运行在随包或显式配置的 WinDivert 2.2.2 x64 DLL 与驱动之上的有界 C# 引擎，负责 NAT、允许列表、状态与内核发出的 ICMP 错误转换；它不是 WFP 内核 NAT，也不自行合成 ICMP 回复。
 - 服务端 `l3` 与 `quicStream` 互斥。`--tls12-compatibility` 与 `l3` 一起会被拒绝（`host.l3_tls12_conflict`）。不支持的平台失败关闭（`host.l3_platform_unsupported`）。
 - 桌面端不暴露 L3。L3 模式下客户端从不修改操作系统 DNS、`/etc/resolv.conf` 或系统代理设置。
 
@@ -18,7 +18,7 @@ QUIC-L3/1 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它
 | 平台 | 客户端后端 | 服务端网关 |
 | :--- | :--- | :--- |
 | **Linux** | TUN 路由/地址后端；按需使用 root 或 CAP_NET_ADMIN。 | 使用 nftables、conntrack 与 iproute2 的内核网关；root；IPv4 与 IPv6。 |
-| **Windows** | Wintun 后端，需要提升权限；为隧道适配器拥有作用域内的入站 ICMP 防火墙允许规则。 | WinDivert Model R2 网关，需要操作者提供的 WinDivert 2.2.2 目录（含官方 x64 DLL/SYS）；管理员权限。 |
+| **Windows** | Wintun 后端，需要提升权限；为隧道适配器拥有作用域内的入站 ICMP 防火墙允许规则。 | WinDivert Model R2 网关，使用 Windows 随包提供的 WinDivert 2.2.2 x64 DLL/驱动（或显式 `winDivertDllDirectory`）；管理员权限。 |
 | **macOS** | utun 后端，需要特权；路由变更写入日志。 | macOS 14+ 内核网关，带 PF 锚点与 IPv4/IPv6 NAT；root。 |
 
 ## 服务端配置
@@ -71,15 +71,15 @@ Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-
 Lingran.ServerHost serve --config /abs/path/server.json --allow-external-certificate-files
 ```
 
-在 Linux 或 macOS 14+ 上，宿主选择对应平台的内核后端。Windows 上，当 `l3` 提供适配器别名的 `egressInterface` 与绝对 `winDivertDllDirectory` 时，宿主选择 WinDivert Model R2 网关；`serve` 会在修改 TUN、路由或转发状态之前校验固定的 WinDivert 2.2.2 DLL/SYS SHA-256 摘要与驱动 Authenticode。缺失或无效的 Windows WinDivert 供应会失败关闭（`host.l3_platform_unsupported` 或具体后端预检错误）。启动失败会回滚自有状态；关闭时先释放 QUIC 服务器再回滚网关。租约清理失败会隔离该租约。
+在 Linux 或 macOS 14+ 上，宿主选择对应平台的内核后端。Windows 上，当 `l3` 提供适配器别名的 `egressInterface` 与绝对 `winDivertDllDirectory` 时，宿主选择 WinDivert Model R2 网关。Windows x64 归档已在 `server/` 中提供官方 WinDivert 2.2.2 x64 文件，因此可直接把解压后的该目录（或其他已校验副本）作为该值。`serve` 会在修改 TUN、路由或转发状态之前校验固定的 WinDivert 2.2.2 DLL/SYS SHA-256 摘要与驱动 Authenticode。缺失或无效的 Windows WinDivert 供应会失败关闭（`host.l3_platform_unsupported` 或具体后端预检错误）。启动失败会回滚自有状态；关闭时先释放 QUIC 服务器再回滚网关。租约清理失败会隔离该租约。
 
 ## Windows WinDivert 服务端字段
 
-Windows 上 `l3` 配置段还需要以下字段。WinDivert 由操作者提供，不随桌面归档打包。
+Windows 上 `l3` 配置段还需要以下字段。Windows x64 归档已在服务端可执行文件旁包含未修改的官方 WinDivert 2.2.2 x64 `WinDivert.dll` 与 `WinDivert64.sys`（许可、声明、来源与校验文件位于 `licenses/`）；网关仍通过 `winDivertDllDirectory` 显式指定已校验目录。
 
 | 字段 | 规则与默认值 |
 | :--- | :--- |
-| `winDivertDllDirectory` | 必需的绝对、无尾随分隔符目录路径，包含 WinDivert DLL/SYS。`check-config` 只检查语法；`serve` 在任何 TUN/WFP/路由/转发变更之前校验固定的 DLL/SYS SHA-256 摘要与驱动 Authenticode。 |
+| `winDivertDllDirectory` | 必需的绝对、无尾随分隔符目录路径，包含固定的 WinDivert 2.2.2 DLL/SYS（例如解压后的 `server` 目录）。`check-config` 只检查语法；`serve` 在任何 TUN/WFP/路由/转发变更之前校验固定的 DLL/SYS SHA-256 摘要与驱动 Authenticode。 |
 | `winDivertExternalIpv4`, `winDivertExternalIpv6` | 可选地址字面量；省略时后端自动选择可用的出口适配器地址。`includeIpv6` 为 false 时禁止 `winDivertExternalIpv6`。 |
 | `winDivertUdpIdleSeconds`, `winDivertTcpIdleSeconds`, `winDivertIcmpIdleSeconds` | 空闲超时；默认 60、300、60 秒。 |
 | `winDivertPortRangeStart`, `winDivertPortRangeEnd` | NAT 端口范围；默认 49152 与 65535。 |
@@ -166,7 +166,7 @@ lingran run --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-stat
 - Windows 客户端到 Windows WinDivert 服务端的 L3，以及 macOS 全隧道捕获在真实路由表上的运行，尚未经过端到端验证；依赖前请先测试你的拓扑。Windows 客户端紧凑 full-tunnel 只在面向 WSL2 Linux 内核网关时验证过。
 - Windows 客户端只拥有其作用域内的入站 ICMP 防火墙允许规则；Windows WinDivert 服务端网关不管理防火墙或 WFP 状态。
 - 任何 L3 模式都不提供 DNS 代理、系统 DNS 接管、全系统断路开关或系统代理集成。桌面端不暴露 L3；Android 与 iOS 从应用私有 JSON 配置 L3。
-- WinDivert 2.2.2 由操作者提供（上游为 LGPL-3.0-only OR GPL-2.0-only），不随包分发。macOS LaunchDaemon 辅助命令生成未签名的 plist，不是签名安装器。
+- WinDivert 2.2.2 以未修改的官方文件随 Windows x64 归档分发，仅由显式 raw FastTCP 与 Windows L3 网关路径加载；Lingran 从上游 LGPL-3.0-only OR GPL-2.0-only 双许可中选择 LGPL-3.0-only，并在 `licenses/` 中包含许可、声明、来源与源码要约文件。macOS LaunchDaemon 辅助命令生成未签名的 plist，不是签名安装器。
 
 ## 相关页面
 

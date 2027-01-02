@@ -121,8 +121,8 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--fasttcp-bootstrap-key-env <name>` | Optional bootstrap HMAC key environment variable (base64/base64url/hex, at least 32 bytes). |
 | `--fasttcp-bootstrap-token-store <dir>` | Durable bearer-token directory shared with `token` (optional; explicit mode defaults to in-memory). |
 | `--fasttcp-raw-linux-tun <if>` | Opt in to the raw FastTCP listener on an existing Linux TUN interface (root or CAP_NET_ADMIN). |
-| `--fasttcp-raw-windivert-dir <path>` | Opt in to raw FastTCP via an operator-supplied WinDivert directory (Administrator). |
-| `--fasttcp-raw-windivert-filter <expr>` | Explicit WinDivert network-layer filter; required with `--fasttcp-raw-windivert-dir`. |
+| `--fasttcp-raw-windivert-dir <path>` | Optional explicit WinDivert.dll path or directory for raw FastTCP (Administrator). On Windows, omitting it uses the bundled WinDivert 2.2.2 x64 files beside the executable when raw FastTCP is opted in with other raw flags. |
+| `--fasttcp-raw-windivert-filter <expr>` | Optional explicit WinDivert network-layer filter. When omitted on Windows, a narrow filter is derived from the raw bind address and port. |
 | `--fasttcp-raw-key-env <name>` | Environment variable with the raw FastTCP admission key (base64/base64url/hex, at least 16 bytes). |
 | `--fasttcp-raw-port <port>` | Dedicated raw FastTCP listen port; distinct from `quicStream.port` and required for three-tier fallback. |
 | `--fasttcp-raw-protocol-profile <default\|lossy-wan>` | Raw FastTCP profile; `lossy-wan` selects BBR and lossy FEC tuning and must match the client. |

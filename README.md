@@ -13,18 +13,18 @@
 
 ## What it is
 
-Lingran is a C# L3 proxy built for high-loss and unstable links. Applications use a loopback HTTP or SOCKS5 proxy, or an explicit raw-IP TUN path; the client applies policy, pools, rule sets and optional in-process DNS, then carries allowed traffic to an exit server. The default data plane is **StreamCoreV1 over UDP with TLS 1.3**, with automatic same-port **T1/TLS-TCP** fallback for new flows when UDP is unavailable or lost. **QUIC-L3/1** provides an explicit raw-IP TUN tunnel with IPv4/IPv6 forwarding, NAT and ICMP. The server authenticates bearer tokens and enforces a numeric destination allowlist; it never acts as an open relay and there is no direct fallback.
+Lingran is a C# L3 proxy built for high-loss and unstable links. Applications use a loopback HTTP or SOCKS5 proxy, or an explicit raw-IP TUN path; the client applies policy, pools, rule sets and optional in-process DNS, then carries allowed traffic to an exit server. The default data plane is **StreamCore over UDP with TLS 1.3**, with automatic same-port **TLS-TCP** fallback for new flows when UDP is unavailable or lost. **QUIC-L3** provides an explicit raw-IP TUN tunnel with IPv4/IPv6 forwarding, NAT and ICMP. The server authenticates bearer tokens and enforces a numeric destination allowlist; it never acts as an open relay and there is no direct fallback.
 
 ## Features
 
 | Feature | Notes |
 | :--- | :--- |
-| **QUIC-L3/1 raw-IP tunnel** | Explicit opt-in (`l3` section plus `--l3 --l3-state-dir`). TLS 1.3 with ALPN `ts1-quic-l3/1`, TS1Q admission, dynamic leases and full or split TUN capture. Clients on Linux, Windows and macOS; gateways use kernel forwarding/NAT/ICMP on Linux and macOS 14+, and the WinDivert 2.2.2 gateway on Windows (operator-supplied driver). See [L3 host](docs/en/l3-host.md). |
-| **StreamCoreV1 + T1 fallback** | Default profile (`quicStream.profile: streamCoreV1`). Shared UDP listener with TLS 1.3 and ALPN `ts1-streamcore/1`, one session per TCP flow, rate control `fate`/`brutal`/`bbr`, and opt-in Linux GSO/GRO offload. Failed or lost UDP moves new flows to T1 on the same IP and port; existing flows are not migrated or replayed. |
-| **T1/TLS-TCP** | Automatic fallback or explicit `tlsTcpV1`. Real TCP with TLS 1.3 and ALPN `ts1-tls-tcp/1`, length-framed credit-windowed multiplexing, and a pure C# TLS 1.3 portable backend for platforms without platform TLS 1.3. See [Protocols](docs/en/protocols.md). |
-| **FastTCP raw carrier** | Explicit opt-in (`quicStream.fastTcpRaw`, off by default). Raw-only with `tcpFallback: false`, or the three-tier StreamCoreV1 → FastTCP → T1 chain with `fastTcpFallback: true` and a dedicated raw server port. Needs Linux TUN/CAP_NET_ADMIN or an operator-supplied WinDivert driver; `protocolProfile: lossyWan` is a further both-end option. |
+| **QUIC-L3 raw-IP tunnel** | Explicit opt-in (`l3` section plus `--l3 --l3-state-dir`). TLS 1.3 with ALPN `ts1-quic-l3/1`, TS1Q admission, dynamic leases and full or split TUN capture. Clients on Linux, Windows and macOS; gateways use kernel forwarding/NAT/ICMP on Linux and macOS 14+, and the WinDivert 2.2.2 gateway on Windows (bundled with Windows x64 archives; explicit directory configurable). See [L3 host](docs/en/l3-host.md). |
+| **StreamCore + TLS-TCP fallback** | Default profile (`quicStream.profile: streamCoreV1`). Shared UDP listener with TLS 1.3 and ALPN `ts1-streamcore/1`, one session per TCP flow, rate control `fate`/`brutal`/`bbr`, and opt-in Linux GSO/GRO offload. Failed or lost UDP moves new flows to TLS-TCP on the same IP and port; existing flows are not migrated or replayed. |
+| **TLS-TCP** | Automatic fallback or explicit `tlsTcpV1`. Real TCP with TLS 1.3 and ALPN `ts1-tls-tcp/1`, length-framed credit-windowed multiplexing, and a pure C# TLS 1.3 portable backend for platforms without platform TLS 1.3. See [Protocols](docs/en/protocols.md). |
+| **FastTCP raw carrier** | Explicit opt-in (`quicStream.fastTcpRaw`, off by default). Raw-only with `tcpFallback: false`, or the three-tier StreamCore → FastTCP → TLS-TCP chain with `fastTcpFallback: true` and a dedicated raw server port. Needs Linux TUN/CAP_NET_ADMIN or WinDivert (bundled with Windows x64 archives); `protocolProfile: lossyWan` is a further both-end option. |
 | **HTTP/3 cover** | Explicit `http3Exit` on both ends, sharing a public HTTPS/HTTP/3 cover port. TCP exits only; optional client-only `lookProfile: u2Look`. |
-| **Windows TUN** | Explicit foreground opt-in for numeric IPv4 TCP capture through Wintun 0.14.1 with elevation. Requires the `tun` section and `run --tun-adapter ... --tun-state-dir ...`. See [Windows TUN](docs/en/windows-tun.md). |
+| **Windows TUN** | Explicit foreground opt-in for numeric IPv4 TCP capture through Wintun 0.14.1 (bundled with Windows x64 archives) with elevation. Requires the `tun` section and `run --tun-adapter ... --tun-state-dir ...`. See [Windows TUN](docs/en/windows-tun.md). |
 | **Loopback proxy, DNS and policy** | HTTP CONNECT and SOCKS5 CONNECT on loopback; in-process DNS over UDP, TCP, DoH and DoT; ordered first-match policy, pools, protection floor and 16 embedded rule sets with GitHub feed updates. TCP exits only; SOCKS5 UDP ASSOCIATE fails closed. See [Client](docs/en/client.md). |
 | **Exit server** | HTTPS cover site (welcome, static or reverse mirror), manual PEM/PFX, self-signed or host-owned ACME certificates, bearer token issue/list/revoke/rotate, numeric TCP/UDP allowlists, foreground `serve` and optional `service` management commands. See [Server](docs/en/server.md). |
 | **Desktop and mobile** | Fluent 2 desktop app on the same client runtime; Android and iOS L3 clients configured through shared client JSON (`files/l3/` on Android, App Group on iOS) and packaged separately. See [Android](docs/en/android-client.md) and [iOS](docs/en/ios-client.md). |
@@ -47,11 +47,11 @@ Follow the full [Quick start: server and client](docs/en/quick-start.md). In sho
 | [Quick start](docs/en/quick-start.md) | TLS files, token issuance and the first proxied request |
 | [Server configuration](docs/en/server.md) | Certificates, cover, listeners, allowlists, tokens and service management |
 | [Client configuration](docs/en/client.md) | Proxy, nodes, pools, policy, rule sets, DNS, TUN, system proxy and tuning |
-| [Protocols and modes](docs/en/protocols.md) | StreamCoreV1, T1, FastTCP, HTTP/3 cover and QUIC-L3 at a glance |
+| [Protocols and modes](docs/en/protocols.md) | StreamCore, TLS-TCP, FastTCP, HTTP/3 cover and QUIC-L3 at a glance |
 | [CLI reference](docs/en/cli.md) | Commands, flags, defaults and exit codes for `lingran` and `ServerHost` |
 | [Security and trust](docs/en/security.md) | Trust boundaries, secrets, permissions and limits |
 | [Troubleshooting](docs/en/troubleshooting.md) | Fixes for configuration, certificates, transport, DNS, TUN, L3 and policy errors |
-| [QUIC-L3/1 host](docs/en/l3-host.md) | Raw-IP TUN tunnel configuration, gateways and platform requirements |
+| [QUIC-L3 host](docs/en/l3-host.md) | Raw-IP TUN tunnel configuration, gateways and platform requirements |
 | [Windows TUN](docs/en/windows-tun.md) | Foreground IPv4 TCP capture, journals, cleanup and limits |
 | [Android client](docs/en/android-client.md) | App-private configuration, credentials, VPN capture and limits |
 | [iOS client](docs/en/ios-client.md) | App Group configuration, packet tunnel and limits |
@@ -83,11 +83,11 @@ python packaging/release/smoke.py --bundle artifacts/release/lingran-1.0.0-linux
 
 ## Known limitations
 
-- StreamCoreV1, T1 and HTTP/3 cover carry TCP exits only; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3/1 carries IPv4/IPv6 raw IP and is a separate explicit mode.
+- StreamCore, TLS-TCP and HTTP/3 cover carry TCP exits only; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3 carries IPv4/IPv6 raw IP and is a separate explicit mode.
 - Desktop and mobile apps do not provide configuration import UI; Android and iOS clients load their shared client JSON from app-private storage. Android packages are debug-signed and the iOS simulator package is unsigned; no store-signed mobile release or IPA is provided.
 - Custom DNS and Fake-IP do not run inside TUN or L3 capture modes; an OS-wide kill switch, system DNS takeover and traffic/speed measurement are not provided.
-- Windows TUN and the Windows L3 gateway require operator-provided runtime components (`wintun.dll`/WinDivert 2.2.2) and elevation; WinDivert is not bundled with desktop archives.
-- FastTCP raw and `lossyWan`, T1 direct, HTTP/3 cover, Linux GSO/GRO and Windows TUN are explicit opt-ins and are not part of the default configuration.
+- Windows TUN and the Windows L3 gateway require elevation to load their kernel drivers. Windows x64 archives include the unmodified official `wintun.dll` 0.14.1 and WinDivert 2.2.2 x64 `WinDivert.dll`/`WinDivert64.sys`; WinDivert is licensed LGPL-3.0-only (selected from its upstream dual license) with license, notice, provenance and checksums under `licenses/`.
+- FastTCP raw and `lossyWan`, direct TLS-TCP, HTTP/3 cover, Linux GSO/GRO and Windows TUN are explicit opt-ins and are not part of the default configuration.
 
 ## License
 

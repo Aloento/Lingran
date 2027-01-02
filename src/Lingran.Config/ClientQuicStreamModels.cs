@@ -92,7 +92,7 @@ public enum FastTcpRawProtocolProfile
     LossyWan = 1,
 }
 
-/// <summary>Explicit opt-in raw-packet FastTCP client configuration (Linux TUN or operator-supplied WinDivert).</summary>
+/// <summary>Explicit opt-in raw-packet FastTCP client configuration (Linux TUN or WinDivert; Windows uses the bundled WinDivert 2.2.2 supply by default).</summary>
 public sealed record ClientFastTcpRawConfig
 {
     /// <summary>Default HTTPS bootstrap route on the cover front door.</summary>
@@ -117,13 +117,13 @@ public sealed record ClientFastTcpRawConfig
     /// <summary>Existing Linux TUN interface name; required when this configuration runs on Linux.</summary>
     public string? LinuxTunInterface { get; init; }
 
-    /// <summary>Operator-supplied WinDivert.dll path or directory containing it; required on Windows.</summary>
+    /// <summary>Optional explicit WinDivert.dll path or directory containing it. When omitted on Windows, the bundled WinDivert 2.2.2 x64 supply is located beside the application.</summary>
     public string? WinDivertDllPath { get; init; }
 
-    /// <summary>Explicit WinDivert network-layer filter; required on Windows.</summary>
+    /// <summary>Optional explicit WinDivert network-layer filter. When omitted on Windows, a narrow filter is derived from localAddress, serverAddress and the raw server port.</summary>
     public string? WinDivertFilter { get; init; }
 
-    /// <summary>Validate the operator-supplied WinDivert 2.2.2 hashes/driver signature before loading (default true).</summary>
+    /// <summary>Validate the bundled or configured WinDivert 2.2.2 hashes and driver signature before loading (default true).</summary>
     public bool ValidateOfficialWinDivertSupply { get; init; } = true;
 
     /// <summary>WinDivert receive queue capacity (1..65536).</summary>

@@ -12,3 +12,6 @@ src/Lingran.RuleSets.Builtin/Content/** -text
 *.props text eol=lf
 *.targets text eol=lf
 *.slnx text eol=lf
+# Vendored WinDivert license, notice, provenance and checksum files are pinned as LF bytes across checkouts.
+native/win-x64/windivert/*.txt text eol=lf
+native/win-x64/windivert/SHA256SUMS text eol=lf

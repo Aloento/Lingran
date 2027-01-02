@@ -124,11 +124,24 @@ public static class FastTcpRawClientHostComposer
         // configurations set an explicit port so raw FastTCP can coexist with the kernel T1 listener.
         int rawPort = raw.ServerPort ?? binding.Endpoint.Port;
         var serverEndPoint = new IPEndPoint(serverAddress, rawPort);
+        string? winDivertFilter = raw.WinDivertFilter;
+        if (string.IsNullOrWhiteSpace(winDivertFilter) && (OperatingSystem.IsWindows() || raw.WinDivertDllPath is not null))
+        {
+            try
+            {
+                winDivertFilter = FastTcpRawWinDivertFilter.BuildClient(localAddress, serverAddress, rawPort);
+            }
+            catch (ArgumentException)
+            {
+                throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.DeviceInvalid,
+                    "The WinDivert filter could not be derived from localAddress, serverAddress and serverPort; set winDivertFilter explicitly.");
+            }
+        }
         var device = new FastTcpRawDeviceOptions
         {
             LinuxTunInterface = raw.LinuxTunInterface,
             WinDivertDllPath = raw.WinDivertDllPath,
-            WinDivertFilter = raw.WinDivertFilter,
+            WinDivertFilter = winDivertFilter,
             ValidateOfficialWinDivertSupply = raw.ValidateOfficialWinDivertSupply,
             WinDivertQueueCapacity = raw.WinDivertQueueCapacity,
             ReceiveBatchSize = raw.ReceiveBatchSize,

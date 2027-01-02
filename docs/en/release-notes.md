@@ -16,7 +16,7 @@
 - `quicStream.profile` defaults to `streamCoreV1`; omitted or null `tcpFallback` means `true`. Packaged server and client templates state those defaults explicitly and omit `fastTcpRaw`.
 - Unknown profile names and removed fields fail validation. Use `streamCoreV1`, `tlsTcpV1` or `http3Exit`.
 - Three-tier FastTCP composition requires a distinct raw server port (`--fasttcp-raw-port` or `fastTcpRaw.Port`), client `fastTcpRaw.serverPort`, `fastTcpFallback: true` and an enabled `tcpFallback`. Raw-only mode uses `tcpFallback: false`.
-- WinDivert 2.2.2 is not bundled with desktop archives. The Windows L3 gateway requires an operator-supplied WinDivert directory and elevated privileges.
+- Windows x64 archives now include the unmodified official WinDivert 2.2.2 x64 DLL and driver with license, notice, provenance and checksum files. The Windows L3 gateway still requires an absolute `winDivertDllDirectory` (for example the archive's `server` directory); explicit raw FastTCP and the Windows L3 gateway require elevated privileges.
 
 ## Known limitations
 

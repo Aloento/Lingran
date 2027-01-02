@@ -22,7 +22,7 @@ public sealed record L3WindowsGatewayOptions
     public string TunTunnelType { get; init; } = "Lingran-L3-Gateway";
     /// <summary>Optional absolute path to the official wintun.dll; null loads only the DLL next to the application.</summary>
     public string? WintunDllPath { get; init; }
-    /// <summary>WinDivert backend only: absolute directory holding the pinned official WinDivert.dll and WinDivert64.sys.</summary>
+    /// <summary>WinDivert backend only: absolute directory holding the pinned official WinDivert.dll and WinDivert64.sys; Windows archives stage both files in the server directory.</summary>
     public string? WinDivertDllDirectory { get; init; }
     /// <summary>WinDivert backend only: optional explicit external NAT IPv4 address on the egress interface (null = first usable egress address).</summary>
     public IPAddress? WinDivertExternalIpv4 { get; init; }

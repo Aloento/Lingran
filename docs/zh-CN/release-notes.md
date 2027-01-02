@@ -16,7 +16,7 @@
 - `quicStream.profile` 默认 `streamCoreV1`；省略或为 null 的 `tcpFallback` 表示 `true`。打包的服务端与客户端模板显式写出这些默认值，且不包含 `fastTcpRaw`。
 - 未知 profile 名称与已移除字段无法通过校验。请使用 `streamCoreV1`、`tlsTcpV1` 或 `http3Exit`。
 - 三级 FastTCP 组合需要独立的 raw 服务端端口（`--fasttcp-raw-port` 或 `fastTcpRaw.Port`）、客户端 `fastTcpRaw.serverPort`、`fastTcpFallback: true` 以及启用的 `tcpFallback`。raw-only 模式使用 `tcpFallback: false`。
-- WinDivert 2.2.2 不随桌面归档打包。Windows L3 网关需要操作者提供的 WinDivert 目录并提升权限。
+- Windows x64 归档现随包分发未修改的官方 WinDivert 2.2.2 x64 DLL 与驱动，并附带许可、声明、来源与校验文件。Windows L3 网关仍需绝对 `winDivertDllDirectory`（例如归档中的 `server` 目录）；显式 raw FastTCP 与 Windows L3 网关需要提升权限。
 
 ## 已知限制
 

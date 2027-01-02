@@ -63,9 +63,9 @@ See [Server configuration](server.md) and [Quick start](quick-start.md). ServerH
 | :--- | :--- |
 | `cli.l3_config_required` / `cli.l3_opt_in_required` | An `l3` section and the flags must agree. Pass `--l3 --l3-state-dir <absolute-directory>` to `check-config` and `run`; `run` also needs `--trust-root`. |
 | `host.l3_tls12_conflict` | Remove `--tls12-compatibility` when `l3` is configured. |
-| `host.l3_platform_unsupported` | Server L3 is only composed for Linux, macOS 14+, and Windows with a WinDivert directory. Check the platform and required fields. |
+| `host.l3_platform_unsupported` | Server L3 is only composed for Linux, macOS 14+, and Windows with a WinDivert directory (Windows archives stage one in `server/`). Check the platform and required fields. |
 | `l3.rollback_failed` / `l3.recovery_failed` | Stop and resolve the reported TUN/route/journal transaction before starting again. Do not delete an active state directory. |
-| Windows server L3 fails preflight | Supply an absolute `l3.winDivertDllDirectory` containing WinDivert 2.2.2. `serve` verifies the pinned DLL/SYS digests and Authenticode; `check-config` checks syntax only. WinDivert is not WFP kernel NAT and is operator-supplied. |
+| Windows server L3 fails preflight | Set `l3.winDivertDllDirectory` to an absolute directory containing the pinned WinDivert 2.2.2 files (Windows archives stage them in `server/`). `serve` verifies the pinned DLL/SYS digests and Authenticode; `check-config` checks syntax only. WinDivert is not WFP kernel NAT. |
 | L3 does not pass on one machine or full-tunnel is unproven | Read the platform requirements in [QUIC-L3/1 host](l3-host.md). Do not use `tun` flags for L3. |
 
 ## Getting more detail

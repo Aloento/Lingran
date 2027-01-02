@@ -37,7 +37,7 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 - 当选中的出口失败时，被策略允许的流量没有直连回退。受保护、`block` 与 `reject` 决策都不会变成直连绕过。新流会跳过不健康的出口；已有流不会在传输中途改道。
 - 服务器出口不执行 DNS 解析。需要域名解析时，在客户端显式 `dns.mode: custom` 下进程内完成；不存在操作系统解析器回退，也不启动 DNS 监听器。
 - TUN、系统代理集成与 L3 都是带逐次参数或同意的显式 opt-in。系统代理变更会写入日志，必须恢复或还原。Linux `network-tuning` 从不自动执行，需要 root 与 `--consent`，只修改 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 上限（最高 32 MiB），绝不触碰 `net.core.*`。
-- Windows L3 网关使用由操作者提供的 WinDivert 2.2.2 驱动，而不是 WFP 内核 NAT。共享的 `L3QuicServer` 会为超大的下行租约数据包合成有界的、发往发送方的 IPv4 Fragmentation Needed / IPv6 Packet Too Big 错误；WinDivert 转发 ICMP 错误路径只放行这些精确类型/代码的允许目标。见 [QUIC-L3/1 宿主](l3-host.md)。旧版 Windows TUN 使用 Wintun 0.14.1 并需要提升权限。
+- Windows L3 网关使用随包（或显式配置）的 WinDivert 2.2.2 驱动，而不是 WFP 内核 NAT。共享的 `L3QuicServer` 会为超大的下行租约数据包合成有界的、发往发送方的 IPv4 Fragmentation Needed / IPv6 Packet Too Big 错误；WinDivert 转发 ICMP 错误路径只放行这些精确类型/代码的允许目标。见 [QUIC-L3 宿主](l3-host.md)。Windows TUN 使用 Wintun 0.14.1 并需要提升权限。
 
 ## Cover 流量与隐私
 

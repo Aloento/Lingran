@@ -244,8 +244,12 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
         )
     else:
         platform_notes = (
-            "Windows runtime note: `wintun.dll` is staged beside each app for the explicit Windows TUN "
-            "opt-in, but ordinary proxy use and this smoke do not load it. Windows SmartScreen may warn "
+            "Windows runtime note: `wintun.dll` (Wintun 0.14.1) and `WinDivert.dll` with `WinDivert64.sys` "
+            "(WinDivert 2.2.2) are staged beside each app for the explicit Windows TUN, raw FastTCP and Windows L3 "
+            "gateway opt-ins, but ordinary proxy use and this smoke do not load them. Installing or starting either "
+            "kernel driver requires an elevated (Administrator) terminal. WinDivert is distributed unmodified under "
+            "LGPL-3.0-only (selected from LGPL-3.0-only OR GPL-2.0-only); see `licenses/WinDivert-LICENSE.txt`, "
+            "`licenses/WinDivert-NOTICE.txt` and `licenses/WinDivert-PROVENANCE.txt`. Windows SmartScreen may warn "
             "because the archive is unsigned. Optional ServerHost Windows service management is built into "
             f"the C# ServerHost command: `{server} service install --config {server_config} --name lingran-server --dry-run` "
             "previews the registration; omit `--dry-run` to install it (see `service/README.md`). "
@@ -358,6 +362,14 @@ def main() -> int:
             wintun_path = repo / pin["repositoryPath"]
             verify_file(wintun_path, pin["bytes"], pin["sha256"], f"Wintun {pin['version']} win-x64 DLL")
 
+        windivert_files: list[tuple[Path, int, str]] = []
+        if platform.get("windivert"):
+            pin = inputs["nativePins"]["windivert"]
+            for entry in pin["files"]:
+                source = repo / pin["repositoryDirectory"] / entry["name"]
+                verify_file(source, entry["bytes"], entry["sha256"], f"WinDivert {pin['version']} {entry['name']}")
+                windivert_files.append((source, entry["bytes"], entry["sha256"]))
+
         suffix = platform["executableSuffix"]
         for app in inputs["applications"]:
             app_id = app["id"]
@@ -416,6 +428,11 @@ def main() -> int:
                 destination = app_out / pin["file"]
                 shutil.copyfile(wintun_path, destination)
                 verify_file(destination, pin["bytes"], pin["sha256"], f"staged {app_id}/{pin['file']}")
+            if windivert_files:
+                for source, expected_bytes, expected_sha256 in windivert_files:
+                    destination = app_out / source.name
+                    shutil.copyfile(source, destination)
+                    verify_file(destination, expected_bytes, expected_sha256, f"staged {app_id}/{source.name}")
             if platform["os"] != "windows":
                 os.chmod(executable_path, 0o755)
             print(f"    {app_id}: {len(list(app_out.iterdir()))} files staged")

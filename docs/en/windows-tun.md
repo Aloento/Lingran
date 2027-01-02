@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/windows-tun.md) · [Documentation index](index.md) · [Protocols](protocols.md)
 
 > [!IMPORTANT]
-> This is a foreground, explicit opt-in mode for numeric IPv4 TCP capture through Wintun. It is not a Windows service, installer, VPN client or system-wide network host. You must provide the official Wintun DLL and run from an elevated terminal; UDP, DNS, IPv6, firewall integration and automatic crash recovery are not provided.
+> This is a foreground, explicit opt-in mode for numeric IPv4 TCP capture through Wintun. It is not a Windows service, installer, VPN client or system-wide network host. Windows x64 archives include the official Wintun 0.14.1 `wintun.dll`; use `--tun-wintun-dll` only to override it. Run from an elevated terminal; UDP, DNS, IPv6, firewall integration and automatic crash recovery are not provided.
 
 ## What it does
 
@@ -21,7 +21,7 @@ The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fr
 
 ## Requirements and usage
 
-1. **Windows** with the official Wintun **0.14.1** `wintun.dll` for the process architecture next to the executable, or its absolute path in `--tun-wintun-dll <file>`. The application does not install a driver.
+1. **Windows** with the official Wintun **0.14.1** `wintun.dll` for the process architecture next to the executable (included in the Windows x64 archive), or another official copy through its absolute path in `--tun-wintun-dll <file>`. The application does not run a separate installer.
 2. A valid client configuration (default `quicStream.profile: streamCoreV1`, `tcpFallback: true`) with a StreamCoreV1 node, credential, trust root for `run`, and a `tun` section:
 
    ```json
@@ -38,9 +38,10 @@ The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fr
 
 ```powershell
 lingran run --config client.json --trust-root ./pki/ca.pem `
-  --tun-adapter ts-tun0 --tun-state-dir C:\ProgramData\Lingran\tun `
-  --tun-create --tun-wintun-dll C:\path\to\wintun.dll
+  --tun-adapter ts-tun0 --tun-state-dir C:\ProgramData\Lingran\tun --tun-create
 ```
+
+The archived `wintun.dll` beside the executable is used by default. Add `--tun-wintun-dll C:\path\to\wintun.dll` only to override it with another official Wintun 0.14.1 copy.
 
 Omit `--tun-create` to open an existing Wintun adapter with that name. `--tun-adapter` and `--tun-state-dir` must be supplied together and are accepted only by `run`. Plain `run` and `check-config` reject a configuration containing `tun` (`client_host.unsupported_capability`).
 
@@ -66,6 +67,10 @@ On success the CLI prints the usual listening and carrier lines plus `tun: start
 - `TunPipeline` uses one read buffer, processes one packet at a time and serializes device writes; it does not queue packets without bound.
 - TCP terminator defaults: at most 256 concurrent flows, an emitted-packet queue of 512 packets or 2 MiB, 16 KiB relay buffers per direction and a 30 s handler timeout. Overflow is drop-on-full and counted in host status.
 - TUN dispatch calls `ClientHost.DispatchTunTcpAsync` directly and does not inherit the loopback listener's connection limits. TUN concurrency is bounded by the terminator bounds above and the client policy flow limits.
+
+## Wintun and WinDivert
+
+Windows x64 archives include both Wintun 0.14.1 (`wintun.dll`) and WinDivert 2.2.2 (`WinDivert.dll` and `WinDivert64.sys`). Wintun creates the TUN virtual network adapter used by this mode and by the Windows L3 client; WinDivert captures and re-injects packets without an adapter for raw FastTCP and the Windows L3 gateway/NAT. They serve different data paths and neither can replace the other. This TUN mode loads only Wintun; see [Install and runtime requirements](install.md) for the bundled WinDivert license, source offer and elevation requirements.
 
 ## Limits
 

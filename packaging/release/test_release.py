@@ -139,6 +139,35 @@ class InputsTests(unittest.TestCase):
         complex_value = "MIT (Ubuntu 24.04 package; links system libssl3t64 and libnuma1)"
         self.assertEqual(assemble.license_entry(complex_value), {"license": {"name": complex_value}})
 
+    def test_windows_windivert_supply_is_vendored_with_license_and_provenance(self) -> None:
+        inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
+        self.assertTrue(inputs["platforms"]["win-x64"].get("windivert"))
+        self.assertFalse(inputs["platforms"]["linux-x64"].get("windivert"))
+        pin = inputs["nativePins"]["windivert"]
+        self.assertEqual(pin["version"], "2.2.2")
+        self.assertEqual(pin["selectedLicense"], "LGPL-3.0-only")
+        self.assertEqual(pin["archiveSha256"], "63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15")
+        self.assertTrue(pin["committed"])
+        directory = REPO_ROOT / pin["repositoryDirectory"]
+        for entry in pin["files"]:
+            path = directory / entry["name"]
+            self.assertTrue(path.is_file(), entry["name"])
+            self.assertEqual(path.stat().st_size, entry["bytes"], entry["name"])
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), entry["sha256"], entry["name"])
+        for relative in pin["licenseFiles"]:
+            self.assertTrue((REPO_ROOT / relative).is_file(), relative)
+        targets = {item["target"] for item in inputs["bundleLicenses"]
+                   if "win-x64" in item.get("platforms", [])}
+        for target in ("licenses/WinDivert-LICENSE.txt", "licenses/WinDivert-NOTICE.txt",
+                       "licenses/WinDivert-PROVENANCE.txt", "licenses/WinDivert-SHA256SUMS"):
+            self.assertIn(target, targets)
+        license_text = (directory / "LICENSE.txt").read_text(encoding="utf-8")
+        self.assertIn("GNU LESSER GENERAL PUBLIC LICENSE", license_text)
+        self.assertIn("GNU GENERAL PUBLIC LICENSE", license_text)
+        notice_text = (directory / "NOTICE.txt").read_text(encoding="utf-8")
+        self.assertIn("LGPL-3.0-only", notice_text)
+        self.assertIn("Corresponding source", notice_text)
+
     def test_binary_header_detection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -219,6 +248,15 @@ class ConvergedCarrierPackagingTests(unittest.TestCase):
         self.assertIn("$LASTEXITCODE", wrapper)
         self.assertNotIn("QUIC-STREAM/1", wrapper)
         self.assertNotIn("Invoke-Captured", wrapper)
+
+    def test_windows_bundle_readme_documents_bundled_windivert(self) -> None:
+        inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
+        platform = inputs["platforms"]["win-x64"]
+        readme = build.render_bundle_readme(REPO_ROOT, inputs, "win-x64", platform, "e" * 40)
+        self.assertIn("WinDivert 2.2.2", readme)
+        self.assertIn("WinDivert64.sys", readme)
+        self.assertIn("LGPL-3.0-only", readme)
+        self.assertIn("licenses/WinDivert-LICENSE.txt", readme)
 
 
 class ServerExampleTemplateTests(unittest.TestCase):
@@ -330,6 +368,8 @@ class AssembleTests(unittest.TestCase):
             write(cli / "lingran.exe", b"MZ" + b"\x00" * 200)
             write(cli / "msquic.dll", b"MZ" + b"\x00" * 200)
             write(cli / "wintun.dll", b"MZ" + b"\x00" * 200)
+            write(cli / "WinDivert.dll", b"MZ" + b"\x01" * 100)
+            write(cli / "WinDivert64.sys", b"MZ" + b"\x02" * 100)
             nuget_root = root / "nuget"
             write(nuget_root / "example.pkg" / "2.3.4" / "example.pkg.nuspec",
                   '<package><metadata><id>Example.Pkg</id><version>2.3.4</version>'
@@ -364,6 +404,11 @@ class AssembleTests(unittest.TestCase):
             wintun_hash = hashlib.sha256(wintun.read_bytes()).hexdigest()
             inputs["nativePins"]["wintun"]["sha256"] = wintun_hash
             inputs["nativePins"]["wintun"]["bytes"] = wintun.stat().st_size
+            for entry, filename in zip(inputs["nativePins"]["windivert"]["files"],
+                                       ("WinDivert.dll", "WinDivert64.sys")):
+                path = cli / filename
+                entry["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                entry["bytes"] = path.stat().st_size
             inputs_path.write_text(json.dumps(inputs), encoding="utf-8")
             native_metadata = {
                 "version": "2.6.5", "tlsProvider": "OpenSSL", "rid": "win-x64",
@@ -386,14 +431,22 @@ class AssembleTests(unittest.TestCase):
             self.assertEqual(manifest["runtimeIdentifier"], "win-x64")
             self.assertEqual(manifest["applications"][0]["id"], "cli")
             self.assertEqual(manifest["native"]["msquic"]["sha256"], native_hash)
+            windivert = manifest["native"]["windivert"]
+            self.assertEqual(windivert["version"], "2.2.2")
+            self.assertEqual(set(windivert["deliveredPaths"]),
+                             {"cli/WinDivert.dll", "cli/WinDivert64.sys"})
             sbom = json.loads((bundle / "sbom.cdx.json").read_text(encoding="utf-8"))
             refs = {component["bom-ref"] for component in sbom["components"]}
             self.assertIn("app:cli", refs)
             self.assertIn("pkg:nuget/Example.Pkg@2.3.4", refs)
             self.assertIn("pkg:nuget/Example.FilePkg@1.2.3", refs)
             self.assertTrue(any(ref.startswith("native:msquic:win-x64:") for ref in refs))
+            self.assertIn("native:windivert:win-x64:2.2.2", refs)
+            self.assertIn("native:wintun:win-x64:0.14.1", refs)
             self.assertNotIn("NOASSERTION", (bundle / "sbom.cdx.json").read_text(encoding="utf-8"))
             by_ref = {component["bom-ref"]: component for component in sbom["components"]}
+            self.assertIn("LGPL-3.0-only",
+                          json.dumps(by_ref["native:windivert:win-x64:2.2.2"]["licenses"]))
             self.assertEqual(by_ref["pkg:nuget/Example.Pkg@2.3.4"]["licenses"], [{"expression": "MIT"}])
             self.assertEqual(by_ref["pkg:nuget/Example.FilePkg@1.2.3"]["licenses"],
                              [{"license": {"name": "Package license file: LICENSE"}}])

@@ -40,7 +40,7 @@ T1 is a real TCP connection secured by TLS 1.3 with mandatory ALPN `ts1-tls-tcp/
 
 Raw FastTCP is an explicit opt-in under `quicStream.fastTcpRaw`, off by default. It is not a `quicStream.profile`. Configure a client `fastTcpRaw` block with a distinct `serverPort` and admission-key environment variable, and a server with `--fasttcp-raw-port` (or `fastTcpRaw.Port`). With `fastTcpFallback: true` and an enabled `tcpFallback`, new flows use the three-tier chain StreamCoreV1 → FastTCP → T1; `fastTcpFallback: false` disables the middle tier. Without `fastTcpFallback`, raw-only mode requires `tcpFallback: false`.
 
-FastTCP needs Linux TUN with CAP_NET_ADMIN or an operator-supplied WinDivert 2.2.2 driver on Windows. `protocolProfile: lossyWan` (server `--fasttcp-raw-protocol-profile lossy-wan`) is a further both-end opt-in that selects BBR and the lossy-WAN tuning profile.
+FastTCP needs Linux TUN with CAP_NET_ADMIN or the WinDivert 2.2.2 driver on Windows (bundled with Windows x64 archives; an explicit directory can override it). `protocolProfile: lossyWan` (server `--fasttcp-raw-protocol-profile lossy-wan`) is a further both-end opt-in that selects BBR and the lossy-WAN tuning profile.
 
 ## QUIC-L3/1 raw-IP tunnel
 
@@ -50,4 +50,4 @@ QUIC-L3/1 is independent of `quicStream`: configure an `l3` section and run with
 
 - TCP exits only for StreamCoreV1, T1, http3Exit and FastTCP raw; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3/1 carries IPv4/IPv6 raw IP in its own explicit mode.
 - No direct fallback, open relay, exit-side DNS lookup, QUIC DATAGRAM exit, 0-RTT, HTTP/2 fallback, WebTransport or traffic/speed measurement.
-- FastTCP raw, Windows TUN, Linux GSO/GRO and L3 require explicit configuration and operator-provided drivers/privileges where noted.
+- FastTCP raw, Windows TUN, Linux GSO/GRO and L3 require explicit configuration and elevated privileges where noted; Windows x64 archives include the required Wintun and WinDivert drivers, while Linux features rely on OS capabilities.
