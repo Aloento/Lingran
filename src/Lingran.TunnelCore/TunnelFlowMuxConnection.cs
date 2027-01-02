@@ -22,6 +22,8 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     private readonly TunnelServerOpenHandler? _openHandler;
     private readonly Action<Exception?>? _closed;
     private readonly Action _abortTransport;
+    private readonly TunnelEffectiveWindowSettings _effectiveWindowSettings;
+    private readonly ITunnelCarrierHealth? _carrierHealth;
     // Plaintext bytes that fit in one TLS 1.3 record on the platform SslStream backend (16384 - 5 - 16 - 9),
     // matching the frame geometry the protocol constants were sized for. DATA writes are split at these
     // boundaries so a queued control frame can be written between record-sized quanta instead of waiting for
@@ -86,8 +88,14 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         _openHandler = openHandler;
         _closed = onClosed;
         _abortTransport = abortTransport ?? (() => stream.Dispose());
+        _effectiveWindowSettings = options.EffectiveSendWindow ?? TunnelEffectiveWindowTuning.Current;
+        _carrierHealth = stream as ITunnelCarrierHealth;
         _lifetimeToken = _lifetimeCts.Token;
     }
+
+    internal TunnelEffectiveWindowSettings EffectiveWindowSettings => _effectiveWindowSettings;
+
+    internal long ReorderStallCount => _carrierHealth?.ReorderStallCount ?? 0;
 
     /// <summary>Completes when the connection has closed for any reason (EOF, protocol violation, failure or dispose).</summary>
     public Task Completion => _completion.Task;

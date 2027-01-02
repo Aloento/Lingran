@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Threading.Channels;
+using Lingran.TunnelCore;
 
 namespace Lingran.TlsTcp;
 
@@ -158,7 +159,7 @@ internal sealed class TlsTcpPrefixedStream : Stream
 /// (bounded by the per-carrier queues plus kernel socket buffers). If any carrier fails the whole stream fails
 /// closed: there is no silent fallback, no duplication and no second reliability domain.
 /// </summary>
-internal sealed class TlsTcpStripedStream : Stream
+internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
 {
     private const int ChunkHeaderSize = 12;
     private const int TlsRecordPlaintextMax = 16354;
@@ -288,6 +289,14 @@ internal sealed class TlsTcpStripedStream : Stream
 
     public int CarrierCount => _carriers.Length;
     internal string? LastStripeStats => Volatile.Read(ref _lastStats);
+    public long ReorderStallCount
+    {
+        get
+        {
+            if (_stats is null) return 0;
+            lock (_statsGate) return _stats.ReorderStalls;
+        }
+    }
 
     public override bool CanRead => true;
     public override bool CanWrite => true;

@@ -204,6 +204,10 @@ public sealed class TlsTcpStripedStreamTests
         Assert.Contains("maxReorderDepth=", received_);
         Assert.Contains("maxReorderBytes=", received_);
         Assert.Contains("maxSeqLead=", received_);
+        System.Text.RegularExpressions.Match reorder = System.Text.RegularExpressions.Regex.Match(received_, @"reorderStalls=(\d+)");
+        Assert.True(reorder.Success);
+        Assert.Equal(long.Parse(reorder.Groups[1].Value), receiver.ReorderStallCount);
+        Assert.Equal(0, sender.ReorderStallCount);
     }
 
     [Fact]
@@ -233,6 +237,8 @@ public sealed class TlsTcpStripedStreamTests
         }
         Assert.Null(sender.LastStripeStats);
         Assert.Null(receiver.LastStripeStats);
+        Assert.Equal(0, sender.ReorderStallCount);
+        Assert.Equal(0, receiver.ReorderStallCount);
     }
 
     private sealed class SynchronouslyBlockingReadStream(ManualResetEventSlim gate) : Stream

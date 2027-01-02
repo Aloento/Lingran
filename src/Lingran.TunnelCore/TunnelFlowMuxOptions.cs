@@ -17,6 +17,8 @@ public sealed class TunnelFlowMuxOptions
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
     /// <summary>Client-side timeout waiting for an OpenResult.</summary>
     public TimeSpan FlowOpenTimeout { get; init; } = TimeSpan.FromSeconds(10);
+    /// <summary>Internal/experimental sender-side effective window override; null selects opt-in environment tuning (off by default).</summary>
+    internal TunnelEffectiveWindowSettings? EffectiveSendWindow { get; init; }
 
     /// <summary>Validates all bounds and throws <see cref="ArgumentException"/> on an invalid setting.</summary>
     public void Validate()
