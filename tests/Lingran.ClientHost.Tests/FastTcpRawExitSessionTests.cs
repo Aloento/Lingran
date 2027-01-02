@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading.Channels;
 using Lingran.Auth;
 using Lingran.Config;
 using Lingran.Entry;
@@ -13,6 +15,7 @@ using Lingran.FastTcp.Raw;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
 using Lingran.StreamCore.Security;
+using Lingran.TunnelCore;
 
 namespace Lingran.ClientHost.Tests;
 
@@ -237,6 +240,260 @@ public sealed class FastTcpRawExitSessionTests
     }
 
     [Fact]
+    public async Task RawExitSession_LossyWan_ConcurrentFlowsShareOneAdmittedTunnelSession_AndDisposeIndependently()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using SharedWanFixture fixture = await SharedWanFixture.CreateAsync(cts.Token);
+        var authorizer = new CountingAllowAllAuthorizer();
+        var connector = new EchoConnector();
+        Task<TunnelSessionServer> accept = fixture.AcceptTunnelServerAsync(authorizer, connector, cts.Token);
+
+        IEntryTcpFlow[] flows = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
+            fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token).AsTask())).WaitAsync(cts.Token);
+        TunnelSessionServer server = await accept.WaitAsync(cts.Token);
+        TunnelClientSession shared = Assert.IsType<TunnelClientSession>(fixture.Exit.SharedTunnelSessionForTesting);
+
+        Assert.Equal(1, fixture.Handler.Requests);
+        Assert.Equal(1, fixture.Authority.RedeemedTokenCount);
+        Assert.Equal(1, fixture.Listener.Appearance.BootstrapTokensAccepted);
+        Assert.Equal(0, fixture.Listener.Appearance.BootstrapTokenRejections);
+        Assert.Equal(1, fixture.Listener.Appearance.AcceptedSessions);
+        TunnelServerSessionStats stats = server.GetStats();
+        Assert.Equal(1L, stats.AcceptedSessions);
+        Assert.Equal(1L, stats.ActiveSessions);
+        Assert.Equal(4L, stats.FlowsOpened);
+        Assert.Equal(4L, stats.ActiveFlows);
+        Assert.Equal(4, authorizer.Calls);
+        Assert.Equal(4, connector.Calls);
+        Assert.Equal(4L, shared.FlowsOpened);
+        Assert.Equal(4, shared.ActiveFlows);
+        Assert.Equal(ClientRuntimeState.Connected, fixture.Exit.State);
+        Assert.Equal(ServerEndPoint, fixture.Exit.ConnectedRemoteEndPoint);
+
+        for (int index = 0; index < flows.Length; index++)
+            await WriteAndReadEchoAsync(flows[index], CreatePayload(12 * 1024 + index * 317, index + 1), cts.Token);
+
+        await flows[0].DisposeAsync();
+        await WaitUntilAsync(() => server.GetStats().ActiveFlows == 3, cts.Token);
+        await WriteAndReadEchoAsync(flows[1], Encoding.ASCII.GetBytes("shared-session-still-alive"), cts.Token);
+        for (int index = 2; index < flows.Length; index++)
+        {
+            await flows[index].CompleteWritesAsync(cts.Token);
+            Assert.Equal(0, await flows[index].ReadAsync(new byte[1], cts.Token));
+        }
+        for (int index = 1; index < flows.Length; index++) await flows[index].DisposeAsync();
+
+        await WaitUntilAsync(() => server.GetStats().ActiveFlows == 0, cts.Token);
+        Assert.Equal(1L, server.GetStats().AcceptedSessions);
+        Assert.Equal(1L, server.GetStats().ActiveSessions);
+        Assert.Equal(1, fixture.Listener.Appearance.AcceptedSessions);
+        Assert.Equal(1, fixture.Handler.Requests);
+        Assert.Equal(1, fixture.Authority.RedeemedTokenCount);
+        Assert.Same(shared, fixture.Exit.SharedTunnelSessionForTesting);
+        Assert.Equal(ClientRuntimeState.Connected, fixture.Exit.State);
+
+        await fixture.Exit.CloseAsync();
+        Assert.Equal(ClientRuntimeState.Closed, fixture.Exit.State);
+        Assert.Equal(1, fixture.ClientDevice.DisposeCalls);
+        Assert.Null(fixture.Exit.SharedTunnelSessionForTesting);
+        await Assert.ThrowsAnyAsync<Exception>(async () =>
+            await flows[1].WriteAsync(new byte[] { 1 }, cts.Token));
+        EntryFlowDispatchException unavailable = await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            await fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token));
+        Assert.Equal(EntryFlowFailure.Unavailable, unavailable.Failure);
+    }
+
+    [Fact]
+    public async Task RawExitSession_LossyWan_DisposingOneFlowKeepsOtherFlowsAndNewFlowsOnSameSession()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using SharedWanFixture fixture = await SharedWanFixture.CreateAsync(cts.Token);
+        var authorizer = new CountingAllowAllAuthorizer();
+        var connector = new EchoConnector();
+        Task<TunnelSessionServer> accept = fixture.AcceptTunnelServerAsync(authorizer, connector, cts.Token);
+        IEntryTcpFlow[] flows = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+            fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token).AsTask())).WaitAsync(cts.Token);
+        TunnelSessionServer server = await accept.WaitAsync(cts.Token);
+        TunnelClientSession shared = Assert.IsType<TunnelClientSession>(fixture.Exit.SharedTunnelSessionForTesting);
+
+        await WriteAndReadEchoAsync(flows[0], Encoding.ASCII.GetBytes("flow-zero"), cts.Token);
+        await WriteAndReadEchoAsync(flows[1], Encoding.ASCII.GetBytes("flow-one"), cts.Token);
+        await flows[0].DisposeAsync();
+        await WaitUntilAsync(() => server.GetStats().ActiveFlows == 1, cts.Token);
+
+        await WriteAndReadEchoAsync(flows[1], Encoding.ASCII.GetBytes("flow-one-after-flow-zero-dispose"), cts.Token);
+        IEntryTcpFlow third = await fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token);
+        await WriteAndReadEchoAsync(third, Encoding.ASCII.GetBytes("third-flow-reuses-admitted-session"), cts.Token);
+
+        Assert.Same(shared, fixture.Exit.SharedTunnelSessionForTesting);
+        Assert.Equal(1, fixture.Handler.Requests);
+        Assert.Equal(1, fixture.Authority.RedeemedTokenCount);
+        Assert.Equal(1, fixture.Listener.Appearance.BootstrapTokensAccepted);
+        Assert.Equal(1, fixture.Listener.Appearance.AcceptedSessions);
+        TunnelServerSessionStats stats = server.GetStats();
+        Assert.Equal(1L, stats.AcceptedSessions);
+        Assert.Equal(1L, stats.ActiveSessions);
+        Assert.Equal(3L, stats.FlowsOpened);
+        Assert.Equal(2L, stats.ActiveFlows);
+        Assert.Equal(3, connector.Calls);
+        Assert.Equal(3, authorizer.Calls);
+        Assert.Equal(3L, shared.FlowsOpened);
+
+        await third.DisposeAsync();
+        await flows[1].DisposeAsync();
+        await WaitUntilAsync(() => server.GetStats().ActiveFlows == 0, cts.Token);
+        Assert.Equal(1L, server.GetStats().ActiveSessions);
+    }
+
+    [Fact]
+    public async Task RawExitSession_LossyWan_ExitDisposeCleansSharedSessionCarrierAndDevice()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using SharedWanFixture fixture = await SharedWanFixture.CreateAsync(cts.Token);
+        var authorizer = new CountingAllowAllAuthorizer();
+        var connector = new EchoConnector();
+        Task<TunnelSessionServer> accept = fixture.AcceptTunnelServerAsync(authorizer, connector, cts.Token);
+        IEntryTcpFlow[] flows = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+            fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token).AsTask())).WaitAsync(cts.Token);
+        _ = await accept.WaitAsync(cts.Token);
+        TunnelClientSession shared = Assert.IsType<TunnelClientSession>(fixture.Exit.SharedTunnelSessionForTesting);
+
+        await fixture.Exit.DisposeAsync();
+
+        Assert.Equal(ClientRuntimeState.Closed, fixture.Exit.State);
+        Assert.Equal(1, fixture.ClientDevice.DisposeCalls);
+        Assert.Null(fixture.Exit.SharedTunnelSessionForTesting);
+        Assert.True(shared.Mux is null);
+        await Assert.ThrowsAnyAsync<Exception>(async () => await flows[0].WriteAsync(new byte[] { 1 }, cts.Token));
+        await Assert.ThrowsAnyAsync<Exception>(async () => await flows[1].ReadAsync(new byte[1], cts.Token));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+            await fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token));
+
+        await fixture.Exit.DisposeAsync();
+        await fixture.Exit.CloseAsync();
+        Assert.Equal(1, fixture.ClientDevice.DisposeCalls);
+        await flows[0].DisposeAsync();
+        await flows[1].DisposeAsync();
+    }
+
+    [Fact]
+    public async Task RawExitSession_LossyWan_ReplacesFailedSharedSessionOnceForNewConcurrentFlows_AndIsolatesOldFlows()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using SharedWanFixture fixture = await SharedWanFixture.CreateAsync(cts.Token);
+        var firstAuthorizer = new CountingAllowAllAuthorizer();
+        var firstConnector = new EchoConnector();
+        Task<TunnelSessionServer> firstAccept = fixture.AcceptTunnelServerAsync(firstAuthorizer, firstConnector, cts.Token);
+        IEntryTcpFlow[] oldFlows = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+            fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token).AsTask())).WaitAsync(cts.Token);
+        _ = await firstAccept.WaitAsync(cts.Token);
+        TunnelClientSession firstSession = Assert.IsType<TunnelClientSession>(fixture.Exit.SharedTunnelSessionForTesting);
+        await WriteAndReadEchoAsync(oldFlows[0], Encoding.ASCII.GetBytes("old-session-flow-zero"), cts.Token);
+        await WriteAndReadEchoAsync(oldFlows[1], Encoding.ASCII.GetBytes("old-session-flow-one"), cts.Token);
+
+        // Simulate the shared admitted session failing; its existing flows must fail independently of a replacement.
+        await firstSession.DisposeAsync();
+        await Assert.ThrowsAnyAsync<Exception>(async () => await oldFlows[0].WriteAsync(new byte[] { 1 }, cts.Token));
+        await Assert.ThrowsAnyAsync<Exception>(async () => await oldFlows[1].ReadAsync(new byte[1], cts.Token));
+
+        var secondAuthorizer = new CountingAllowAllAuthorizer();
+        var secondConnector = new EchoConnector();
+        Task<TunnelSessionServer> secondAccept = fixture.AcceptTunnelServerAsync(secondAuthorizer, secondConnector, cts.Token);
+        IEntryTcpFlow[] newFlows = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
+            fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token).AsTask())).WaitAsync(cts.Token);
+        TunnelSessionServer secondServer = await secondAccept.WaitAsync(cts.Token);
+        TunnelClientSession secondSession = Assert.IsType<TunnelClientSession>(fixture.Exit.SharedTunnelSessionForTesting);
+
+        Assert.NotSame(firstSession, secondSession);
+        Assert.Equal(2, fixture.Handler.Requests);
+        Assert.Equal(2, fixture.Authority.RedeemedTokenCount);
+        Assert.Equal(2, fixture.Listener.Appearance.BootstrapTokensAccepted);
+        Assert.Equal(0, fixture.Listener.Appearance.BootstrapTokenRejections);
+        Assert.Equal(2, fixture.Listener.Appearance.AcceptedSessions);
+        TunnelServerSessionStats stats = secondServer.GetStats();
+        Assert.Equal(1L, stats.AcceptedSessions);
+        Assert.Equal(1L, stats.ActiveSessions);
+        Assert.Equal(4L, stats.FlowsOpened);
+        Assert.Equal(4L, stats.ActiveFlows);
+        Assert.Equal(4, secondAuthorizer.Calls);
+        Assert.Equal(4, secondConnector.Calls);
+        Assert.Equal(4L, secondSession.FlowsOpened);
+        Assert.Equal(ClientRuntimeState.Connected, fixture.Exit.State);
+
+        for (int index = 0; index < newFlows.Length; index++)
+            await WriteAndReadEchoAsync(newFlows[index], CreatePayload(8 * 1024 + index * 211, index + 7), cts.Token);
+        foreach (IEntryTcpFlow newFlow in newFlows) await newFlow.DisposeAsync();
+        await WaitUntilAsync(() => secondServer.GetStats().ActiveFlows == 0, cts.Token);
+        await oldFlows[0].DisposeAsync();
+        await oldFlows[1].DisposeAsync();
+    }
+
+    [Fact]
+    public async Task RawExitSession_LossyWan_DeniedFlowKeepsSharedSessionAndMapsDenied()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using SharedWanFixture fixture = await SharedWanFixture.CreateAsync(cts.Token);
+        var authorizer = new CountingAllowAllAuthorizer(context => context.Request.DestinationPort == 8080);
+        var connector = new EchoConnector();
+        Task<TunnelSessionServer> accept = fixture.AcceptTunnelServerAsync(authorizer, connector, cts.Token);
+        IEntryTcpFlow allowed = await fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token);
+        TunnelSessionServer server = await accept.WaitAsync(cts.Token);
+        TunnelClientSession shared = Assert.IsType<TunnelClientSession>(fixture.Exit.SharedTunnelSessionForTesting);
+        await WriteAndReadEchoAsync(allowed, Encoding.ASCII.GetBytes("allowed-before-denied-flow"), cts.Token);
+
+        EntryFlowDispatchException denied = await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            await fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8081), cts.Token));
+
+        Assert.Equal(EntryFlowFailure.Denied, denied.Failure);
+        Assert.Same(shared, fixture.Exit.SharedTunnelSessionForTesting);
+        Assert.Equal(ClientRuntimeState.Connected, fixture.Exit.State);
+        Assert.Equal(1, fixture.Handler.Requests);
+        Assert.Equal(1, fixture.Authority.RedeemedTokenCount);
+        Assert.Equal(1, fixture.Listener.Appearance.AcceptedSessions);
+        TunnelServerSessionStats stats = server.GetStats();
+        Assert.Equal(1L, stats.AcceptedSessions);
+        Assert.Equal(1L, stats.ActiveSessions);
+        Assert.Equal(1L, stats.FlowsOpened);
+        Assert.Equal(1L, stats.FlowsRefused);
+        Assert.Equal(1L, stats.ActiveFlows);
+
+        IEntryTcpFlow allowedAfterDenial = await fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token);
+        await WriteAndReadEchoAsync(allowed, Encoding.ASCII.GetBytes("old-flow-still-alive"), cts.Token);
+        await WriteAndReadEchoAsync(allowedAfterDenial, Encoding.ASCII.GetBytes("new-flow-on-same-session"), cts.Token);
+        Assert.Same(shared, fixture.Exit.SharedTunnelSessionForTesting);
+        Assert.Equal(1, fixture.Handler.Requests);
+        Assert.Equal(1, fixture.Authority.RedeemedTokenCount);
+        Assert.Equal(1L, shared.FlowsRejected);
+        Assert.Equal(2L, server.GetStats().FlowsOpened);
+        Assert.Equal(3, authorizer.Calls);
+        Assert.Equal(2, connector.Calls);
+        await allowed.DisposeAsync();
+        await allowedAfterDenial.DisposeAsync();
+        await WaitUntilAsync(() => server.GetStats().ActiveFlows == 0, cts.Token);
+        Assert.Equal(1L, server.GetStats().ActiveSessions);
+    }
+
+    [Fact]
+    public async Task RawExitSession_LossyWan_AdmissionRejectionFailsClosedAsDenied()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using SharedWanFixture fixture = await SharedWanFixture.CreateAsync(cts.Token, wrongClientBearer: true);
+        Task rejectedAccept = fixture.Listener.AcceptTlsAsync(fixture.ServerTlsOptions, cts.Token);
+
+        EntryFlowDispatchException denied = await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            await fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token));
+
+        Assert.Equal(EntryFlowFailure.Denied, denied.Failure);
+        Assert.Equal(StreamCoreTlsFailureKind.AdmissionRejected, Assert.IsType<StreamCoreTlsException>(denied.InnerException).Kind);
+        Assert.Equal(ClientRuntimeState.Faulted, fixture.Exit.State);
+        Assert.Null(fixture.Exit.SharedTunnelSessionForTesting);
+        try { await rejectedAccept.WaitAsync(cts.Token); } catch (Exception) { }
+        await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            await fixture.Exit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), cts.Token));
+        Assert.Equal(1, fixture.Handler.Requests);
+    }
+
+    [Fact]
     public async Task RawExitSession_StartFailsClosedWithoutConfigure_AndValidateRejectsBadOptions()
     {
         Assert.Throws<ArgumentException>(() => new FastTcpRawExitSession("node-raw", new FastTcpRawExitOptions
@@ -309,6 +566,279 @@ public sealed class FastTcpRawExitSessionTests
             ProtocolProfile = FastTcpRawProtocolProfile.LossyWan,
             ProtocolConfigFactory = symbol => new ProtocolConfig { SymbolBytes = symbol },
         }));
+    }
+
+    private static byte[] CreatePayload(int length, int seed)
+        => Enumerable.Range(0, length).Select(offset => (byte)((offset * 31 + seed * 53) & 0x7f)).ToArray();
+
+    private static async Task<byte[]> ReadFlowExactAsync(IEntryTcpFlow flow, int length, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[length];
+        int got = 0;
+        while (got < length)
+        {
+            int read = await flow.ReadAsync(buffer.AsMemory(got), cancellationToken).ConfigureAwait(false);
+            if (read <= 0) throw new IOException("The shared tunnel flow ended before the requested bytes arrived.");
+            got += read;
+        }
+        return buffer;
+    }
+
+    private static async Task WriteAndReadEchoAsync(IEntryTcpFlow flow, byte[] payload, CancellationToken cancellationToken)
+    {
+        await flow.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
+        byte[] echoed = await ReadFlowExactAsync(flow, payload.Length, cancellationToken).ConfigureAwait(false);
+        Assert.Equal(payload, echoed);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)
+    {
+        long deadline = Environment.TickCount64 + 5000;
+        while (!condition())
+        {
+            if (Environment.TickCount64 >= deadline) throw new TimeoutException("The expected shared tunnel state did not arrive in time.");
+            await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class CountingAllowAllAuthorizer(Func<TcpExitAuthorizationContext, bool>? allow = null) : ITcpExitAuthorizer
+    {
+        private int _calls;
+        public int Calls => Volatile.Read(ref _calls);
+
+        public ValueTask<bool> AuthorizeAsync(TcpExitAuthorizationContext context, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Interlocked.Increment(ref _calls);
+            return ValueTask.FromResult(allow?.Invoke(context) ?? true);
+        }
+    }
+
+    private sealed class EchoConnector : ITcpExitConnector
+    {
+        private int _connects;
+        public int Calls => Volatile.Read(ref _connects);
+
+        public ValueTask<ITcpExitConnection> ConnectAsync(TcpExitRequest request, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Interlocked.Increment(ref _connects);
+            return ValueTask.FromResult<ITcpExitConnection>(new EchoConnection());
+        }
+
+        private sealed class EchoConnection : ITcpExitConnection
+        {
+            private readonly Channel<byte[]> _echo = Channel.CreateUnbounded<byte[]>();
+            private byte[]? _current;
+            private int _offset;
+
+            public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                if (_current is not null)
+                {
+                    int available = _current.Length - _offset;
+                    int count = Math.Min(buffer.Length, available);
+                    _current.AsSpan(_offset, count).CopyTo(buffer.Span);
+                    _offset += count;
+                    if (_offset == _current.Length) _current = null;
+                    return count;
+                }
+                while (await _echo.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    if (!_echo.Reader.TryRead(out byte[]? chunk) || chunk.Length == 0) continue;
+                    int count = Math.Min(buffer.Length, chunk.Length);
+                    chunk.AsSpan(0, count).CopyTo(buffer.Span);
+                    if (count == chunk.Length)
+                    {
+                        _current = null;
+                    }
+                    else
+                    {
+                        _current = chunk;
+                        _offset = count;
+                    }
+                    return count;
+                }
+                return 0;
+            }
+
+            public ValueTask<int> WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!_echo.Writer.TryWrite(buffer.ToArray())) throw new IOException("The echo connection is closed.");
+                return ValueTask.FromResult(buffer.Length);
+            }
+
+            public ValueTask CompleteWritesAsync(CancellationToken cancellationToken = default)
+            {
+                _echo.Writer.TryComplete();
+                return ValueTask.CompletedTask;
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                _echo.Writer.TryComplete();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    private sealed class TrackingPacketDevice(IFastTcpPacketDevice inner) : IFastTcpPacketDevice
+    {
+        private int _disposeCalls;
+        public int DisposeCalls => Volatile.Read(ref _disposeCalls);
+
+        public ValueTask<int> ReceiveBatchAsync(FastTcpRawPacket[] destination, CancellationToken cancellationToken = default)
+            => inner.ReceiveBatchAsync(destination, cancellationToken);
+
+        public ValueTask SendBatchAsync(ReadOnlyMemory<FastTcpRawPacket> packets, CancellationToken cancellationToken = default)
+            => inner.SendBatchAsync(packets, cancellationToken);
+
+        public ValueTask DisposeAsync()
+        {
+            if (Interlocked.Increment(ref _disposeCalls) == 1) return inner.DisposeAsync();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class SharedWanFixture : IAsyncDisposable
+    {
+        private readonly List<TunnelSessionServer> _servers = [];
+        public required PkiHolder Pki { get; init; }
+        public required IssueBootstrapHandler Handler { get; init; }
+        public required FakeTcpBootstrapTokenAuthority Authority { get; init; }
+        public required IssuedBearerToken Issued { get; init; }
+        public IssuedBearerToken? OtherIssued { get; init; }
+        public required FastTcpRawListener Listener { get; init; }
+        public required TrackingPacketDevice ClientDevice { get; init; }
+        public required FastTcpRawExitSession Exit { get; init; }
+        public required StreamCoreTlsServerOptions ServerTlsOptions { get; init; }
+
+        public static async Task<SharedWanFixture> CreateAsync(CancellationToken cancellationToken, bool wrongClientBearer = false)
+        {
+            PkiHolder pki = CreatePkiHolder(CreatePki());
+            var bearerStore = new InMemoryBearerTokenStore();
+            var tokens = new BearerTokenService(bearerStore);
+            IssuedBearerToken issued = await tokens.IssueAsync("raw-exit-host", TimeSpan.FromMinutes(10));
+            string bearer = issued.RevealSecret();
+            IssuedBearerToken? otherIssued = null;
+            if (wrongClientBearer)
+            {
+                var otherTokens = new BearerTokenService(new InMemoryBearerTokenStore());
+                otherIssued = await otherTokens.IssueAsync("raw-exit-host-wrong", TimeSpan.FromMinutes(10));
+                bearer = otherIssued.RevealSecret();
+            }
+            byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+            var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+            var coverBackend = new HoldingCoverBackend();
+            FakeTcpAppearanceServerOptions serverAppearance = FakeTcpAppearancePublicProfile.CreateServerOptions(
+                ServerEndPoint, admissionKey, coverBackend, FakeTcpAppearanceOsTemplate.Linux, bootstrapTokens: authority);
+            ProtocolConfig serverProtocol = serverAppearance.CreateSessionProtocolConfig(symbolBytes =>
+                FastTcpRawExitSession.CreateRawProtocol(symbolBytes, serverAppearance.MtuBytes, FastTcpRawProtocolProfile.LossyWan));
+            var network = new InMemoryFastTcpPacketNetwork();
+            var clientDevice = new TrackingPacketDevice(network.CreateDevice(ClientAddress));
+            var listener = new FastTcpRawListener(network.CreateDevice(ServerEndPoint.Address), serverAppearance,
+                protocolConfig: serverProtocol);
+            var handler = new IssueBootstrapHandler(authority, ServerEndPoint.Port);
+            var bootstrapOptions = new ClientHostFastTcpBootstrapOptions
+            {
+                CoverBaseUri = new Uri("https://cover.test/"),
+                BearerToken = bearer,
+                TargetPort = ServerEndPoint.Port,
+                HttpHandler = handler,
+                LocalAddress = ClientAddress,
+                ServerEndPoint = ServerEndPoint,
+                AdmissionKey = admissionKey,
+                OsTemplate = FakeTcpAppearanceOsTemplate.Linux,
+            };
+            FastTcpRawExitSession? exit = null;
+            try
+            {
+                ClientHostFastTcpBootstrapContext context = await ClientHostFastTcpBootstrap.AcquireAsync(bootstrapOptions, cancellationToken).ConfigureAwait(false);
+                var rawOptions = new FastTcpRawExitOptions
+                {
+                    NodeId = "node-raw",
+                    ServerName = "localhost",
+                    TrustRoots = [pki.Root],
+                    Device = new FastTcpRawDeviceOptions { PacketDeviceFactory = () => clientDevice },
+                    TlsBackend = StreamCoreTlsBackend.Portable,
+                    HandshakeTimeout = TimeSpan.FromSeconds(10),
+                    AdmissionTimeout = TimeSpan.FromSeconds(10),
+                    ProtocolProfile = FastTcpRawProtocolProfile.LossyWan,
+                };
+                exit = new FastTcpRawExitSession("node-raw", rawOptions);
+                await exit.ConfigureFastTcpAsync(context, cancellationToken).ConfigureAwait(false);
+                await exit.StartAsync(cancellationToken).ConfigureAwait(false);
+                if (exit.State != ClientRuntimeState.Connected)
+                    throw new InvalidOperationException("The lossyWan raw exit did not reach the connected state.");
+                var serverTlsOptions = new StreamCoreTlsServerOptions
+                {
+                    ServerCertificate = pki.Leaf,
+                    Authenticator = tokens,
+                    ProtocolConfig = serverProtocol,
+                    HandshakeTimeout = TimeSpan.FromSeconds(10),
+                    AdmissionTimeout = TimeSpan.FromSeconds(10),
+                    TlsBackend = StreamCoreTlsBackend.Portable,
+                };
+                return new SharedWanFixture
+                {
+                    Pki = pki,
+                    Handler = handler,
+                    Authority = authority,
+                    Issued = issued,
+                    OtherIssued = otherIssued,
+                    Listener = listener,
+                    ClientDevice = clientDevice,
+                    Exit = exit,
+                    ServerTlsOptions = serverTlsOptions,
+                };
+            }
+            catch
+            {
+                if (exit is not null) { try { await exit.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+                try { await listener.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                issued.Dispose();
+                otherIssued?.Dispose();
+                pki.Dispose();
+                throw;
+            }
+        }
+
+        public async Task<TunnelSessionServer> AcceptTunnelServerAsync(ITcpExitAuthorizer authorizer, ITcpExitConnector connector, CancellationToken cancellationToken)
+        {
+            FastTcpRawTlsServerSession accepted = await Listener.AcceptTlsAsync(ServerTlsOptions, cancellationToken).ConfigureAwait(false);
+            var server = new TunnelSessionServer(new TunnelEstablishedServerOptions
+            {
+                Authorizer = authorizer,
+                Connector = connector,
+                MuxOptions = TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile(),
+                MaxConcurrentSessions = 4,
+                MaxConcurrentFlows = 32,
+                RelayBufferSize = 4096,
+                ConnectTimeout = TimeSpan.FromSeconds(5),
+            });
+            if (!server.TryStartAdmittedSession(accepted.Session))
+            {
+                try { await server.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                try { await accepted.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                throw new InvalidOperationException("The shared tunnel server refused the admitted session.");
+            }
+            _servers.Add(server);
+            return server;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try { await Exit.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            foreach (TunnelSessionServer server in _servers)
+            {
+                try { await server.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            try { await Listener.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { Issued.Dispose(); } catch (Exception) { }
+            try { OtherIssued?.Dispose(); } catch (Exception) { }
+            try { Pki.Dispose(); } catch (Exception) { }
+        }
     }
 
     private sealed class PkiHolder(X509Certificate2 root, X509Certificate2 leaf) : IDisposable

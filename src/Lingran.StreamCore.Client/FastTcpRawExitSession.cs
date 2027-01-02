@@ -36,10 +36,10 @@ public sealed class FastTcpRawExitOptions
     /// <summary>Time source used for appearance handshake timing and certificate/credential checks.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
-    /// <summary>TLS 1.3 handshake timeout per flow.</summary>
+    /// <summary>TLS 1.3 handshake timeout per direct flow or shared-session establishment.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
-    /// <summary>TS1Q admission timeout per flow.</summary>
+    /// <summary>TS1Q admission timeout per direct flow or shared-session establishment.</summary>
     public TimeSpan AdmissionTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
     /// <summary>Optional StreamCore protocol config factory receiving the MTU-geometry symbol budget.</summary>
@@ -65,10 +65,12 @@ public sealed class FastTcpRawExitOptions
 }
 
 /// <summary>
-/// Raw-packet FastTCP carrier for one configured node: opens an explicit TUN/WinDivert device, performs
-/// the OS-shaped appearance TCP handshake plus record-look framing, then TLS 1.3 + TS1Q + TcpExit open
-/// header per proxied TCP flow. The bootstrap token is placed only inside the first appearance payload;
-/// when ClientHost supplied FastTcpBootstrap options, each flow fetches a fresh one-time token first.
+/// Raw-packet FastTCP carrier for one configured node: opens an explicit TUN/WinDivert device once. The
+/// legacy <see cref="FastTcpRawProtocolProfile.Default"/> path performs an appearance/TLS 1.3/TS1Q/TcpExit
+/// handshake per proxied TCP flow. The <see cref="FastTcpRawProtocolProfile.LossyWan"/> path establishes one
+/// long-lived admitted <see cref="TunnelClientSession"/> per raw exit and multiplexes TCP flows as TunnelCore
+/// logical flows over that session, rebuilding it only for a future flow after the shared session fails.
+/// Bootstrap tokens are placed only inside the first appearance payload.
 /// </summary>
 public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostFastTcpCarrier
 {
@@ -80,6 +82,9 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
     private ClientHostFastTcpBootstrapOptions? _bootstrapOptions;
     private string? _initialBootstrapToken;
     private readonly object _initialTokenGate = new();
+    private readonly SemaphoreSlim _sessionGate = new(1, 1);
+    private TunnelClientSession? _sharedSession;
+    private bool _standaloneAppearanceConnected;
     private IFastTcpPacketDevice? _device;
     private FastTcpRawCarrier? _carrier;
     private IPEndPoint? _connectedRemoteEndPoint;
@@ -113,7 +118,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
     /// <inheritdoc />
     public ClientRuntimeState State => (ClientRuntimeState)Volatile.Read(ref _state);
 
-    /// <summary>Retains the ClientHost bootstrap result; later flows re-acquire fresh one-time tokens from the retained source options.</summary>
+    /// <summary>Retains the ClientHost bootstrap result; the initial token is used for the first shared session and later session rebuilds re-acquire a fresh one-time token from the retained source options.</summary>
     public ValueTask ConfigureFastTcpAsync(ClientHostFastTcpBootstrapContext context, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -153,7 +158,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
         return ValueTask.CompletedTask;
     }
 
-    /// <summary>Opens one raw-packet FastTCP + TLS 1.3 + TS1Q + TcpExit flow for the requested numeric TCP destination.</summary>
+    /// <summary>Opens one proxied TCP flow for the requested numeric TCP destination over the direct or shared raw-session path.</summary>
     public async ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -168,6 +173,23 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
         StreamCoreTlsFailureKind securityKind = default;
         try
         {
+            if (_options.ProtocolProfile == FastTcpRawProtocolProfile.LossyWan)
+            {
+                string? sharedBearer = _bootstrapOptions is { } sharedBootstrap
+                    ? sharedBootstrap.BearerToken
+                    : _options.BearerToken;
+                if (string.IsNullOrWhiteSpace(sharedBearer))
+                    throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The raw FastTCP exit has no TS1Q bearer credential.");
+                byte[] sharedOpen;
+                try { sharedOpen = TcpExitProtocol.EncodeRequest(request); }
+                catch (ArgumentException exception)
+                {
+                    throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a supported numeric unicast endpoint.", exception);
+                }
+                return await OpenSharedMuxFlowAsync(sharedOpen, cancellationToken, flowToken).ConfigureAwait(false);
+            }
+
+            // Legacy default profile: keep the direct per-flow appearance/TLS/TS1Q/TcpExit wire behavior unchanged.
             FakeTcpAppearanceClientOptions appearance = _appearance;
             string? bearer = _options.BearerToken;
             string? overrideToken = null;
@@ -224,27 +246,6 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
                 };
                 session = await StreamCoreTlsSecurity.CreateClientAsync(transport, tlsOptions, flowToken).ConfigureAwait(false);
                 transport = null;
-                if (_options.ProtocolProfile == FastTcpRawProtocolProfile.LossyWan)
-                {
-                    TunnelClientSession muxSession = TunnelClientSession.CreateAdmitted(
-                        session, TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile());
-                    session = null;
-                    try
-                    {
-                        TunnelFlow tunnelFlow = await muxSession.OpenFlowAsync(open, flowToken).ConfigureAwait(false);
-                        Volatile.Write(ref _connectedRemoteEndPoint, appearance.ServerEndPoint);
-                        return new AdmittedTunnelTcpFlow(tunnelFlow, muxSession);
-                    }
-                    catch (TunnelOpenRejectedException rejected)
-                    {
-                        throw StreamCoreExitErrors.Map(rejected.Status);
-                    }
-                    catch
-                    {
-                        try { await muxSession.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
-                        throw;
-                    }
-                }
                 await session.WriteAsync(open, flowToken).ConfigureAwait(false);
                 await session.FlushAsync(flowToken).ConfigureAwait(false);
                 byte[] response = new byte[TcpExitProtocol.ResponseLength];
@@ -311,13 +312,210 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
         throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit could not establish a TCP flow.", lastFailure);
     }
 
-    /// <inheritdoc />
-    public ValueTask CloseAsync()
+    private async ValueTask<IEntryTcpFlow> OpenSharedMuxFlowAsync(byte[] open, CancellationToken cancellationToken, CancellationToken flowToken)
     {
-        if (Interlocked.Exchange(ref _closing, 1) != 0) return ValueTask.CompletedTask;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            TunnelClientSession session = await EnsureSharedSessionAsync(flowToken).ConfigureAwait(false);
+            TunnelFlow flow;
+            try
+            {
+                flow = await session.OpenFlowAsync(open, flowToken).ConfigureAwait(false);
+            }
+            catch (TunnelOpenRejectedException rejected)
+            {
+                // A TcpExit status is scoped to this flow; keep the shared session and its other flows alive.
+                throw StreamCoreExitErrors.Map(rejected.Status);
+            }
+            catch (Exception exception) when (attempt == 0 && IsRecoverableSharedSessionFailure(exception, cancellationToken))
+            {
+                // A definitively failed shared session is replaced at most once for this new flow.
+                await InvalidateSharedSessionAsync(session).ConfigureAwait(false);
+                continue;
+            }
+            Volatile.Write(ref _connectedRemoteEndPoint, _appearance!.ServerEndPoint);
+            return new AdmittedTunnelTcpFlow(flow);
+        }
+        throw new InvalidOperationException("The shared tunnel flow open did not complete.");
+    }
+
+    private bool IsRecoverableSharedSessionFailure(Exception exception, CancellationToken cancellationToken)
+    {
+        if (_lifetimeToken.IsCancellationRequested || cancellationToken.IsCancellationRequested) return false;
+        return exception is IOException or InvalidOperationException;
+    }
+
+    private static bool IsSharedSessionUsable(TunnelClientSession session)
+        => session.Mux is not null && !session.Completion.IsCompleted && session.Failure is null;
+
+    private async ValueTask<TunnelClientSession> EnsureSharedSessionAsync(CancellationToken flowToken)
+    {
+        await _sessionGate.WaitAsync(flowToken).ConfigureAwait(false);
+        try
+        {
+            if (_lifetimeToken.IsCancellationRequested)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit closed before the TCP flow was established.");
+            if (State != ClientRuntimeState.Connected || _carrier is null || _appearance is null)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit is not connected.");
+            TunnelClientSession? current = Volatile.Read(ref _sharedSession);
+            if (current is not null && IsSharedSessionUsable(current))
+                return current;
+            if (current is not null)
+            {
+                Volatile.Write(ref _sharedSession, null);
+                await DisposeSharedSessionQuietlyAsync(current).ConfigureAwait(false);
+            }
+            TunnelClientSession created = await CreateSharedSessionAsync(flowToken).ConfigureAwait(false);
+            if (_lifetimeToken.IsCancellationRequested)
+            {
+                await DisposeSharedSessionQuietlyAsync(created).ConfigureAwait(false);
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit closed before the TCP flow was established.");
+            }
+            Volatile.Write(ref _sharedSession, created);
+            return created;
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    private async ValueTask<TunnelClientSession> CreateSharedSessionAsync(CancellationToken flowToken)
+    {
+        FakeTcpAppearanceClientOptions appearance = _appearance!;
+        string? bearer = _options.BearerToken;
+        string? bootstrapToken = null;
+        bool overrideBootstrapToken = false;
+        if (_bootstrapOptions is { } bootstrap)
+        {
+            string? initialToken;
+            lock (_initialTokenGate)
+            {
+                initialToken = _initialBootstrapToken;
+                _initialBootstrapToken = null;
+            }
+            if (initialToken is not null)
+            {
+                bootstrapToken = initialToken;
+                overrideBootstrapToken = true;
+            }
+            else
+            {
+                ClientHostFastTcpBootstrapContext fresh = await ClientHostFastTcpBootstrap.AcquireAsync(bootstrap, flowToken).ConfigureAwait(false);
+                appearance = fresh.AppearanceOptions;
+                bootstrapToken = appearance.BootstrapToken;
+                overrideBootstrapToken = true;
+            }
+            bearer = bootstrap.BearerToken;
+        }
+        else
+        {
+            lock (_initialTokenGate)
+            {
+                if (_standaloneAppearanceConnected)
+                {
+                    // Never replay the one initial appearance token on a replacement session.
+                    bootstrapToken = null;
+                    overrideBootstrapToken = true;
+                }
+                _standaloneAppearanceConnected = true;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(bearer))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The raw FastTCP exit has no TS1Q bearer credential.");
+        ProtocolConfig protocol = appearance.CreateSessionProtocolConfig(symbolBytes =>
+            CreateRawProtocol(symbolBytes, appearance.MtuBytes, _options.ProtocolProfile, _options.ProtocolConfigFactory));
+        FakeTcpAppearanceSessionTransport? transport = null;
+        StreamCoreTlsSession? session = null;
+        try
+        {
+            transport = overrideBootstrapToken
+                ? await _carrier!.ConnectWithBootstrapTokenAsync(0, bootstrapToken, flowToken).ConfigureAwait(false)
+                : await _carrier!.ConnectAsync(0, flowToken).ConfigureAwait(false);
+            var tlsOptions = new StreamCoreTlsClientOptions
+            {
+                TargetHost = _options.ServerName,
+                TrustRoots = new X509Certificate2Collection(_options.TrustRoots.ToArray()),
+                BearerToken = bearer,
+                HandshakeTimeout = _options.HandshakeTimeout,
+                AdmissionTimeout = _options.AdmissionTimeout,
+                TimeProvider = _options.TimeProvider,
+                ProtocolConfig = protocol,
+                TlsBackend = _options.TlsBackend,
+            };
+            session = await StreamCoreTlsSecurity.CreateClientAsync(transport, tlsOptions, flowToken).ConfigureAwait(false);
+            transport = null;
+            TunnelClientSession muxSession = TunnelClientSession.CreateAdmitted(
+                session, TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile());
+            session = null;
+            Volatile.Write(ref _connectedRemoteEndPoint, appearance.ServerEndPoint);
+            return muxSession;
+        }
+        finally
+        {
+            if (session is not null) await DisposeQuietlyAsync(session).ConfigureAwait(false);
+            else if (transport is not null)
+            {
+                try { await transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
+    }
+
+    private async ValueTask InvalidateSharedSessionAsync(TunnelClientSession failed)
+    {
+        await _sessionGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (ReferenceEquals(Volatile.Read(ref _sharedSession), failed))
+            {
+                Volatile.Write(ref _sharedSession, null);
+                await DisposeSharedSessionQuietlyAsync(failed).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    private static async ValueTask DisposeSharedSessionQuietlyAsync(TunnelClientSession session)
+    {
+        try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+    }
+
+    internal TunnelClientSession? SharedTunnelSessionForTesting => Volatile.Read(ref _sharedSession);
+
+    private async ValueTask ReleaseResourcesAsync()
+    {
+        await _sessionGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            TunnelClientSession? shared = Interlocked.Exchange(ref _sharedSession, null);
+            if (shared is not null) await DisposeSharedSessionQuietlyAsync(shared).ConfigureAwait(false);
+            FastTcpRawCarrier? carrier = Interlocked.Exchange(ref _carrier, null);
+            if (carrier is not null)
+            {
+                try { await carrier.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            IFastTcpPacketDevice? device = Interlocked.Exchange(ref _device, null);
+            if (device is not null)
+            {
+                try { await device.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    /// <inheritdoc />
+    public async ValueTask CloseAsync()
+    {
+        if (Interlocked.Exchange(ref _closing, 1) != 0) return;
         StateSet(ClientRuntimeState.Closed);
         try { _lifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
-        return ValueTask.CompletedTask;
+        await ReleaseResourcesAsync().ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -327,22 +525,16 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
         Interlocked.Exchange(ref _closing, 1);
         StateSet(ClientRuntimeState.Closed);
         try { _lifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
-        if (_carrier is not null) { try { await _carrier.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
-        if (_device is not null) { try { await _device.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+        await ReleaseResourcesAsync().ConfigureAwait(false);
         try { _lifetimeCts.Dispose(); } catch (Exception) { }
     }
 
     private sealed class AdmittedTunnelTcpFlow : IEntryTcpFlow
     {
         private readonly TunnelFlow _flow;
-        private readonly TunnelClientSession _session;
         private int _disposed;
 
-        internal AdmittedTunnelTcpFlow(TunnelFlow flow, TunnelClientSession session)
-        {
-            _flow = flow;
-            _session = session;
-        }
+        internal AdmittedTunnelTcpFlow(TunnelFlow flow) => _flow = flow;
 
         public ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken = default)
             => _flow.ReadAsync(destination, cancellationToken);
@@ -357,7 +549,6 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             try { await _flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
-            try { await _session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         }
     }
 

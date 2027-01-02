@@ -282,14 +282,16 @@ public sealed class FastTcpRawServerHostTests
             finally { await flow.DisposeAsync(); }
         }));
         FastTcpRawServerRuntime runtime = host.FastTcpRaw!;
-        Assert.Equal(4, runtime.AcceptedSessions);
-        Assert.Equal(4, bootstrapAuthority.RedeemedTokenCount);
-        Assert.Equal(4, runtime.Listener.Appearance.BootstrapTokensAccepted);
+        Assert.Equal(1, runtime.AcceptedSessions);
+        Assert.Equal(1, bootstrapAuthority.RedeemedTokenCount);
+        Assert.Equal(1, runtime.Listener.Appearance.BootstrapTokensAccepted);
         Assert.Equal(0, runtime.Listener.Appearance.BootstrapTokenRejections);
-        Assert.Equal(4, runtime.Listener.Appearance.AcceptedSessions);
+        Assert.Equal(1, runtime.Listener.Appearance.AcceptedSessions);
         Assert.Equal(0, runtime.Listener.Appearance.CoverBackendConnections);
-        Assert.Equal(4, handler.Requests);
+        Assert.Equal(1, handler.Requests);
         var tunnelStats = runtime.MuxServer!.GetStats();
+        Assert.Equal(1, tunnelStats.AcceptedSessions);
+        Assert.Equal(1, tunnelStats.ActiveSessions);
         Assert.Equal(4, tunnelStats.FlowsOpened);
         Assert.Equal(0, tunnelStats.FlowsRefused);
         Assert.Equal(0, tunnelStats.ProtocolViolations);
@@ -430,7 +432,7 @@ public sealed class FastTcpRawServerHostTests
     }
 
     [Tls13PlatformFact]
-    public async Task RawServerHost_LossyWanProfile_UsesRealKestrelHttpsBootstrap_AndIssuesFreshTokenPerFlow()
+    public async Task RawServerHost_LossyWanProfile_UsesRealKestrelHttpsBootstrap_AndSharesOneSessionAcrossFlows()
     {
         using var workspace = new TestDirectory();
         await using var echo = new LoopbackEchoServer();
@@ -514,12 +516,16 @@ public sealed class FastTcpRawServerHostTests
             finally { await flow.DisposeAsync(); }
         }));
         FastTcpRawServerRuntime runtime = host.FastTcpRaw!;
-        Assert.Equal(2, handler.Requests);
-        Assert.Equal(2, bootstrapAuthority.RedeemedTokenCount);
-        Assert.Equal(2, runtime.Listener.Appearance.BootstrapTokensAccepted);
+        Assert.Equal(1, handler.Requests);
+        Assert.Equal(1, bootstrapAuthority.RedeemedTokenCount);
+        Assert.Equal(1, runtime.Listener.Appearance.BootstrapTokensAccepted);
         Assert.Equal(0, runtime.Listener.Appearance.BootstrapTokenRejections);
-        Assert.Equal(2, runtime.Listener.Appearance.AcceptedSessions);
+        Assert.Equal(1, runtime.Listener.Appearance.AcceptedSessions);
         Assert.Equal(0, runtime.Listener.Appearance.CoverBackendConnections);
+        var tunnelStats = runtime.MuxServer!.GetStats();
+        Assert.Equal(1, tunnelStats.AcceptedSessions);
+        Assert.Equal(1, tunnelStats.ActiveSessions);
+        Assert.Equal(2, tunnelStats.FlowsOpened);
         handler.DisposeInner();
         await host.DisposeAsync();
     }

@@ -314,7 +314,7 @@ internal static class ProductRawTunExperiment
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
         var handler = new ReusableTrustingHttpHandler(root, IPAddress.Parse(coverIp), coverPort);
         FastTcpRawExitSession? rawExit = null;
-        var opened = new List<IEntryTcpFlow>();
+        IEntryTcpFlow[] opened = new IEntryTcpFlow[flows];
         try
         {
             var bootstrap = new ClientHostFastTcpBootstrapOptions
@@ -342,8 +342,8 @@ internal static class ProductRawTunExperiment
             });
             await rawExit.ConfigureFastTcpAsync(context, timeout.Token).ConfigureAwait(false);
             await rawExit.StartAsync(timeout.Token).ConfigureAwait(false);
-            for (int f = 0; f < flows; f++)
-                opened.Add(await rawExit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, backendPort), timeout.Token).ConfigureAwait(false));
+            await Task.WhenAll(Enumerable.Range(0, flows).Select(async flowIndex =>
+                opened[flowIndex] = await rawExit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, backendPort), timeout.Token).ConfigureAwait(false))).ConfigureAwait(false);
             Process process = Process.GetCurrentProcess();
             long[][] submitTicks = new long[flows][];
             TimeSpan[] warmupCpu = new TimeSpan[flows];
@@ -398,7 +398,7 @@ internal static class ProductRawTunExperiment
         finally
         {
             timeout.Cancel();
-            foreach (IEntryTcpFlow flow in opened) { try { await flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+            foreach (IEntryTcpFlow? flow in opened) { if (flow is not null) { try { await flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } } }
             if (rawExit is not null) { try { await rawExit.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
             handler.DisposeInner();
         }
@@ -990,11 +990,16 @@ internal static class ProductRawTunExperiment
         long runtimeAccepted = server.GetProperty("runtimeAcceptedSessions").GetInt64();
         long bootstrapHttpRequests = client.GetProperty("bootstrapHttpRequests").GetInt64();
         long bootstrapRedeemed = server.GetProperty("bootstrapRedeemed").GetInt64();
+        long appearanceAccepted = appearance.GetProperty("acceptedSessions").GetInt64();
         JsonElement tunnel = server.TryGetProperty("tunnel", out JsonElement tv) && tv.ValueKind == JsonValueKind.Object ? tv : default;
         long flowsOpened = tunnel.ValueKind == JsonValueKind.Object ? tunnel.GetProperty("flowsOpened").GetInt64() : 0;
+        long tunnelAccepted = tunnel.ValueKind == JsonValueKind.Object ? tunnel.GetProperty("acceptedSessions").GetInt64() : 0;
+        long tunnelActive = tunnel.ValueKind == JsonValueKind.Object ? tunnel.GetProperty("activeSessions").GetInt64() : 0;
+        long tunnelActiveFlows = tunnel.ValueKind == JsonValueKind.Object ? tunnel.GetProperty("activeFlows").GetInt64() : 0;
         long flowWindowStalls = tunnel.ValueKind == JsonValueKind.Object ? tunnel.GetProperty("flowWindowStalls").GetInt64() : 0;
         double flowWindowStallMs = tunnel.ValueKind == JsonValueKind.Object ? tunnel.GetProperty("flowWindowStallMilliseconds").GetDouble() : 0;
-        bool valid = exact && shaMatch && serverExit == 0 && clientExit == 0 && bootstrapAccepted == flows && bootstrapRedeemed == flows && bootstrapHttpRequests == flows && bootstrapRejected == 0 && coverBackendConnections == 0 && flowsOpened == flows && runtimeAccepted == flows;
+        const long expectedSharedSessions = 1;
+        bool valid = exact && shaMatch && serverExit == 0 && clientExit == 0 && bootstrapAccepted == expectedSharedSessions && bootstrapRedeemed == expectedSharedSessions && bootstrapHttpRequests == expectedSharedSessions && bootstrapRejected == 0 && coverBackendConnections == 0 && flowsOpened == flows && runtimeAccepted == expectedSharedSessions && appearanceAccepted == expectedSharedSessions && tunnelAccepted == expectedSharedSessions;
         var rawConfig = new Dictionary<string, object?>
         {
             ["protocolProfile"] = "lossyWan",
@@ -1059,6 +1064,11 @@ internal static class ProductRawTunExperiment
             ["bootstrapRedeemed"] = bootstrapRedeemed,
             ["bootstrapHttpRequests"] = bootstrapHttpRequests,
             ["runtimeAcceptedSessions"] = runtimeAccepted,
+            ["appearanceAcceptedSessions"] = appearanceAccepted,
+            ["tunnelAcceptedSessions"] = tunnelAccepted,
+            ["tunnelActiveSessions"] = tunnelActive,
+            ["tunnelActiveFlows"] = tunnelActiveFlows,
+            ["expectedSharedSessions"] = expectedSharedSessions,
             ["coverBackendConnections"] = coverBackendConnections,
             ["harqRepairPacketsSent"] = NestedLong(client, "streamCore", "harqRepairPacketsSent"),
             ["harqRepairPacketsReceived"] = NestedLong(server, "streamCore", "harqRepairPacketsReceived"),
