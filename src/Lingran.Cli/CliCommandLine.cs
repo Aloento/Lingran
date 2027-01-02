@@ -184,13 +184,13 @@ Options:
                                or full. Defaults to LocalApplicationData/Lingran/tun with a safe temporary
                                fallback. Accepted on Windows, Linux and macOS. Without a configured tun
                                section the run stays a loopback SOCKS5/HTTP CONNECT host.
-   --tun-adapter <name>         (run, Windows only) Optional Wintun adapter name for TUN mode; default
+  --tun-adapter <name>         (run, Windows only) Optional Wintun adapter name for TUN mode; default
                                Lingran. Linux and macOS select the platform TUN device automatically and
                                reject this flag.
-   --tun-create                 (run, Windows only) Create the Wintun adapter (elevated, official Wintun
+  --tun-create                 (run, Windows only) Create the Wintun adapter (elevated, official Wintun
                                driver) instead of opening an existing adapter; uses the default or
                                --tun-adapter name. Rejected on Linux and macOS.
-   --tun-wintun-dll <file>      (run, Windows only) Absolute path to the official wintun.dll; omitted loads
+  --tun-wintun-dll <file>      (run, Windows only) Absolute path to the official wintun.dll; omitted loads
                                only the DLL next to the executable. Rejected on Linux and macOS.
   -h, --help                   Show this help.
 
@@ -231,15 +231,15 @@ transaction back on startup failure or normal/Ctrl+C exit. TCP, UDP (including D
 as ordinary tunneled payload), ICMPv4 echo and, when IPv6 capture is enabled, ICMPv6 echo are
 dispatched through the composed ClientHost carriers (StreamCore, FastTCP, TLS-TCP as configured)
 with policy and fresh health checks and no direct fallback. tun.mode full captures all IPv4
-   traffic plus IPv6; split captures the configured CIDR routes. tun.includeIpv6 defaults to true on
-   Windows, Linux and macOS; set it to false for an IPv4-only tunnel. Windows uses dual-stack TUN
-   routing with the default adapter name Lingran and
+traffic plus IPv6; split captures the configured CIDR routes. tun.includeIpv6 defaults to true on
+Windows, Linux and macOS; set it to false for an IPv4-only tunnel. Windows uses dual-stack TUN
+routing with the default adapter name Lingran and
 optional --tun-adapter, --tun-create and --tun-wintun-dll overrides; Linux and macOS select the
 platform TUN device automatically and reject those Wintun-only flags. --tun-state-dir is optional
 on every platform and defaults to LocalApplicationData/Lingran/tun with a safe temporary fallback.
 Custom DNS, managed system proxy and --rule-set-store are refused on the TUN path. A failed
 rollback retains the journal and exits nonzero; startup recovery requires the adapter to exist.
-No live TUN evidence is claimed by the repository's ordinary tests. A managed system proxy is
+A managed system proxy is
 opt-in only: systemProxy.enabled requires --system-proxy-consent and --system-proxy-app-data on
 every run, and the listener must be ready before Apply. Normal exit restores the previous values
 before releasing the listener; failure retains the journal and exits nonzero, and there is no
