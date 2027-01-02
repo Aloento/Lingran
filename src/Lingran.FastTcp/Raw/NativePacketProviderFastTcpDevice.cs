@@ -1,4 +1,6 @@
 using Lingran.FastTcp.NativeIo;
+using System.Buffers;
+using System.Runtime.InteropServices;
 
 namespace Lingran.FastTcp.Raw;
 
@@ -16,8 +18,8 @@ public sealed class NativePacketProviderFastTcpDevice : IFastTcpPacketDevice
     private readonly int _pollMilliseconds;
     private readonly int _storageBytes;
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly System.Threading.Channels.Channel<FastTcpRawPacket> _received = System.Threading.Channels.Channel.CreateUnbounded<FastTcpRawPacket>(
-        new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true, SingleWriter = true, AllowSynchronousContinuations = false });
+    private readonly System.Threading.Channels.Channel<FastTcpRawPacket> _received;
+    private readonly List<byte[]> _borrowedReceiveArrays = new();
     private readonly Task _receiveTask;
     private int _disposed;
     private Exception? _receiveError;
@@ -35,6 +37,16 @@ public sealed class NativePacketProviderFastTcpDevice : IFastTcpPacketDevice
         _receiveBatchSize = receiveBatchSize;
         _pollMilliseconds = pollMilliseconds;
         _storageBytes = provider.MaxPacketBytes;
+        // Bounded in-flight packet queue: backpressure the native receive thread to the pump instead of
+        // retaining an unbounded number of copied packets while the consumer is slow or stopped.
+        int channelCapacity = Math.Min(4096, Math.Max(64, receiveBatchSize * 16));
+        _received = System.Threading.Channels.Channel.CreateBounded<FastTcpRawPacket>(new System.Threading.Channels.BoundedChannelOptions(channelCapacity)
+        {
+            SingleReader = true,
+            SingleWriter = true,
+            FullMode = System.Threading.Channels.BoundedChannelFullMode.Wait,
+            AllowSynchronousContinuations = false,
+        });
         _receiveTask = Task.Run(ReceiveLoopAsync);
     }
 
@@ -60,15 +72,27 @@ public sealed class NativePacketProviderFastTcpDevice : IFastTcpPacketDevice
                     throw new InvalidOperationException($"The native packet provider returned an invalid batch count {count}.");
                 for (int i = 0; i < count; i++)
                 {
-                    ref NativePacketBuffer buffer = ref buffers[i];
+                    NativePacketBuffer buffer = buffers[i];
                     if (buffer.Length < 0 || buffer.Length > buffer.Storage.Length)
                         throw new InvalidOperationException("The native packet provider returned an out-of-range packet length.");
-                    byte[] data = buffer.Packet.ToArray();
+                    byte[] data = ArrayPool<byte>.Shared.Rent(buffer.Length);
                     FastTcpRawPacketMetadata metadata = FromNative(buffer.Metadata);
-                    Interlocked.Increment(ref _packetsReceived);
-                    Interlocked.Add(ref _bytesReceived, data.Length);
-                    if (!_received.Writer.TryWrite(new FastTcpRawPacket(data, metadata)))
-                        throw new InvalidOperationException("The receive queue was closed while the native provider was running.");
+                    try
+                    {
+                        buffer.Packet.Span.CopyTo(data);
+                        var packet = new FastTcpRawPacket(new ReadOnlyMemory<byte>(data, 0, buffer.Length), metadata);
+                        // Fast path: bounded-channel Wait mode still allows synchronous TryWrite while under
+                        // capacity; only block asynchronously when the pump is behind (backpressure preserved).
+                        if (!_received.Writer.TryWrite(packet))
+                            await _received.Writer.WriteAsync(packet, _lifetime.Token).ConfigureAwait(false);
+                        Interlocked.Increment(ref _packetsReceived);
+                        Interlocked.Add(ref _bytesReceived, buffer.Length);
+                    }
+                    catch
+                    {
+                        ArrayPool<byte>.Shared.Return(data);
+                        throw;
+                    }
                 }
             }
         }
@@ -91,13 +115,18 @@ public sealed class NativePacketProviderFastTcpDevice : IFastTcpPacketDevice
     {
         ArgumentNullException.ThrowIfNull(destination);
         if (destination.Length == 0) throw new ArgumentException("A receive batch must have at least one slot.", nameof(destination));
+        ReturnBorrowedReceiveArrays();
         try
         {
             while (await _received.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 int count = 0;
                 while (count < destination.Length && _received.Reader.TryRead(out FastTcpRawPacket packet))
+                {
                     destination[count++] = packet;
+                    if (MemoryMarshal.TryGetArray(packet.Data, out ArraySegment<byte> segment) && segment.Array is not null)
+                        _borrowedReceiveArrays.Add(segment.Array);
+                }
                 if (count > 0) return count;
             }
         }
@@ -116,18 +145,39 @@ public sealed class NativePacketProviderFastTcpDevice : IFastTcpPacketDevice
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         if (packets.Length == 0) return ValueTask.CompletedTask;
-        var views = new NativePacketView[packets.Length];
-        for (int i = 0; i < views.Length; i++)
+        NativePacketView[] views = ArrayPool<NativePacketView>.Shared.Rent(packets.Length);
+        try
         {
-            FastTcpRawPacket packet = packets.Span[i];
-            views[i] = new NativePacketView(packet.Data, ToNative(packet.Metadata));
+            for (int i = 0; i < packets.Length; i++)
+            {
+                FastTcpRawPacket packet = packets.Span[i];
+                views[i] = new NativePacketView(packet.Data, ToNative(packet.Metadata));
+            }
+            int sent = _provider.SendBatch(views.AsSpan(0, packets.Length), cancellationToken);
+            if (sent != packets.Length)
+                throw new IOException($"The native packet provider accepted {sent} of {packets.Length} packets.");
+            Interlocked.Increment(ref _packetsSent);
+            for (int i = 0; i < packets.Length; i++) Interlocked.Add(ref _bytesSent, views[i].Data.Length);
         }
-        int sent = _provider.SendBatch(views, cancellationToken);
-        if (sent != views.Length)
-            throw new IOException($"The native packet provider accepted {sent} of {views.Length} packets.");
-        Interlocked.Increment(ref _packetsSent);
-        for (int i = 0; i < views.Length; i++) Interlocked.Add(ref _bytesSent, views[i].Data.Length);
+        finally
+        {
+            ArrayPool<NativePacketView>.Shared.Return(views, clearArray: true);
+        }
         return ValueTask.CompletedTask;
+    }
+
+    private void ReturnBorrowedReceiveArrays()
+    {
+        if (_borrowedReceiveArrays.Count == 0) return;
+        for (int i = 0; i < _borrowedReceiveArrays.Count; i++)
+            ArrayPool<byte>.Shared.Return(_borrowedReceiveArrays[i]);
+        _borrowedReceiveArrays.Clear();
+    }
+
+    private static void ReturnPacketBuffer(FastTcpRawPacket packet)
+    {
+        if (MemoryMarshal.TryGetArray(packet.Data, out ArraySegment<byte> segment) && segment.Array is not null)
+            ArrayPool<byte>.Shared.Return(segment.Array);
     }
 
     private static FastTcpRawPacketMetadata FromNative(NativePacketMetadata metadata) => new(
@@ -152,6 +202,8 @@ public sealed class NativePacketProviderFastTcpDevice : IFastTcpPacketDevice
         }
         try { await _receiveTask.ConfigureAwait(false); } catch (Exception) { }
         _received.Writer.TryComplete();
+        while (_received.Reader.TryRead(out FastTcpRawPacket pending)) ReturnPacketBuffer(pending);
+        ReturnBorrowedReceiveArrays();
         _lifetime.Dispose();
     }
 }

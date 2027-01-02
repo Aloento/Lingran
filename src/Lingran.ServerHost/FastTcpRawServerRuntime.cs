@@ -77,7 +77,7 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
             {
                 Authorizer = settings.Authorizer,
                 Connector = settings.Connector,
-                MuxOptions = TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile(settings.MaxConcurrentFlowsPerConnection),
+                MuxOptions = TunnelFlowMuxOptions.CreateLossyWanAdaptiveFlowWindowProfile(settings.MaxConcurrentFlowsPerConnection),
                 MaxConcurrentSessions = maxConcurrentSessions,
                 MaxConcurrentFlows = settings.MaxConcurrentFlows,
                 RelayBufferSize = 256 * 1024,
