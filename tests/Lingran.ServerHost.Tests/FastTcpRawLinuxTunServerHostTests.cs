@@ -288,12 +288,8 @@ public sealed class FastTcpRawLinuxTunServerHostTests
                 $"redeemed={bootstrapAuthority.RedeemedTokenCount} coverBackendConnections={runtime.Listener.Appearance.CoverBackendConnections} " +
                 $"carrierSent={carrier.PacketsSent} carrierRecv={carrier.PacketsReceived} listenerSent={runtime.Listener.PacketsSent} listenerRecv={runtime.Listener.PacketsReceived}");
 
-            IFastTcpPacketDevice replayDevice = new FastTcpRawDeviceOptions
-            {
-                LinuxTunInterface = clientTun, ReceiveBatchSize = 32, PollMilliseconds = 50,
-            }.Open();
-            await using var replayCarrier = new FastTcpRawCarrier(replayDevice, clientAppearance, receiveBatchSize: 32, sendBatchSize: 32, outboundCapacity: 4096);
-            FakeTcpAppearanceSessionTransport replayTransport = await replayCarrier.ConnectAsync(40002, cts.Token);
+            // The TUN interface is single-queue: reuse the same carrier/device fd for the replayed-token flow.
+            FakeTcpAppearanceSessionTransport replayTransport = await carrier.ConnectAsync(40002, cts.Token);
             byte[] httpProbe = Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: cover.example\r\nConnection: close\r\n\r\n");
             await replayTransport.SendAsync(httpProbe, cts.Token);
             DateTime deadline = DateTime.UtcNow.AddSeconds(15);
@@ -310,7 +306,6 @@ public sealed class FastTcpRawLinuxTunServerHostTests
             Assert.Equal(0, runtime.Listener.Appearance.CoverResponses);
             Assert.Equal(1, runtime.AcceptedSessions);
             await replayTransport.DisposeAsync();
-            await replayCarrier.DisposeAsync();
             _output.WriteLine($"M2_TUN_REPLAY_OK rejections={runtime.Listener.Appearance.BootstrapTokenRejections} coverBackendConnections={runtime.Listener.Appearance.CoverBackendConnections} accepted={runtime.Listener.Appearance.AcceptedSessions}");
             Assert.Null(runtime.LastAcceptError);
             await host.DisposeAsync();
