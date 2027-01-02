@@ -18,23 +18,12 @@ public enum ClientRuntimeState
 /// </summary>
 public enum ClientCarrierKind
 {
-    /// <summary>Explicit HTTP/3 exit (cover) carrier.</summary>
-    QuicStream = 0,
-
-    /// <summary>
-    /// Explicit StreamCore carrier (independent StreamCore+TLS session per proxied TCP flow,
-    /// no UDP exit/DATAGRAM/FEC).
-    /// </summary>
+    /// <summary>StreamCore carrier over UDP/TLS with native UDP and ICMP datagram lanes.</summary>
     StreamCore = 1,
 
-    /// <summary>
-    /// Explicit TLS-TCP carrier: one real TCP connection secured by TLS 1.3 (standard ALPN <c>h2</c>) carrying
-    /// StreamCore admission and length-framed, credit-windowed multiplexed TCP exit flows. Appended so existing
-    /// serialized values are unchanged; this carrier never carries UDP and never silently maps to QUIC.
-    /// </summary>
+    /// <summary>TLS-TCP carrier: a real TCP connection secured by TLS 1.3 carrying multiplexed TCP flows and bounded UDP/ICMP message streams.</summary>
     TlsTcp = 2,
 
-    /// <summary>Raw-packet FastTCP carrier: TUN/WinDivert raw IP packets carrying the OS-shaped appearance
-    /// transport and StreamCore+TLS 1.3+StreamCore admission per TCP flow. Appended so existing serialized values are unchanged.</summary>
+    /// <summary>FastTCP raw carrier carrying TCP flows plus native unreliable UDP and ICMP datagrams over the FastTCP appearance transport.</summary>
     FastTcpRaw = 3,
 }

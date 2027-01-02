@@ -22,7 +22,7 @@ public sealed class ClientHostDirectExitTests
         ClientHostExitStatus exit = Assert.Single(status.Exits);
         Assert.Equal(ClientHostTestData.NodeId, exit.NodeId);
         Assert.Equal(ClientRuntimeState.Connected, exit.State);
-        Assert.Equal(ClientCarrierKind.QuicStream, exit.CurrentCarrier);
+        Assert.Equal(ClientCarrierKind.StreamCore, exit.CurrentCarrier);
         Assert.Equal(ExitHealth.Healthy, exit.Health);
         Assert.Equal(1, build.Factory.StartCalls);
         Assert.Equal(1, build.Resolver.Calls);

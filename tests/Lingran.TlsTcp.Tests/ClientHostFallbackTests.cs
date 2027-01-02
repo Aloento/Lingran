@@ -166,7 +166,7 @@ public sealed class ClientHostFallbackTests
     public async Task Primary_connected_never_creates_fallback_and_keeps_udp_enabled()
     {
         int primaryCreated = 0, fallbackCreated = 0;
-        FakeCarrierExit primary = new(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true);
+        FakeCarrierExit primary = new(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true);
         var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId,
             () => { primaryCreated++; return primary; },
             () => { fallbackCreated++; return new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp); },
@@ -175,7 +175,7 @@ public sealed class ClientHostFallbackTests
         {
             await composite.StartAsync();
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
-            Assert.Equal(ClientCarrierKind.QuicStream, composite.CarrierKind);
+            Assert.Equal(ClientCarrierKind.StreamCore, composite.CarrierKind);
             Assert.True(composite.IsUdpEnabled);
             Assert.Equal(1, primaryCreated); Assert.Equal(0, fallbackCreated);
             await using IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080));
@@ -190,7 +190,7 @@ public sealed class ClientHostFallbackTests
     [Fact]
     public async Task Primary_unavailable_uses_TlsTcp_fallback_and_udp_fails_closed()
     {
-        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
         var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
         var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, FastOptions());
         try
@@ -214,7 +214,7 @@ public sealed class ClientHostFallbackTests
     [Fact]
     public async Task Both_carriers_unavailable_fails_closed_without_direct_or_udp_path()
     {
-        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
         var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp, startState: ClientRuntimeState.Faulted);
         var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, FastOptions());
         try
@@ -238,12 +238,12 @@ public sealed class ClientHostFallbackTests
         var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
         var options = FastOptions();
         var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId,
-            () => { var p = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true); createdPrimary.Add(p); return p; },
+            () => { var p = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true); createdPrimary.Add(p); return p; },
             () => fallback, options);
         try
         {
             await composite.StartAsync();
-            Assert.Equal(ClientCarrierKind.QuicStream, composite.CarrierKind);
+            Assert.Equal(ClientCarrierKind.StreamCore, composite.CarrierKind);
             Assert.Single(createdPrimary);
             var openGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             createdPrimary[0].OpenGate = openGate;
@@ -259,7 +259,7 @@ public sealed class ClientHostFallbackTests
             await using (IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080)))
                 Assert.Equal(1, fallback.OpenCount);
             // Bounded recovery probe creates a fresh primary session and switches only subsequent flows back.
-            Assert.True(await TlsTcpTestData.WaitUntilAsync(() => composite.CarrierKind == ClientCarrierKind.QuicStream && createdPrimary.Count >= 2, TimeSpan.FromSeconds(4)));
+            Assert.True(await TlsTcpTestData.WaitUntilAsync(() => composite.CarrierKind == ClientCarrierKind.StreamCore && createdPrimary.Count >= 2, TimeSpan.FromSeconds(4)));
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
             await using (IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8081)))
             { }
@@ -276,7 +276,7 @@ public sealed class ClientHostFallbackTests
     [Fact]
     public async Task ClientHost_dispatches_SOCKS5_flow_through_fallback_and_refuses_UDP_ASSOCIATE()
     {
-        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
         var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
         var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, FastOptions());
         ClientHostNode node = TlsTcpTestData.Node(new IPEndPoint(IPAddress.Loopback, 443));
@@ -320,7 +320,7 @@ public sealed class ClientHostFallbackTests
     [InlineData("failure")]
     public async Task Primary_start_timeout_or_failure_uses_fallback_before_first_flow(string failureKind)
     {
-        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true)
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true)
         {
             StartFailure = failureKind == "timeout"
                 ? new TimeoutException("simulated UDP start timeout")
@@ -348,7 +348,7 @@ public sealed class ClientHostFallbackTests
     [Fact]
     public async Task Primary_lost_keeps_existing_flow_on_its_carrier_and_routes_only_new_flows_to_fallback()
     {
-        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true);
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true);
         var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
         var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, FastOptions());
         try
@@ -391,13 +391,13 @@ public sealed class ClientHostFallbackTests
             MaxProbeDelay = TimeSpan.FromMilliseconds(320),
             AttemptTimeout = TimeSpan.FromSeconds(2),
         };
-        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true);
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true);
         var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp, startState: ClientRuntimeState.Unavailable);
         var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, options);
         try
         {
             await composite.StartAsync();
-            Assert.Equal(ClientCarrierKind.QuicStream, composite.CarrierKind);
+            Assert.Equal(ClientCarrierKind.StreamCore, composite.CarrierKind);
             // The simulated UDP listener stays down for future recovery probes.
             primary.StartState = ClientRuntimeState.Unavailable;
             primary.State = ClientRuntimeState.Faulted;
@@ -446,7 +446,7 @@ public sealed class ClientHostFallbackTests
             MaxProbeDelay = TimeSpan.FromSeconds(10),
             AttemptTimeout = TimeSpan.FromSeconds(2),
         };
-        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
         var fallback = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.TlsTcp);
         var composite = new ClientHostCompositeExit(TlsTcpTestData.NodeId, () => primary, () => fallback, options);
         try
@@ -472,7 +472,7 @@ public sealed class ClientHostFallbackTests
     [Fact]
     public async Task Start_cancellation_closes_composite_without_starting_fallback_or_allowing_open()
     {
-        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true)
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true)
         {
             StartDelay = TimeSpan.FromSeconds(5),
         };
@@ -518,7 +518,7 @@ public sealed class ClientHostFallbackTests
         }, ct);
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, TlsTcpTestData.RealStreamFactory,
             connector: new SocketTcpExitConnector(), flowWindow: 1024 * 1024, idleTimeout: TimeSpan.FromMinutes(1));
-        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true)
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true)
         {
             StartFailure = new IOException("UDP transport is unavailable in this test."),
         };
@@ -596,7 +596,7 @@ public sealed class ClientHostFallbackTests
             connector: new SocketTcpExitConnector(), flowWindow: 1024 * 1024, maxFlows: 8,
             idleTimeout: TimeSpan.FromMinutes(1), port: port);
         TlsTcpTestServer? replacement = null;
-        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true)
+        var primary = new FakeCarrierExit(TlsTcpTestData.NodeId, ClientCarrierKind.StreamCore, udpEnabled: true)
         {
             StartFailure = new IOException("UDP transport is unavailable in this test."),
         };

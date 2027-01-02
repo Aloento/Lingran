@@ -5,6 +5,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.L3.Hosts" />
+    <InternalsVisibleTo Include="Lingran.L3.Hosts.Tests" />
+    <InternalsVisibleTo Include="Lingran.Tun.Host.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Lingran.Tun\Lingran.Tun.csproj" />
     <ProjectReference Include="..\Lingran.Tun.Primitives\Lingran.Tun.Primitives.csproj" />
     <ProjectReference Include="..\Lingran.SplitTun\Lingran.SplitTun.csproj" />

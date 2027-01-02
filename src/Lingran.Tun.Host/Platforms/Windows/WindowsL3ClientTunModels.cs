@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using System.Net;
 using Lingran.SplitTun.Addressing;
 
-namespace Lingran.L3.Hosts.Windows;
+namespace Lingran.Tun.Host.Platforms.Windows;
 
 /// <summary>Normalized ActiveStore NetTCPIP snapshot used by the Windows L3 client route/address backend.</summary>
 internal sealed record WindowsL3Snapshot(

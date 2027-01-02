@@ -268,12 +268,8 @@ jobs:
             fi
           }
           native=(-c Release --no-build --no-restore --nologo --logger "console;verbosity=normal" -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib)
-          # Direct MsQuic loopback contract tests.
-          run_group quicstreams dotnet test tests/Lingran.QuicStreams.Tests/Lingran.QuicStreams.Tests.csproj "${native[@]}"
-          # Full CLI project, including native-gated HTTP/3 exit composition and end-to-end tests.
+          # Full CLI project and native runtime tests.
           run_group cli dotnet test tests/Lingran.Cli.Tests/Lingran.Cli.Tests.csproj "${native[@]}"
-          # ServerHost HTTP/3 native tests.
-          run_group serverhost-native dotnet test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj "${native[@]}" --filter "FullyQualifiedName~ServerHostHttp3NativeTests"
 
   cross-build:
     name: Cross-build only, not executed (${{ matrix.rid }})
@@ -469,7 +465,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends "${missing[@]}"
           fi
 
-      - name: Run mobile core native-gated tests (real L3 loopback)
+      - name: Run mobile core tests
         env:
           LINGRAN_MSQUIC_INTEGRATION: "1"
         shell: bash

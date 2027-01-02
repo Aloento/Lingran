@@ -6,12 +6,11 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Lingran.L3;
 using Lingran.SplitTun.Addressing;
 using Lingran.SplitTun.Platform;
 using Lingran.Tun.Windows;
 
-namespace Lingran.L3.Hosts.Windows;
+namespace Lingran.Tun.Host.Platforms.Windows;
 
 internal sealed record WindowsL3Decision(
     WindowsL3Baseline Baseline,
@@ -27,6 +26,8 @@ internal sealed record WindowsL3Decision(
 /// </summary>
 internal static class WindowsL3ClientTunPlanner
 {
+    private const int MinimumMtu = 1280;
+    private const int MaximumMtu = 1500;
     internal const string PhaseApply = "apply";
     internal const string PhaseRestore = "restore";
     internal const string ApplyKind = "apply";
@@ -136,9 +137,9 @@ internal static class WindowsL3ClientTunPlanner
     {
         ArgumentNullException.ThrowIfNull(requirements);
         ValidateAlias(requirements.Alias, nameof(requirements));
-        if (requirements.Mtu is < L3Protocol.MinMtu or > L3Protocol.MaxMtu)
+        if (requirements.Mtu is < MinimumMtu or > MaximumMtu)
         {
-            throw new WindowsPlatformBackendException("interface.mtu-range", $"The accepted lease MTU must be between {L3Protocol.MinMtu} and {L3Protocol.MaxMtu}; got {requirements.Mtu}.");
+            throw new WindowsPlatformBackendException("interface.mtu-range", $"The accepted lease MTU must be between {MinimumMtu} and {MaximumMtu}; got {requirements.Mtu}.");
         }
         if (requirements.Addresses is null || requirements.Captures is null || requirements.Bypasses is null)
         {
@@ -155,7 +156,7 @@ internal static class WindowsL3ClientTunPlanner
                 throw new WindowsPlatformBackendException("plan.address", $"The lease IPv{family} address '{address.IpAddress}' is not a valid IPv{family} address.");
             }
             IPAddress canonical = StripScope(parsed);
-            if (!L3IpPacket.IsUnicast(canonical))
+            if (!IsUnicast(canonical))
             {
                 throw new WindowsPlatformBackendException("plan.address", $"The lease IPv{family} address '{address.IpAddress}' is not unicast.");
             }
@@ -1562,6 +1563,21 @@ internal static class WindowsL3ClientTunPlanner
     private static bool IsUp(WindowsL3Adapter adapter) => string.Equals(adapter.Status, "Up", StringComparison.OrdinalIgnoreCase);
     private static bool IsConnected(WindowsL3IpInterface row) => string.Equals(row.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase);
     private static bool IsActive(WindowsL3Adapter adapter, WindowsL3IpInterface row) => IsUp(adapter) && IsConnected(row);
+
+    private static bool IsUnicast(IPAddress address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            Span<byte> bytes = stackalloc byte[4];
+            return address.TryWriteBytes(bytes, out int written) && written == 4 && bytes[0] != 0 && bytes[0] < 224;
+        }
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            return !address.Equals(IPAddress.IPv6Any) && !address.IsIPv6Multicast && !address.IsIPv4MappedToIPv6;
+        }
+        return false;
+    }
 
     private static bool GuidEquals(string actual, string expected)
     {

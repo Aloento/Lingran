@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
 using Lingran.L3.Hosts.Windows;
+using Lingran.Tun.Host.Platforms.Windows;
 using Lingran.Tun.Platform;
 using Lingran.Tun.Windows;
 

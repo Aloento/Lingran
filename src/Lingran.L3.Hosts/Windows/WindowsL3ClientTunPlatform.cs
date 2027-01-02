@@ -2,6 +2,7 @@ using System.Net;
 using Lingran.L3;
 using Lingran.SplitTun.Platform;
 using Lingran.Tun.Host;
+using Lingran.Tun.Host.Platforms.Windows;
 using Lingran.Tun.Platform;
 using Lingran.Tun.Windows;
 

@@ -262,7 +262,7 @@ internal sealed class StubBootstrapHttpHandler : HttpMessageHandler
 internal sealed class BootstrapTestCarrier : IClientHostFastTcpCarrier
 {
     public string NodeId => ClientHostTestData.NodeId;
-    public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
+    public ClientCarrierKind CarrierKind => ClientCarrierKind.StreamCore;
     public ClientRuntimeState State { get; private set; }
     public int ConfigureCalls { get; private set; }
     public int StartCalls { get; private set; }
