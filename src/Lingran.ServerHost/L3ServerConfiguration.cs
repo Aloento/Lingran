@@ -178,6 +178,8 @@ internal static class L3ServerConfiguration
                 }
                 var destination = new L3IpPrefix(network, bits);
                 bool portCapable = (protocols & (L3TransportProtocols.Tcp | L3TransportProtocols.Udp)) != 0;
+                if (allow.AnyPorts && !portCapable)
+                    return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.allow", "anyPorts is only valid on allow rules that include tcp or udp.");
                 if (!portCapable)
                 {
                     rules.Add(new L3PolicyRule(destination, protocols, null));

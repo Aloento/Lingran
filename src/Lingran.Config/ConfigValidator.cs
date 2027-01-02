@@ -143,6 +143,7 @@ public static class ConfigValidator
             }
             var portCount = Count(rule.Ports);
             if (portCount > 0 && !tcpOrUdp) bag.Add(ConfigErrorCodes.OptionNotAllowed, rulePath + ".ports");
+            if (rule.AnyPorts && !tcpOrUdp) bag.Add(ConfigErrorCodes.OptionNotAllowed, rulePath + ".anyPorts");
             if (rule.AnyPorts && portCount > 0) bag.Add(ConfigErrorCodes.OptionNotAllowed, rulePath + ".ports");
             if (tcpOrUdp && !rule.AnyPorts && portCount == 0) bag.Add(ConfigErrorCodes.L3PortsRequired, rulePath + ".ports");
             if (portCount > ConfigLimits.MaxL3AllowPorts) bag.Add(ConfigErrorCodes.ListTooLong, rulePath + ".ports");

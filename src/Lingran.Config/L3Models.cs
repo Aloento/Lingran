@@ -77,7 +77,8 @@ public sealed record ClientL3Config
 
 /// <summary>
 /// One server-side QUIC-L3/1 destination allow rule. Protocols are a non-empty subset of
-/// tcp, udp, icmp and icmpv6. Ports are only valid for tcp/udp rules. TCP/UDP rules must either set
+/// tcp, udp, icmp and icmpv6. Ports and <see cref="AnyPorts"/> are only valid for rules that include
+/// tcp or udp; ICMP-only rules must leave both unset. TCP/UDP rules must either set
 /// <see cref="AnyPorts"/> or supply explicit destination ports.
 /// </summary>
 public sealed record L3AllowRuleConfig

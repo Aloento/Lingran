@@ -32,9 +32,7 @@ Add an `l3` section to an otherwise valid version-1 server document instead of `
     "port": 4433,
     "tokenStoreDirectory": "/var/lib/lingran/tokens",
     "allow": [
-      { "cidr": "203.0.113.0/24", "protocols": ["tcp", "udp"], "ports": [443] },
-      { "cidr": "203.0.113.0/24", "protocols": ["icmp"] },
-      { "cidr": "2001:db8:20::/64", "protocols": ["icmpv6"] }
+      { "cidr": "8.8.8.0/24", "protocols": ["tcp", "udp"], "ports": [443] }
     ],
     "egressInterface": "eth0",
     "stateDirectory": "/var/lib/lingran/l3",
@@ -54,7 +52,7 @@ Add an `l3` section to an otherwise valid version-1 server document instead of `
 | :--- | :--- |
 | `bind`, `port` | Canonical IP literal and UDP port 1–65535 for the dedicated QUIC-L3/1 listener. `--ephemeral-ports-for-testing` binds port 0 only for tests. |
 | `tokenStoreDirectory` | Existing absolute bearer-token store. Tokens are checked by TS1Q admission; lease cleanup runs per session. |
-| `allow` | 1–256 explicit destination rules shared by the gateway and QUIC server. `protocols` is a non-empty subset of `tcp`, `udp`, `icmp`, `icmpv6`. TCP/UDP rules require either `anyPorts: true` or explicit `ports` 1–65535, not both; ICMP rules carry no ports. Use canonical CIDRs. Special, local, pool and gateway destinations are dropped before allow rules. |
+| `allow` | 1–256 explicit destination rules shared by the gateway and QUIC server; unmatched destinations are denied. `protocols` is a non-empty subset of `tcp`, `udp`, `icmp`, `icmpv6`. Rules that include TCP/UDP require either `anyPorts: true` or explicit `ports` 1–65535, not both; `anyPorts` is valid only on rules that include TCP/UDP, and ICMP/ICMPv6-only rules carry neither ports nor `anyPorts`. Use canonical CIDRs; a rule entirely inside a special-purpose range is rejected by host mapping. Special, local, pool and gateway destinations are dropped before allow rules during evaluation. |
 | `egressInterface` | Existing host egress interface for kernel forwarding/NAT, or the Windows adapter alias. It must differ from the TUN. |
 | `stateDirectory` | Absolute dedicated state directory for the gateway lock and durable journal/recovery data. |
 | `includeIpv6` | Default `true`. When true, both `ipv6Pool` and `ipv6Gateway` are required; when false, both must be absent and IPv6 leases/NAT are disabled. |
@@ -63,6 +61,8 @@ Add an `l3` section to an otherwise valid version-1 server document instead of `
 | `tunName` | Optional. Linux default `tsl3s0`; macOS default `auto` (kernel-assigned `utunN`) or an explicit `utun0`–`utun65534`. |
 | `pfAnchorName` | macOS 14+ PF filter anchor, default `tsl3gw` (`[a-z][a-z0-9_]{0,18}`; NAT anchor `<name>_nat`, scrub anchor `<name>_scrub`). Valid with IPv4-only or dual-stack; rejected on Linux. |
 | `nftTableName`, `routeTable`, `rulePriority`, `ipCommandPath`, `nftCommandPath` | Linux-only gateway overrides; defaults `tsl3`, `4242`, `4240`, `/usr/sbin/ip`, `/usr/sbin/nft`. Non-default values on macOS are rejected. |
+
+`allow` is default-deny. The example permits only port 443 to one public destination prefix; add explicit rules for ICMP/ICMPv6 or other ports, for example `{ "cidr": "8.8.8.0/24", "protocols": ["icmp"] }`. ICMP/ICMPv6 rules must not carry ports or `anyPorts`; `anyPorts` is valid only on rules that include TCP or UDP. A rule entirely inside a special-purpose range (private, loopback, link-local, CGNAT, documentation, benchmarking, multicast, etc.) is rejected by host mapping; wider prefixes that overlap public space still match only public destinations.
 
 Server commands:
 
@@ -163,6 +163,7 @@ Counter names include `OversizedPacketsDropped`, `PmtuSignalsGenerated`, `PmtuSi
 
 ## Limits
 
+- **Verified (2027-01-02):** on x86_64 Linux (Ubuntu 24.04.5, kernel 6.8.0-155-generic, .NET SDK 11.0.101, MsQuic 2.6.5 OpenSSL), the unchanged `scripts/v1/l3-linux-e2e-test.sh` from main passed with both `standard` and `LINGRAN_L3_E2E_SCENARIO=pmtu` (exit code 0; client, gateway and target PMTU-probe roles all 1/1). The topology was a real client TUN → MsQuic QUIC-L3/1 → kernel nftables/NAT gateway TUN → target namespace; it covered IPv4/IPv6 TCP, UDP, ICMP/ICMPv6 echo, kernel ICMP errors for closed UDP ports, policy-denied ports and destinations, the Faulted blackhole after shutdown, explicit-stop rollback and MTU 1280 IPv4 Fragmentation Needed / IPv6 Packet Too Big. External packet captures and kernel snapshots were retained as local verification evidence and are not committed. That host had no public Internet egress, so real public destinations were not exercised.
 - Windows client to Windows WinDivert server L3 and macOS full-tunnel capture on a real route table have not been validated end to end; test your topology before relying on them. Windows client compact full-tunnel is exercised only against a WSL2 Linux kernel gateway.
 - The Windows client owns only its scoped inbound ICMP firewall allowances; the Windows WinDivert server gateway does not manage firewall or WFP state.
 - No L3 mode provides DNS proxying, system DNS takeover, an OS-wide kill switch or system-proxy integration. Desktop does not expose L3; Android and iOS configure L3 from app-private JSON.
