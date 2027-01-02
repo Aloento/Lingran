@@ -81,6 +81,11 @@ public sealed class ProtocolConfig
     /// paths on exact-deficit repair while hedging lossy links where repair packets can themselves be dropped.</summary>
     public double RepairRedundancyMinLoss { get; init; } = 0.03;
     public bool AdaptiveParity { get; init; } = true;
+    /// <summary>Scale adaptive base parity rows down for partial blocks that contain fewer than K data symbols.
+    /// Flow-window backpressure and tail flushes can seal many short blocks; charging them the full K-symbol row
+    /// count turns 8 rows into a large fraction of a 10-30 symbol block and wastes scarce congestion headroom.
+    /// Off by default until the opt-in lossyWan profile is A/B validated; full blocks and zero-parity blocks are unchanged.</summary>
+    public bool AdaptivePartialBlockParityScaling { get; init; }
     public int AdaptiveMaxBaseParityRows { get; init; } = 20;
     public double AdaptiveInitialLossEstimate { get; init; } = 0.02;
     public double AdaptiveLossEwmaAlpha { get; init; } = 0.20;

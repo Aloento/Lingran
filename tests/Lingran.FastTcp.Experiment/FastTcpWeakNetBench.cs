@@ -41,6 +41,15 @@ internal static class FastTcpWeakNetBench
         public int RepairMaxPerReport = 4;
         public int MaxDataRepairs = 4;
         public int RepairBytesPerReport = 8 << 10;
+        public bool PartialParityScale = false;
+        public double ProbeGain = 1.10;
+        public int ProbeIntervalRounds = 8;
+        public double DrainGain = 0.80;
+        public double PacingMargin = 0.04;
+        public double StartupOvershootCap = 1.18;
+        public double RttAlarmMinMs = 10.0;
+        public double LossSpikeFraction = 0.08;
+        public int TailFlushMs = 1;
     }
 
     public static async Task<int> RunAsync(string[] args)
@@ -87,6 +96,15 @@ internal static class FastTcpWeakNetBench
                 case "--repair-max-per-report": tuning.RepairMaxPerReport = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--max-data-repairs": tuning.MaxDataRepairs = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--repair-bytes-per-report": tuning.RepairBytesPerReport = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--partial-parity-scale": tuning.PartialParityScale = ParseBool(Value(), "--partial-parity-scale"); break;
+                case "--probe-gain": tuning.ProbeGain = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--probe-interval-rounds": tuning.ProbeIntervalRounds = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--drain-gain": tuning.DrainGain = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--pacing-margin": tuning.PacingMargin = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--startup-overshoot-cap": tuning.StartupOvershootCap = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--rtt-alarm-min-ms": tuning.RttAlarmMinMs = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--loss-spike-fraction": tuning.LossSpikeFraction = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--tail-flush-ms": tuning.TailFlushMs = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--bytes-mib": totalMib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--warmup-mib": warmupMib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--queue-kib": queueKib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
@@ -167,6 +185,14 @@ internal static class FastTcpWeakNetBench
         if (t.RepairMaxPerReport < 1) throw new ArgumentException("--repair-max-per-report must be >= 1.");
         if (t.MaxDataRepairs is < 1 or > 1024) throw new ArgumentException("--max-data-repairs must be 1..1024.");
         if (t.RepairBytesPerReport is < 2048 or > (1 << 20)) throw new ArgumentException("--repair-bytes-per-report must be 2048..1048576.");
+        if (!(t.ProbeGain >= 1.0 && t.ProbeGain <= 2.0)) throw new ArgumentException("--probe-gain must be in [1,2].");
+        if (t.ProbeIntervalRounds < 1 || t.ProbeIntervalRounds > 64) throw new ArgumentException("--probe-interval-rounds must be 1..64.");
+        if (!(t.DrainGain > 0.2 && t.DrainGain <= 1.0)) throw new ArgumentException("--drain-gain must be in (0.2,1].");
+        if (!(t.PacingMargin >= 0 && t.PacingMargin < 0.5)) throw new ArgumentException("--pacing-margin must be in [0,0.5).");
+        if (!(t.StartupOvershootCap >= 1.0 && t.StartupOvershootCap <= 2.0)) throw new ArgumentException("--startup-overshoot-cap must be in [1,2].");
+        if (!(t.RttAlarmMinMs >= 0 && t.RttAlarmMinMs < 5000)) throw new ArgumentException("--rtt-alarm-min-ms must be in [0,5000).");
+        if (!(t.LossSpikeFraction >= 0 && t.LossSpikeFraction <= 1)) throw new ArgumentException("--loss-spike-fraction must be in [0,1].");
+        if (t.TailFlushMs < 0 || t.TailFlushMs > 1000) throw new ArgumentException("--tail-flush-ms must be 0..1000.");
     }
 
     internal static bool TrySetTuningOption(ProtocolTuning tuning, string arg, Func<string> value)
@@ -187,6 +213,15 @@ internal static class FastTcpWeakNetBench
             case "--repair-max-per-report": tuning.RepairMaxPerReport = int.Parse(value(), CultureInfo.InvariantCulture); return true;
             case "--max-data-repairs": tuning.MaxDataRepairs = int.Parse(value(), CultureInfo.InvariantCulture); return true;
             case "--repair-bytes-per-report": tuning.RepairBytesPerReport = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--partial-parity-scale": tuning.PartialParityScale = value().ToLowerInvariant() is "on" or "true" or "1"; return true;
+            case "--probe-gain": tuning.ProbeGain = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--probe-interval-rounds": tuning.ProbeIntervalRounds = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--drain-gain": tuning.DrainGain = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--pacing-margin": tuning.PacingMargin = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--startup-overshoot-cap": tuning.StartupOvershootCap = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--rtt-alarm-min-ms": tuning.RttAlarmMinMs = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--loss-spike-fraction": tuning.LossSpikeFraction = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--tail-flush-ms": tuning.TailFlushMs = int.Parse(value(), CultureInfo.InvariantCulture); return true;
             default: return false;
         }
     }
@@ -208,6 +243,15 @@ internal static class FastTcpWeakNetBench
             "--repair-max-per-report", t.RepairMaxPerReport.ToString(CultureInfo.InvariantCulture),
             "--max-data-repairs", t.MaxDataRepairs.ToString(CultureInfo.InvariantCulture),
             "--repair-bytes-per-report", t.RepairBytesPerReport.ToString(CultureInfo.InvariantCulture),
+            "--partial-parity-scale", t.PartialParityScale ? "on" : "off",
+            "--probe-gain", t.ProbeGain.ToString("R", CultureInfo.InvariantCulture),
+            "--probe-interval-rounds", t.ProbeIntervalRounds.ToString(CultureInfo.InvariantCulture),
+            "--drain-gain", t.DrainGain.ToString("R", CultureInfo.InvariantCulture),
+            "--pacing-margin", t.PacingMargin.ToString("R", CultureInfo.InvariantCulture),
+            "--startup-overshoot-cap", t.StartupOvershootCap.ToString("R", CultureInfo.InvariantCulture),
+            "--rtt-alarm-min-ms", t.RttAlarmMinMs.ToString("R", CultureInfo.InvariantCulture),
+            "--loss-spike-fraction", t.LossSpikeFraction.ToString("R", CultureInfo.InvariantCulture),
+            "--tail-flush-ms", t.TailFlushMs.ToString(CultureInfo.InvariantCulture),
         });
     }
 
@@ -227,6 +271,15 @@ internal static class FastTcpWeakNetBench
         ["repairMaxPerReport"] = t.RepairMaxPerReport,
         ["maxDataRepairs"] = t.MaxDataRepairs,
         ["repairBytesPerReport"] = t.RepairBytesPerReport,
+        ["partialParityScale"] = t.PartialParityScale,
+        ["probeGain"] = t.ProbeGain,
+        ["probeIntervalRounds"] = t.ProbeIntervalRounds,
+        ["drainGain"] = t.DrainGain,
+        ["pacingMargin"] = t.PacingMargin,
+        ["startupOvershootCap"] = t.StartupOvershootCap,
+        ["rttAlarmMinMs"] = t.RttAlarmMinMs,
+        ["lossSpikeFraction"] = t.LossSpikeFraction,
+        ["tailFlushMs"] = t.TailFlushMs,
     };
 
     internal static ProtocolConfig CreateProtocol(double rateMbps, int symbolBytes, bool recordLook, ProtocolTuning? tuning = null)
@@ -244,6 +297,7 @@ internal static class FastTcpWeakNetBench
             AdaptiveBlockFailureTarget = tuning.FailureTarget,
             AdaptiveMidLossMaxBaseRows = tuning.MidLossRows,
             AdaptiveLossEwmaAlpha = tuning.LossEwmaAlpha,
+            AdaptivePartialBlockParityScaling = tuning.PartialParityScale,
             AdaptiveMinDeltaPackets = 64,
             AdaptiveProbeBaseParityRows = tuning.ProbeRows,
             K = 64,
@@ -251,7 +305,7 @@ internal static class FastTcpWeakNetBench
             MtuBytes = 1500,
             ReportIntervalMs = 5,
             LoopDrivenReports = true,
-            TailFlushMs = 1,
+            TailFlushMs = tuning.TailFlushMs,
             KeepAliveIntervalMs = 0,
             WarmupDurationMs = 0,
             BurstPackets = 128,
@@ -273,12 +327,14 @@ internal static class FastTcpWeakNetBench
             RepairMinIntervalMs = 25,
             RepairSettleRttFraction = 0.5,
             EnableLinuxBatchIo = true,
-            BbrRttAlarmMinMs = 10.0,
-            BbrLossSpikeFraction = 0.08,
-            BbrStartupOvershootCapRatio = 1.18,
+            BbrRttAlarmMinMs = tuning.RttAlarmMinMs,
+            BbrLossSpikeFraction = tuning.LossSpikeFraction,
+            BbrStartupOvershootCapRatio = tuning.StartupOvershootCap,
             BbrBandwidthFilterMs = 2000,
-            BbrPacingMargin = 0.04,
-            ProbeGain = 1.10,
+            BbrPacingMargin = tuning.PacingMargin,
+            ProbeGain = tuning.ProbeGain,
+            ProbeIntervalRounds = tuning.ProbeIntervalRounds,
+            DrainGain = tuning.DrainGain,
             MaxDataRepairsBeforeParity = tuning.MaxDataRepairs,
         };
         StreamCoreFairRatePolicy.EnsureFairCapacity(config);

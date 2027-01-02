@@ -464,6 +464,12 @@ internal sealed class StreamSender
         // steady-state zero-loss blocks keep zero parity and pay no permanent overhead (Brutal is Fixed).
         if (_cfg.AdaptiveParity && _cfg.RateControlMode == RateControlMode.Bbr && baseRows == 0 && _cfg.AdaptiveProbeBaseParityRows > 0 && _controller.IsHighRateRegime)
             baseRows = Math.Min(_cfg.AdaptiveProbeBaseParityRows, _cfg.AdaptiveMaxBaseParityRows);
+        if (_cfg.AdaptiveParity && _cfg.AdaptivePartialBlockParityScaling && baseRows > 0 && dataCount < _cfg.K)
+        {
+            // A short block has proportionally fewer data symbols to protect. Keep at least one parity row when
+            // the full-block policy asked for protection so a single missing symbol still decodes without HARQ.
+            baseRows = Math.Max(1, (baseRows * dataCount + _cfg.K - 1) / _cfg.K);
+        }
         if (baseRows > 0)
         {
             Array.Clear(block.Parity, 0, baseRows * block.Stride);

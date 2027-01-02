@@ -107,6 +107,7 @@ internal sealed class BrutalRateController : IRateController
 /// </summary>
 internal sealed class BbrRateController : IRateController
 {
+    private static readonly bool DiagEnabled = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_BBR") == "1";
     private const int FilterCapacity = 1024;
     private const int HistoryCapacity = 512;
     private const long LossBucketUs = 100_000;
@@ -457,6 +458,7 @@ internal sealed class BbrRateController : IRateController
         _nextStartupUpdateUs = -1;
         double delivered = DeliveredRateMaxBps;
         PacingRateBps = delivered > 0 ? Math.Max(delivered * _cfg.DrainGain, _floorBps) : Math.Max(PacingRateBps * 0.9, _floorBps);
+        Diag("drain", 0);
     }
 
     public void OnRound(long nowUs)
@@ -587,5 +589,17 @@ internal sealed class BbrRateController : IRateController
                 }
                 break;
         }
+        Diag("round", nowUs);
+    }
+
+    private void Diag(string tag, long nowUs)
+    {
+        if (!DiagEnabled) return;
+        double minSrttMs = _minSrttUs == long.MaxValue ? 0 : _minSrttUs / 1000.0;
+        Console.Error.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+            "BBRDIAG {0} t={1} state={2} reason={3} paceMbps={4:F2} delivMaxMbps={5:F2} srttMs={6:F2} minSrttMs={7:F2} latestRttMs={8:F2} loss={9:F4} baseline={10:F4} rttInflated={11} appLimited={12} rounds={13} cong={14} probes={15} startupBestMbps={16:F2} startupStalls={17} sent={18}",
+            tag, nowUs, State, LastTransitionReason, PacingRateBps / 1e6, DeliveredRateMaxBps / 1e6, _srttUs / 1000.0, minSrttMs,
+            _latestRttUs / 1000.0, _lossEwma, _lossBaseline, IsRttInflated(), IsApplicationLimited(nowUs), Rounds,
+            CongestionEvents, ProbeCount, _startupBestBps / 1e6, _startupStallUpdates, _latestSentPackets));
     }
 }
