@@ -431,7 +431,7 @@ public sealed class RuntimeVisibilityTests
         Assert.Empty(tools.RuntimeDiagnosticRows);
         Assert.Equal(DesktopRuntimeCapabilities.All.Count, tools.CapabilityRows.Count);
         Assert.Contains(tools.CapabilityRows, row => row.Id == "transport.streamcore-tls13" && row.IsAvailable);
-        Assert.Contains(tools.CapabilityRows, row => row.Id == "tun" && row.IsUnavailable);
+        Assert.Contains(tools.CapabilityRows, row => row.Id == "tun" && row.IsAvailable);
     }
 
     [Fact]
@@ -588,12 +588,12 @@ public sealed class RuntimeVisibilityTests
             Assert.DoesNotContain("HTTP/3", text["dashboard.required.item1"]);
             if (language == AppLanguage.English)
             {
-                Assert.Contains("Local proxy runtime only", text["app.hostBanner"]);
+                Assert.Contains("TUN global capture is an explicit opt-in", text["app.hostBanner"]);
                 Assert.Contains("StreamCore", text["dashboard.required.item1"]);
             }
             else
             {
-                Assert.Contains("仅提供本地代理运行时", text["app.hostBanner"]);
+                Assert.Contains("TUN 全局捕获需显式配置 tun.mode", text["app.hostBanner"]);
                 Assert.Contains("StreamCore", text["dashboard.required.item1"]);
             }
         }

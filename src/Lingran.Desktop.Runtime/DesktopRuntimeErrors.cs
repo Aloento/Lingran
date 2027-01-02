@@ -33,6 +33,10 @@ internal static class DesktopRuntimeErrors
             return DesktopRuntimeErrorKind.InvalidState;
         if (code.Contains("unsupported", StringComparison.OrdinalIgnoreCase))
             return DesktopRuntimeErrorKind.UnsupportedCapability;
+        if (code.Equals(DesktopTunRuntime.SystemDnsConflictCode, StringComparison.OrdinalIgnoreCase))
+            return DesktopRuntimeErrorKind.Validation;
+        if (code.StartsWith("tun.", StringComparison.OrdinalIgnoreCase))
+            return DesktopRuntimeErrorKind.Startup;
         if (code.Contains("secret", StringComparison.OrdinalIgnoreCase)
             || code.Contains("credential", StringComparison.OrdinalIgnoreCase))
             return DesktopRuntimeErrorKind.Credential;
@@ -52,7 +56,8 @@ internal static class DesktopRuntimeErrors
         if (code.Contains("start", StringComparison.OrdinalIgnoreCase)
             || code.Contains("no_eligible_carrier", StringComparison.OrdinalIgnoreCase)
             || code.Contains("authentication_or_security_fault", StringComparison.OrdinalIgnoreCase)
-            || code.Contains("entry_start_failed", StringComparison.OrdinalIgnoreCase))
+            || code.Contains("entry_start_failed", StringComparison.OrdinalIgnoreCase)
+            || code.Contains("tun_relay", StringComparison.OrdinalIgnoreCase))
             return DesktopRuntimeErrorKind.Startup;
         return DesktopRuntimeErrorKind.Validation;
     }

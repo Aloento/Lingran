@@ -3,6 +3,7 @@ using System.Text;
 using Lingran.ClientHost;
 using Lingran.Config;
 using Lingran.Policy;
+using Lingran.Tun.Host;
 
 namespace Lingran.Desktop.Runtime;
 
@@ -31,6 +32,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
     private IReadOnlyList<DesktopRuntimeDiagnostic> _compositionWarnings = [];
     private DesktopRuntimeComposition? _composition;
     private CancellationTokenSource? _operationCts;
+    private Task _tunStopTask = Task.CompletedTask;
+    private bool _tunStopScheduled;
     private long _logSequence;
     private int _disposed;
 
@@ -50,6 +53,19 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
 
     /// <summary>Raised after a meaningful snapshot change (state, configuration, error, exit health, logs). Never for uptime alone.</summary>
     public event Action<DesktopRuntimeSnapshot>? Changed;
+
+    /// <summary>Test seam for the TUN host created on Connect; production wraps ProxyTunHost on the connected ClientHost.</summary>
+    internal Func<global::Lingran.ClientHost.ClientHost, ProxyTunHostOptions, IDesktopTunHost> TunHostFactory { get; set; } = DesktopTunHost.Create;
+
+    /// <summary>Completes when the most recently scheduled background TUN stop (exit change, connection loss or pipeline fault) finished.</summary>
+    internal Task PendingTunStop
+    {
+        get
+        {
+            lock (_sync)
+                return _tunStopTask;
+        }
+    }
 
     /// <summary>Current immutable projection. While connected, CapturedAtUtc and Uptime are refreshed on read without raising Changed.</summary>
     public DesktopRuntimeSnapshot Snapshot
@@ -255,6 +271,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     ConnectedAtUtc = null,
                     Uptime = null,
                     SystemDns = null,
+                    Tun = null,
                 };
                 connecting = WithLog(connecting, DesktopRuntimeLogLevel.Information,
                     "desktop_runtime.connecting", "Starting the configured TLS 1.3 carrier (default StreamCore with TLS-TCP fallback) and loopback entry.");
@@ -263,7 +280,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 DesktopCompositionResult created;
                 try
                 {
-                    created = await DesktopRuntimeComposition.CreateAsync(loaded, linked.Token).ConfigureAwait(false);
+                    created = await DesktopRuntimeComposition.CreateAsync(loaded, linked.Token, TunHostFactory).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (linked.IsCancellationRequested)
                 {
@@ -368,6 +385,34 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                         new DesktopRuntimeSystemDns { Enabled = true, Active = false, Message = message },
                         new DesktopRuntimeDiagnostic(DesktopSystemDns.UnavailableCode, "$.systemDns", message, DesktopRuntimeDiagnosticSeverity.Warning));
                 }
+                DesktopTunStart tunStart;
+                try
+                {
+                    tunStart = await composition.StartTunAsync(loaded, linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (linked.IsCancellationRequested)
+                {
+                    return await CompleteConnectCancelledAsync(composition).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    const string message = "The TUN host could not be started.";
+                    tunStart = new DesktopTunStart(false,
+                        new DesktopRuntimeTun
+                        {
+                            Enabled = true, Active = false, Mode = DesktopTunRuntime.ModeName(loaded.Config.Tun.Mode),
+                            IncludeIpv6 = loaded.Config.Tun.IncludeIpv6, Tcp = true, Udp = true, Icmp = true,
+                            State = "faulted", Message = message, ErrorCode = "tun.start_failed",
+                        },
+                        new DesktopRuntimeDiagnostic("tun.start_failed", "$.tun", message));
+                }
+                if (!tunStart.Active && tunStart.Status.Enabled)
+                {
+                    DesktopRuntimeDiagnostic tunError = tunStart.Error
+                        ?? new DesktopRuntimeDiagnostic(tunStart.Status.ErrorCode ?? "tun.start_failed", "$.tun",
+                            tunStart.Status.Message ?? "The TUN host could not be started.");
+                    return await CompleteConnectFailureAsync([tunError], composition, tunStart.Status).ConfigureAwait(false);
+                }
                 DateTimeOffset now = _timeProvider.GetUtcNow();
                 IReadOnlyList<DesktopRuntimeDiagnostic> activeWarnings = _loadWarnings.Concat(compositionWarnings).ToArray();
                 DesktopRuntimeCarrier? activeCarrier = exits
@@ -393,9 +438,16 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxyActiveConnections = status.ActiveConnections,
                     Traffic = initialTraffic,
                     SystemDns = systemDnsStart.Status,
+                    Tun = tunStart.Status,
                 };
                 connected = WithLog(connected, DesktopRuntimeLogLevel.Information,
                     "desktop_runtime.connected", "Connected via " + (activeCarrier?.Name ?? "the active carrier") + " over TLS 1.3.");
+                if (tunStart.Status.Active)
+                    connected = WithLog(connected, DesktopRuntimeLogLevel.Information,
+                        "desktop_runtime.tun_active",
+                        "TUN capture is active in " + tunStart.Status.Mode + " mode on "
+                        + (tunStart.Status.InterfaceName ?? "the default TUN interface")
+                        + "; TCP, UDP and ICMP flows are dispatched through the connected ClientHost.");
                 if (systemDnsStart.Warning is not null)
                     connected = WithLog(connected, DesktopRuntimeLogLevel.Warning,
                         "desktop_runtime.system_dns_unavailable", systemDnsStart.Warning.Message);
@@ -460,6 +512,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     ConnectedAtUtc = null,
                     Uptime = null,
                     SystemDns = null,
+                    Tun = null,
                 };
                 stopped = WithLog(stopped, DesktopRuntimeLogLevel.Information,
                     "desktop_runtime.stopped", "Cleared the failed state.");
@@ -499,6 +552,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     ConnectedAtUtc = null,
                     Uptime = null,
                     SystemDns = null,
+                    Tun = null,
                 };
                 failed = WithLog(failed, DesktopRuntimeLogLevel.Error, "desktop_runtime.cleanup_failed",
                     "Disconnect cleanup failed; the resources may not be fully released.");
@@ -519,6 +573,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 Traffic = null,
                 ConnectedAtUtc = null,
                 Uptime = null,
+                SystemDns = null,
+                Tun = null,
             };
             stoppedSnapshot = WithLog(stoppedSnapshot, DesktopRuntimeLogLevel.Information,
                 "desktop_runtime.disconnected", "Disconnected; loopback entry stopped and resources released.");
@@ -562,6 +618,34 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 ? _trafficSampler.Observe(trafficCounters)
                 : null;
             DesktopRuntimeError? error = state == DesktopRuntimeState.Connected ? null : ConnectionLostError;
+            DesktopRuntimeTun? tun = _snapshot.Tun;
+            if (_composition.TunStatus is { Active: true } activeTun)
+            {
+                ProxyTunHostStatus? tunHostStatus = null;
+                try { tunHostStatus = _composition.TunHostStatus; }
+                catch (Exception exception) when (exception is not OutOfMemoryException) { }
+                if (tunHostStatus is null || tunHostStatus.State != ProxyTunHostState.Running)
+                {
+                    string code = tunHostStatus?.LastErrorCode ?? "tun.pipeline_ended";
+                    string message = DesktopTunRuntime.DescribeError(code);
+                    tun = activeTun with { Active = false, Tcp = false, Udp = false, Icmp = false, State = "faulted", ErrorCode = code, Message = message };
+                    ScheduleTunStop(_composition, code, message, "faulted");
+                }
+                else if (state != DesktopRuntimeState.Connected)
+                {
+                    const string code = "desktop_runtime.tun_connection_lost";
+                    const string message = "The connected exits are no longer available; TUN capture was stopped.";
+                    tun = activeTun with { Active = false, Tcp = false, Udp = false, Icmp = false, State = "faulted", ErrorCode = code, Message = message };
+                    ScheduleTunStop(_composition, code, message, "faulted");
+                }
+                else if (_composition.TunRelaysChanged())
+                {
+                    const string code = "desktop_runtime.tun_exit_changed";
+                    const string message = "The connected exit or its remote endpoint changed; TUN capture was stopped so traffic cannot bypass the new exit.";
+                    tun = activeTun with { Active = false, Tcp = false, Udp = false, Icmp = false, State = "stopped", ErrorCode = code, Message = message };
+                    ScheduleTunStop(_composition, code, message, "stopped");
+                }
+            }
             DateTimeOffset now = _timeProvider.GetUtcNow();
             bool changedState = state != _snapshot.State;
             DateTimeOffset? connectedAt = state == DesktopRuntimeState.Connected
@@ -574,7 +658,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 && Equals(_snapshot.LocalProxy, local)
                 && Equals(_snapshot.Carrier, carrier)
                 && Equals(_snapshot.Error, error)
-                && Equals(_snapshot.ConnectedAtUtc, connectedAt))
+                && Equals(_snapshot.ConnectedAtUtc, connectedAt)
+                && Equals(_snapshot.Tun, tun))
             {
                 return;
             }
@@ -589,11 +674,63 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 Carrier = carrier,
                 Error = error,
                 ConnectedAtUtc = connectedAt,
+                Tun = tun,
             });
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private void ScheduleTunStop(DesktopRuntimeComposition composition, string code, string message, string state)
+    {
+        lock (_sync)
+        {
+            if (_tunStopScheduled)
+                return;
+            _tunStopScheduled = true;
+            _tunStopTask = Task.Run(() => StopTunAfterChangeAsync(composition, code, message, state));
+        }
+    }
+
+    private async Task StopTunAfterChangeAsync(DesktopRuntimeComposition composition, string code, string message, string state)
+    {
+        try
+        {
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (!ReferenceEquals(_composition, composition))
+                    return;
+                DesktopTunStart stop = await composition.StopTunAsync().ConfigureAwait(false);
+                DesktopRuntimeTun status = stop.Status;
+                if (stop.Error is not null)
+                {
+                    status = status with { Active = false, State = "faulted", ErrorCode = stop.Error.Code, Message = stop.Error.Message };
+                    code = stop.Error.Code;
+                    message = stop.Error.Message;
+                    state = "faulted";
+                }
+                else
+                {
+                    status = status with { Active = false, State = state, ErrorCode = code, Message = message };
+                }
+                DesktopRuntimeLogLevel level = state == "stopped" ? DesktopRuntimeLogLevel.Information : DesktopRuntimeLogLevel.Warning;
+                Publish(WithLog(_snapshot with { Tun = status }, level, code, message));
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+        }
+        finally
+        {
+            lock (_sync)
+                _tunStopScheduled = false;
         }
     }
 
@@ -679,6 +816,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     ConnectedAtUtc = null,
                     Uptime = null,
                     SystemDns = null,
+                    Tun = null,
                 };
                 loading = WithLog(loading, DesktopRuntimeLogLevel.Information, "desktop_runtime.loading", "Loading configuration.");
                 Publish(loading);
@@ -725,6 +863,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     ConnectedAtUtc = null,
                     Uptime = null,
                     SystemDns = null,
+                    Tun = null,
                 };
                 loaded = WithLog(loaded, DesktopRuntimeLogLevel.Information, "desktop_runtime.config_loaded", "Configuration validated and loaded.");
                 Publish(loaded);
@@ -765,6 +904,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             ConnectedAtUtc = null,
             Uptime = null,
             SystemDns = null,
+            Tun = null,
         };
         failed = WithLog(failed, DesktopRuntimeLogLevel.Error, "desktop_runtime.load_failed",
             "Configuration loading failed (" + primary.Code + ").");
@@ -794,6 +934,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             ConnectedAtUtc = null,
             Uptime = null,
             SystemDns = null,
+            Tun = null,
         };
         stopped = WithLog(stopped, DesktopRuntimeLogLevel.Warning, DesktopRuntimeErrors.CancelledCode, "Configuration loading was cancelled.");
         Publish(stopped);
@@ -801,7 +942,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
     }
 
     private async Task<DesktopRuntimeOperationResult> CompleteConnectFailureAsync(
-        IReadOnlyList<DesktopRuntimeDiagnostic> diagnostics, DesktopRuntimeComposition? composition)
+        IReadOnlyList<DesktopRuntimeDiagnostic> diagnostics, DesktopRuntimeComposition? composition, DesktopRuntimeTun? tun = null)
     {
         _compositionWarnings = [];
         var all = new List<DesktopRuntimeDiagnostic>(diagnostics.Count + 1);
@@ -828,6 +969,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             ConnectedAtUtc = null,
             Uptime = null,
             SystemDns = null,
+            Tun = tun,
         };
         failed = WithLog(failed, DesktopRuntimeLogLevel.Error, "desktop_runtime.connect_failed",
             "Connection failed (" + primary.Code + ").");
@@ -857,6 +999,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             ConnectedAtUtc = null,
             Uptime = null,
             SystemDns = null,
+            Tun = null,
         };
         stopped = WithLog(stopped, DesktopRuntimeLogLevel.Warning, DesktopRuntimeErrors.CancelledCode, "Connection was cancelled.");
         Publish(stopped);
@@ -893,6 +1036,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     ConnectedAtUtc = null,
                     Uptime = null,
                     SystemDns = null,
+                    Tun = null,
                 };
                 stopped = WithLog(stopped,
                     cleanup is null ? DesktopRuntimeLogLevel.Information : DesktopRuntimeLogLevel.Error,
@@ -926,6 +1070,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     ConnectedAtUtc = null,
                     Uptime = null,
                     SystemDns = null,
+                    Tun = null,
                 });
             }
             catch (Exception)

@@ -54,7 +54,7 @@ public sealed class MainWindowViewModelTests
         MainWindowViewModel viewModel = shell.ViewModel;
 
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
-        Assert.Contains("Local proxy runtime only", viewModel.HostBanner);
+        Assert.Contains("TUN global capture is an explicit opt-in", viewModel.HostBanner);
         Assert.Contains("measured TCP traffic", viewModel.SliceNote);
         Assert.Equal("Not connected", viewModel.Dashboard.ConnectionState);
         Assert.Equal(shell.Text["runtime.detail.idle"], viewModel.Dashboard.ConnectionDetail);
@@ -83,7 +83,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(shell.Text["nav.dashboard.title"], viewModel.CurrentTitle);
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
         Assert.Equal("English", viewModel.LanguageToggleText);
-        Assert.Contains("仅提供本地代理运行时", viewModel.HostBanner);
+        Assert.Contains("TUN 全局捕获需显式配置 tun.mode", viewModel.HostBanner);
         Assert.Equal("未连接", viewModel.Dashboard.ConnectionState);
         Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[0].Value);
 

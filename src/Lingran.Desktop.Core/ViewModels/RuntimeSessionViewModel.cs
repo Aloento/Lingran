@@ -449,6 +449,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
         {
             parts.Add(reason switch
             {
+                "tun" => _text["runtime.privilege.reason.tun"],
                 "system-dns" => _text["runtime.privilege.reason.systemDns"],
                 "fast-tcp-raw" => _text["runtime.privilege.reason.fastTcpRaw"],
                 "fast-tcp-raw-only" => _text["runtime.privilege.reason.fastTcpRawOnly"],

@@ -449,6 +449,82 @@
         </Border>
 
 
+        <Border Classes="card" AutomationProperties.AutomationId="settings.tun.card">
+            <StackPanel Spacing="10">
+                <StackPanel Spacing="3">
+                    <TextBlock Classes="h2" Text="{Binding TunTitle}" />
+                    <TextBlock Classes="muted" Text="{Binding TunNote}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Border Classes="notice" Padding="12,9">
+                    <TextBlock Classes="small" Text="{Binding TunBoundary}" TextWrapping="Wrap" />
+                </Border>
+                <Border Classes="noticeError" IsVisible="{Binding ShowTunEditorUnavailable}">
+                    <TextBlock Classes="body" Text="{Binding TunEditorUnavailableText}" TextWrapping="Wrap" />
+                </Border>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto" IsVisible="{Binding HasTunEditor}">
+                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
+                        <TextBlock x:Name="TunModeLabel" Classes="h4" Text="{Binding TunModeLabel}" />
+                        <ComboBox ItemsSource="{Binding TunModeOptions}" SelectedItem="{Binding SelectedTunMode, Mode=TwoWay}"
+                                  HorizontalAlignment="Stretch"
+                                  AutomationProperties.Name="{Binding TunModeLabel}"
+                                  AutomationProperties.HelpText="{Binding TunModeHelp}"
+                                  AutomationProperties.LabeledBy="{Binding #TunModeLabel}"
+                                  AutomationProperties.AutomationId="settings.tun.mode">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="pres:CarrierOption">
+                                    <TextBlock Text="{Binding Label}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <TextBlock Classes="small" Text="{Binding TunModeHelp}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
+                        <TextBlock x:Name="TunIncludeIpv6Label" Classes="h4" Text="{Binding TunIncludeIpv6Label}" />
+                        <ToggleSwitch IsChecked="{Binding TunIncludeIpv6, Mode=TwoWay}"
+                                      IsEnabled="{Binding IsTunIncludeIpv6Enabled}"
+                                      OnContent="{Binding TunOnText}" OffContent="{Binding TunOffText}"
+                                      AutomationProperties.Name="{Binding TunIncludeIpv6Label}"
+                                      AutomationProperties.HelpText="{Binding TunIncludeIpv6Help}"
+                                      AutomationProperties.LabeledBy="{Binding #TunIncludeIpv6Label}"
+                                      AutomationProperties.AutomationId="settings.tun.ipv6" />
+                        <TextBlock Classes="small" Text="{Binding TunIncludeIpv6Help}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Spacing="4">
+                        <TextBlock x:Name="TunRoutesLabel" Classes="h4" Text="{Binding TunRoutesLabel}" />
+                        <TextBox Classes="field" Text="{Binding TunRoutesText, Mode=TwoWay}"
+                                 IsEnabled="{Binding IsTunRoutesEnabled}"
+                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64"
+                                 AutomationProperties.Name="{Binding TunRoutesLabel}"
+                                 AutomationProperties.HelpText="{Binding TunRoutesHelp}"
+                                 AutomationProperties.LabeledBy="{Binding #TunRoutesLabel}"
+                                 AutomationProperties.AutomationId="settings.tun.routes" />
+                        <TextBlock Classes="small" Text="{Binding TunRoutesHelp}" TextWrapping="Wrap" />
+                        <Button Classes="app subtle action" Command="{Binding ApplyTunRoutesCommand}" HorizontalAlignment="Left"
+                                IsEnabled="{Binding IsTunRoutesEnabled}"
+                                AutomationProperties.AutomationId="settings.tun.routes.apply">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Path Classes="icon iconMuted" Data="{StaticResource IconCheckCircle}" />
+                                <TextBlock Text="{Binding TunApplyRoutesText}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+                <Border Classes="subcard" Padding="14">
+                    <StackPanel Spacing="4">
+                        <TextBlock Classes="h4" Text="{Binding TunStatusTitle}" />
+                        <TextBlock Classes="body" Text="{Binding TunStatusText}" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="settings.tun.status" />
+                        <TextBlock Classes="small" Text="{Binding TunStatusModeText}" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="settings.tun.status.mode" />
+                        <Border Classes="noticeError" IsVisible="{Binding HasTunRuntimeDetail}">
+                            <TextBlock Classes="small" Text="{Binding TunRuntimeDetailText}" TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="settings.tun.status.detail" />
+                        </Border>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+
        <Border Classes="card">
            <StackPanel Spacing="10">
                <StackPanel Spacing="3">
@@ -476,7 +552,7 @@
                     <TextBlock Classes="h2" Text="{Binding OptionsTitle}" />
                     <TextBlock Classes="muted" Text="{Binding OptionsNote}" TextWrapping="Wrap" />
                 </StackPanel>
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto,Auto" Margin="0,4,0,0">
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto,Auto,Auto" Margin="0,4,0,0">
                     <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
                         <TextBlock x:Name="TrustRootLabel" Classes="h4" Text="{Binding TrustRootLabel}" />
                         <TextBox Classes="field" Text="{Binding TrustRootPath, Mode=TwoWay}"
@@ -556,6 +632,24 @@
                                 </StackPanel>
                             </Grid>
                         </StackPanel>
+                    </StackPanel>
+                    <StackPanel Grid.Row="3" Grid.Column="0" Spacing="4">
+                        <TextBlock x:Name="TunInterfaceLabel" Classes="h4" Text="{Binding TunInterfaceLabel}" />
+                        <TextBox Classes="field" Text="{Binding TunInterface, Mode=TwoWay}"
+                                 AutomationProperties.Name="{Binding TunInterfaceLabel}"
+                                 AutomationProperties.HelpText="{Binding TunInterfaceHelp}"
+                                 AutomationProperties.LabeledBy="{Binding #TunInterfaceLabel}"
+                                 AutomationProperties.AutomationId="settings.options.tunInterface" />
+                        <TextBlock Classes="small" Text="{Binding TunInterfaceHelp}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Row="3" Grid.Column="1" Spacing="4">
+                        <TextBlock x:Name="TunStateDirectoryLabel" Classes="h4" Text="{Binding TunStateDirectoryLabel}" />
+                        <TextBox Classes="field" Text="{Binding TunStateDirectory, Mode=TwoWay}"
+                                 AutomationProperties.Name="{Binding TunStateDirectoryLabel}"
+                                 AutomationProperties.HelpText="{Binding TunStateDirectoryHelp}"
+                                 AutomationProperties.LabeledBy="{Binding #TunStateDirectoryLabel}"
+                                 AutomationProperties.AutomationId="settings.options.tunStateDirectory" />
+                        <TextBlock Classes="small" Text="{Binding TunStateDirectoryHelp}" TextWrapping="Wrap" />
                     </StackPanel>
                 </Grid>
                 <Border Classes="notice" Padding="12,9">
