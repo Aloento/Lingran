@@ -20,7 +20,7 @@ OVER_ESCAPED_DRIVE = re.compile(r"[A-Za-z]:\\\\\\\\")
 
 EXPECTED_PAIRED_PAGES = frozenset({
     "index.md", "quick-start.md", "install.md", "cli.md", "client.md", "server.md",
-    "protocols.md", "security.md", "troubleshooting.md", "l3-host.md", "windows-tun.md",
+    "protocols.md", "security.md", "troubleshooting.md", "tun.md", "windows-tun.md",
     "android-client.md", "ios-client.md", "release-notes.md",
 })
 EXPECTED_LEGAL_DOCS = frozenset({

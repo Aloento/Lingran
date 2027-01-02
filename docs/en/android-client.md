@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/android-client.md) · [Documentation index](index.md)
 
-The Android client is an L3 VPN client for **QUIC-L3**. It loads the shared client version-1 configuration from app-private storage, validates it with the same parser and policy engine as the CLI, and runs a real `L3QuicTunClient` (TLS 1.3, standard ALPN `h3`, StreamCore admission, strict certificate validation) inside an Android `VpnService`. The app is distributed as a debug-signed APK, not a store-signed release.
+The Android client is a full-tunnel VPN client built on the shared proxy TUN stack. It loads the standard client version-1 `client.json` from app-private storage, validates it with the same parser and policy engine as the CLI, and runs `ProxyTunClient` inside an Android `VpnService`. TCP, UDP and ICMPv4/ICMPv6 echo are carried through the same `ClientHost` composition of StreamCore, FastTCP raw and TLS-TCP with strict certificate validation and no direct fallback. The app is distributed as a debug-signed APK, not a store-signed release.
 
 ## Requirements and build
 
@@ -21,40 +21,39 @@ To assemble the Android package, pass the built APK to `python packaging/release
 
 ## Configuration layout
 
-The runtime reads app-private files under `files/l3/` at app start and lazily when Start is pressed without an installed client:
+The runtime reads standard client files from the app-private files directory (Android `FilesDir`) at app start and again when Start is pressed without an installed client:
 
 ```text
-files/l3/client.json          shared client v1 document; must contain an l3 section
-files/l3/trust-roots.pem      1..32 public CERTIFICATE blocks used as L3 TLS anchors
-files/l3/secrets/<name>       optional credential files for node.credential.kind = "file"
+client.json          shared client v1 document with tun.mode full
+trust-roots.pem      1..32 public CERTIFICATE blocks used as TLS anchors
+secrets/<name>       optional credential files for node.credential.kind = "file"
 ```
 
-- **Shared schema only:** the loader uses the shared client parser and validator; there is no mobile-only JSON schema. `l3.nodeId` must reference a configured node with an absolute HTTPS endpoint. The relay address is the node endpoint host (or `serverName` for TLS/SNI); the UDP port is `l3.port`. Hostnames resolve to unicast addresses, IPv4 preferred then IPv6; IPv4-mapped results are unwrapped; any/unspecified, broadcast and multicast results fail closed with `mobile.l3.relay_invalid`.
-- **Capture:** `l3.capture.mode: "full"` requires IPv4 and IPv6 leases and installs `0.0.0.0/0` and `::/0` with the fail-closed in-tunnel DNS placeholder `192.0.2.53`. `l3.capture.mode: "split"` accepts 1–128 canonical unique non-default CIDR routes, rejects `/0` and IPv6-only lists, requires at least one IPv4 route, installs only those routes, captures only the families present, and adds no VPN DNS server so system DNS remains untouched. The lease offered before CONFIRM must match the capture plan's required families exactly; otherwise the tunnel is never established.
-- **Credentials:** `node.credential.kind: "environment"` reads the process environment; `"file"` reads a single file name under `files/l3/secrets/` with no separators, traversal or control characters. It must be a regular non-reparse file of at most 4096 bytes, strict UTF-8, with trailing CR/LF trimmed. `"store"` is rejected until a Keystore-backed credential store exists. The value must be a canonical 43-character bearer token. Diagnostics never include tokens or credential reference names.
+- **Shared schema only:** the loader uses the shared client parser and validator; there is no mobile-only JSON schema. Configure `nodes`, credentials, trust and `tun.mode: "full"`. Split capture is not supported on mobile: a `tun` section with `mode: "split"` fails with `mobile.config.tun_split_unsupported` (`Split TUN capture is not supported on mobile; the VPN always captures all traffic. Set tun.mode to full or disabled.`).
+- **Carriers:** the shared ClientHost offers StreamCore, FastTCP raw and TLS-TCP in default order; FastTCP raw needs the same admission key and raw device availability as desktop and is skipped with a warning when unavailable. All enabled carriers carry TCP, UDP and ICMPv4/ICMPv6 echo. Removing all usable carriers fails closed; there is no direct fallback.
+- **Credentials:** `node.credential.kind: "environment"` reads the process environment; `"file"` reads a single file name under `secrets/` with no separators, traversal or control characters. It must be a regular non-reparse file of at most 4096 bytes, strict UTF-8, with trailing CR/LF trimmed. `"store"` is rejected until a Keystore-backed credential store exists. The value must be a canonical 43-character bearer token. Diagnostics never include tokens or credential reference names.
 - **Trust roots:** `trust-roots.pem` must be strict UTF-8 (optional BOM), at most 1 MiB, containing only 1–32 PEM `CERTIFICATE` blocks that import successfully. Private-key blocks, extra text, invalid data or excess blocks fail closed.
-- **Native preflight:** the loaded runtime must report exactly MsQuic 2.6.5 OpenSSL before the L3 client is installed. Any failure leaves the VPN host fail-closed: no consent is requested, no service starts and no TUN is created.
-- **Provisioning and reload:** the app's **Import configuration** section accepts a `client.json` file or pasted configuration text, validates it with the shared parser before writing, and atomically replaces `files/l3/client.json` only when the document is valid; a rejected document leaves the existing file untouched. The same section imports `trust-roots.pem` (1–32 public `CERTIFICATE` blocks, at most 1 MiB) with the same all-or-nothing write. Importing writes only `client.json` and `trust-roots.pem`; credentials are never imported and must stay in environment variables or `files/l3/secrets/`, and there is no Keystore store reference. After a successful import the app requests a configuration reload, but an installed client is never replaced under a running service: stop the VPN and restart the app process to load new files. Configuration is otherwise loaded at app start; you can still place files with device tooling.
+- **Provisioning and reload:** the app's **Import configuration** section accepts a `client.json` file or pasted configuration text, validates it with the shared parser before writing, and atomically replaces `client.json` only when the document is valid; a rejected document leaves the existing file untouched. The same section imports `trust-roots.pem` (1–32 public `CERTIFICATE` blocks, at most 1 MiB) with the same all-or-nothing write. Importing writes only `client.json` and `trust-roots.pem`; credentials are never imported and must stay in environment variables or `secrets/`, and there is no Keystore store reference. After a successful import the app requests a configuration reload, but an installed client is never replaced under a running service: stop the VPN and restart the app process to load new files. Configuration is otherwise loaded at app start; you can also place files with device tooling.
 
 ## VPN service and capture
 
-- Pressing Start in the app asks for Android VPN consent through `VpnService.prepare`. The foreground service (`specialUse`) establishes the TUN inside the session's `beforeConfirm` hook, after the OFFER is validated, using the accepted MTU, lease addresses, capture routes and DNS plan.
-- Full capture requires a dual-stack lease and installs `/32` IPv4 and `/128` IPv6 interface addresses plus the default routes. The DNS placeholder `192.0.2.53` (RFC 5737) is routed into the tunnel where L3 server policy drops special destinations, so DNS fails closed instead of falling back. Split capture installs the configured non-default routes and matching lease families only, with no DNS server.
-- The app excludes itself from the VPN (`AddDisallowedApplication`) so its in-process MsQuic UDP relay socket bypasses the TUN and cannot loop back into a default route. The service owns the session and TUN and cleans up on Stop, VPN revocation and service destruction.
-- A bad configuration, handshake/authentication failure or TUN establishment failure stops the service immediately with an error and no reconnect. An unexpected session fault while running uses a bounded reconnect policy: at most 3 attempts with exponential backoff of 1 s, 2 s and 4 s, capped at 15 s. Stop, revocation and destruction cancel an in-flight handshake or reconnect promptly, and a late success cannot publish a running tunnel.
+- Pressing Start in the app asks for Android VPN consent through `VpnService.prepare`. The foreground service (`specialUse`) creates the TUN through the shared proxy TUN stack and runs the tunnel only after consent is granted.
+- The VPN always captures all traffic. Full capture installs `/32` IPv4 and `/128` IPv6 interface addresses plus the default routes. The fail-closed DNS placeholder `192.0.2.53` (RFC 5737) is used as the VPN DNS server; DNS packets to UDP/53 captured inside the tunnel are ordinary tunneled UDP payload and are carried only through the selected carriers. There is no VPN split-capture mode and no local DNS proxy.
+- The app excludes itself from the VPN (`AddDisallowedApplication`) so its own carrier sockets bypass the TUN and cannot loop back into a default route. The service owns the session and TUN and cleans up on Stop, VPN revocation and service destruction.
+- A bad configuration, authentication failure or TUN establishment failure stops the service immediately with an error. A session fault closes or fails affected flows; the host never falls back to a direct connection. Stop, revocation and destruction cancel in-flight work, and a late success cannot publish a running tunnel.
 
 ## Limits
 
-- This is an L3 client only: it does not expose a local proxy listener or desktop-style proxy configuration; it requires `l3` configuration and the shared L3 server.
+- The Android client is a full-tunnel VPN only. It does not offer split TUN capture, legacy raw-IP configuration, a local proxy listener or a desktop-style proxy-only mode; `tun.mode: split` is rejected with `mobile.config.tun_split_unsupported`. See [TUN and VPN](tun.md) for the shared TUN pipeline and platform permissions.
 - There is no general configuration editor, QR onboarding, Android Keystore-backed secret store or bundled credentials; configuration and trust roots can be imported from a file or clipboard as described above. `POST_NOTIFICATIONS` is declared, but the Android 13+ runtime notification permission request is not implemented.
-- No DNS proxy is provided: full capture uses the fail-closed placeholder and split capture leaves system DNS in use. There is no LAN sharing, IPv6-only offer support or system proxy integration.
+- No DNS proxy is provided: the VPN uses the fail-closed placeholder instead of system DNS. There is no LAN sharing or system proxy integration, and TUN rejects custom DNS and `systemProxy.enabled`.
 - APKs are debug-signed and have no Play Store release signing, Play upload preparation or in-app updater.
-- Windows, Linux and macOS desktop L3 configuration and gateway details are in the [QUIC-L3 host](l3-host.md) guide.
+- The Android VPN uses the shared MsQuic-backed carrier stack and proxy TUN pipeline; true device TUN/VPN paths and elevation are not verified end to end by managed unit tests. Real-device validation remains pending.
 
 ## Related pages
 
-- [iOS client](ios-client.md) for the parallel iOS packet-tunnel client.
-- [QUIC-L3 host](l3-host.md) for shared L3 protocol and host requirements.
+- [iOS client](ios-client.md) for the parallel iOS full-tunnel VPN client.
+- [TUN and VPN](tun.md) for shared TUN pipeline, carriers and platform requirements.
 - [Install and runtime requirements](install.md) for portable archives and mobile packaging.
 - [Security and trust](security.md) for secrets and trust boundaries.
 

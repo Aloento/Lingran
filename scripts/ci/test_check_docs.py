@@ -258,7 +258,7 @@ class DocumentationCheckerTests(unittest.TestCase):
 
     def test_expected_user_pages_and_legal_documents_are_enforced(self) -> None:
         names = ("index.md", "quick-start.md", "install.md", "cli.md", "client.md", "server.md",
-                 "protocols.md", "security.md", "troubleshooting.md", "l3-host.md", "windows-tun.md",
+                 "protocols.md", "security.md", "troubleshooting.md", "tun.md", "windows-tun.md",
                  "android-client.md", "ios-client.md", "release-notes.md")
         for name in names:
             self.pair("# Page\n", "# 页面\n", name)

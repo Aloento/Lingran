@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/quick-start.md) · [文档索引](index.md)
 
-这是最短的可用路径：一个出口服务器和一个客户端，使用默认的单节点三级链 **StreamCore over UDP → FastTCP raw → TLS-TCP 回退**。服务器在 TCP 443 上提供 HTTPS cover 页面，在 UDP 8443 上接受 StreamCore，在 TCP 8443 上接受 TLS-TCP 回退；当共享准入密钥与 raw 设备可用时，还在 TCP 8444 上接受 FastTCP raw。客户端在 `127.0.0.1:7890` 上打开回环 HTTP/SOCKS5 代理；本例中只允许数值占位目标 `203.0.113.10:443` 通过出口。FastTCP raw 需要两端使用相同准入密钥并具备 raw 访问权限；缺少任一项时，该中间层会记录清晰警告并被跳过，流量继续使用 StreamCore 与 TLS-TCP。相同的 JSON 与命令适用于 Windows x64、Linux x64/arm64 与 macOS x64/arm64；Windows 上使用 `lingran.exe`/`Lingran.ServerHost.exe`，其他平台不带 `.exe`。
+这是最短的可用路径：一个出口服务器和一个客户端，使用默认的单节点三承载链 **StreamCore over UDP → FastTCP raw → TLS-TCP 回退**。三种承载都承载 TCP、UDP 与 ICMPv4/ICMPv6 echo：StreamCore 与 FastTCP raw 使用原生不可靠数据报路径，TLS-TCP 成为活跃承载时在 TLS 流内使用有界流。服务器在 TCP 443 上提供 HTTPS cover 页面，在 UDP 8443 上接受 StreamCore，在 TCP 8443 上接受 TLS-TCP 回退；当共享准入密钥与 raw 设备可用时，还在 TCP 8444 上接受 FastTCP raw。客户端在 `127.0.0.1:7890` 上打开回环 HTTP/SOCKS5 代理；本例中只允许数值占位目标 `203.0.113.10:443` 通过出口。FastTCP raw 需要两端使用相同准入密钥并具备 raw 访问权限；缺少任一项时，该中间层会记录清晰警告并被跳过，流量继续使用 StreamCore 与 TLS-TCP。相同的 JSON 与命令适用于 Windows x64、Linux x64/arm64 与 macOS x64/arm64；Windows 上使用 `lingran.exe`/`Lingran.ServerHost.exe`，其他平台不带 `.exe`。
 
 ## 一览
 
@@ -20,7 +20,7 @@
 - 从[安装与运行时要求](install.md)获取 Windows x64、Linux x64/arm64 或 macOS x64/arm64 的便携归档，或用 `packaging/release/build.py` 构建同样的布局。每个桌面归档包含 `cli/`、`server/`、`desktop/`、`config/`、`licenses/`、`smoke.py`、`manifest.json`、`sbom.cdx.json` 与 `SHA256SUMS`。在解压目录运行 `python smoke.py` 校验归档；它使用临时合成 PKI，不发起外部网络请求。
 - Linux 归档需要系统包 `libssl3t64` 与 `libnuma1`（Ubuntu 24.04 名称）。匹配的本地 MsQuic 文件已随每个归档提供，不要替换。
 - 在 `/etc/lingran/pki/`（Linux/macOS）或 `C:\ProgramData\Lingran\pki\`（Windows）准备 TLS 文件：`ca.pem`（客户端信任的 CA 包）、`server.pem`（覆盖 `edge.example.com` 的叶证书，带 `subjectAltName=DNS:edge.example.com` 与 `extendedKeyUsage=serverAuth`）以及 `server-key.pem`（匹配私钥）。私有 CA 也可以，只要 `ca.pem` 包含其根证书。本教程使用 `manualPem`，不需要 ACME。
-- 如果客户端从其他机器连接，请在服务器防火墙放行 TCP 443、UDP 8443、TCP 8443 与 TCP 8444。UDP 8443 是 StreamCore 主路径，TCP 8443 是默认 TLS-TCP 回退，TCP 8444 是模板的 FastTCP raw 端口。仅当 raw 监听器实际启用时才需要 TCP 8444；缺少密钥或设备时 raw 会被警告跳过，服务仍使用 443/8443。
+- 如果客户端从其他机器连接，请在服务器防火墙放行 TCP 443、UDP 8443、TCP 8443 与 TCP 8444。UDP 8443 承载 StreamCore 的 TCP、UDP 与 ICMP 流；TCP 8443 是三类流量共用的 TLS-TCP 回退，TCP 8444 是模板的 FastTCP raw 端口。仅当 raw 监听器实际启用时才需要 TCP 8444；缺少密钥或设备时 raw 会被警告跳过，服务仍使用 443/8443。
 - FastTCP raw 是默认中间层，但需要两端具备前置条件：两端在 `LINGRAN_FASTTCP_ADMISSION_KEY` 中设置相同准入密钥（至少 16 字节，例如用 `openssl rand -base64 32` 生成），并在两端具备已有 Linux TUN 接口加 CAP_NET_ADMIN/root，或 Windows 上随包的 WinDivert 2.2.2 x64 DLL 与驱动及提升权限（可通过 `fastTcpRaw.winDivertDllPath` 覆盖位置）。缺少密钥、设备或权限时会产生警告并自动回退到 StreamCore/TLS-TCP；证书、主机名与令牌校验绝不放松。
 
 ## 保护 TLS 文件
@@ -85,7 +85,7 @@ sudo cp config/server.example.json /etc/lingran/server.json
 
 配置校验器要求每个路径都是绝对路径；如果使用其他目录，请修改这三个路径。`quicStream.tokenStoreDirectory` 与 `token issue --store` 必须一致。
 
-`listeners` 是 TCP 443 上的 HTTPS cover；`quicStream` 在 8443 上绑定 StreamCore UDP 监听器与 TCP 8443 上的 TLS-TCP 监听器。`fastTcpRaw` 块在 TCP 8444 上使用默认 `lossyWan` 配置，并从 `LINGRAN_FASTTCP_ADMISSION_KEY` 读取准入密钥；服务器使用已配置的令牌存储在真实 cover 监听器上挂载 bootstrap 端点。省略 `fastTcpRaw` 块与 `tcpFallback` 会得到相同的默认值，而 `fastTcpRaw.enabled: false` 显式关闭 raw 监听器。若准入密钥或 raw 设备/权限不可用，`check-config` 与 `serve` 会打印警告，并在没有 raw 的情况下启动 cover/StreamCore/TLS-TCP。`allow` 是数值 TCP 允许列表且默认拒绝（这里只有文档占位目标 `203.0.113.10:443`）。没有 UDP 出口。
+`listeners` 是 TCP 443 上的 HTTPS cover；`quicStream` 在 8443 上绑定 StreamCore UDP 监听器与 TCP 8443 上的 TLS-TCP 监听器。`fastTcpRaw` 块在 TCP 8444 上使用默认 `lossyWan` 配置，并从 `LINGRAN_FASTTCP_ADMISSION_KEY` 读取准入密钥；服务器使用已配置的令牌存储在真实 cover 监听器上挂载 bootstrap 端点。省略 `fastTcpRaw` 块与 `tcpFallback` 会得到相同的默认值，而 `fastTcpRaw.enabled: false` 显式关闭 raw 监听器。若准入密钥或 raw 设备/权限不可用，`check-config` 与 `serve` 会打印警告，并在没有 raw 的情况下启动 cover/StreamCore/TLS-TCP。`allow` 是三类流量共用、默认拒绝的数值允许列表：TCP 与 UDP 必须同时匹配目标 CIDR 与列出的端口，ICMPv4/ICMPv6 echo 没有端口，允许发往已配置 CIDR 内的任意地址（这里仅允许文档占位地址 `203.0.113.10` 的 443 端口，以及发往该地址的 ICMP echo）。出口不进行任何 DNS 解析。
 
 ## 2. 签发令牌并启动服务器
 
@@ -160,7 +160,7 @@ cp config/client.example.json client.json
 ./cli/lingran run --config client.json --trust-root /etc/lingran/pki/ca.pem
 ```
 
-Windows 上用 `.\cli\lingran.exe` 代替 `./cli/lingran`，信任根使用 `C:\ProgramData\Lingran\pki\ca.pem`。普通 `check-config` 校验文档，不解析凭据或绑定 socket。`--check-secrets` 解析环境变量令牌并组合客户端宿主；它需要 `--trust-root`。信任根文件替代平台信任用于 QUIC 连接，且不会从配置中读取。`run` 打印 `run: listening on 127.0.0.1:7890` 与描述 StreamCore → FastTCP raw → TLS-TCP 回退链的 `carrier:` 行；请保持前台运行。如果准入密钥、raw 设备或权限不可用，`--check-secrets`/`run` 会打印 `cli.fasttcp_raw_skipped` 警告，并继续使用 StreamCore → TLS-TCP；在没有 TUN 接口的非特权 Linux 客户端上，这是快速开始的常见结果。StreamCore 会执行真实的 UDP 就绪探测；如果 UDP 失败或失联，只有新流会切到 TCP 8443 上的 TLS-TCP，已有流不迁移。
+Windows 上用 `.\cli\lingran.exe` 代替 `./cli/lingran`，信任根使用 `C:\ProgramData\Lingran\pki\ca.pem`。普通 `check-config` 校验文档，不解析凭据或绑定 socket。`--check-secrets` 解析环境变量令牌并组合客户端宿主；它需要 `--trust-root`。信任根文件替代平台信任用于 StreamCore、FastTCP raw 与 TLS-TCP 连接，且不会从配置中读取。`run` 打印 `run: listening on 127.0.0.1:7890` 与描述 StreamCore → FastTCP raw → TLS-TCP 回退链的 `carrier:` 行；请保持前台运行。如果准入密钥、raw 设备或权限不可用，`--check-secrets`/`run` 会打印 `cli.fasttcp_raw_skipped` 警告，并继续使用 StreamCore → TLS-TCP；在没有 TUN 接口的非特权 Linux 客户端上，这是快速开始的常见结果。StreamCore 会执行真实的 UDP 就绪探测；如果 UDP 失败或失联，只有新流会切到 TCP 8443 上的 TLS-TCP，已有流不迁移。新的 UDP 关联与 ICMP echo 之后使用 TLS-TCP 的有界流。若要捕获系统流量而不是把应用指向回环代理，请加入 `mode` 为 `split` 或 `full` 的 `tun` 配置段；`run` 会自动启动 TUN 宿主，可用可选的 `--tun-state-dir` 以及 Windows 专用的 `--tun-adapter`/`--tun-create`/`--tun-wintun-dll` 调整。见 [TUN 与 VPN](tun.md)。
 
 ## 5. 通过代理发送流量
 
@@ -178,11 +178,11 @@ curl -x http://127.0.0.1:7890 -I https://203.0.113.10/
 
 ## 可选桌面应用
 
-在图形会话中启动 `./desktop/Lingran.Desktop`（macOS/Linux）或 `.\desktop\Lingran.Desktop.exe`（Windows）。桌面端使用相同的默认三级链 StreamCore → FastTCP raw → TLS-TCP 回退，并会在 raw 层被跳过时报告；它也支持直接 `tlsTcp` 以及显式 `http3Exit`（可选 `u2Look`）。见[协议与模式](protocols.md)。
+在图形会话中启动 `./desktop/Lingran.Desktop`（macOS/Linux）或 `.\desktop\Lingran.Desktop.exe`（Windows）。桌面端使用相同的默认三级链 StreamCore → FastTCP raw → TLS-TCP 回退，并会在 raw 层被跳过时报告；它也支持直接 `tlsTcp` 以及用于全局或分流捕获的结构化 TUN 编辑器。见[协议与模式](protocols.md)与 [TUN 与 VPN](tun.md)。
 
 ## 后续步骤
 
-- 修改允许列表、cover、证书、载体配置或原始 IP 的 L3 监听器：[服务器配置](server.md)。
+- 修改允许列表、cover、证书或载体配置：[服务器配置](server.md)。
 - 添加节点、池、路由规则或本地 DNS：[客户端配置](client.md)。
 - 选择模式并查看两端配置片段：[协议与模式](protocols.md)与 [CLI 参考](cli.md)。
 - 出现故障：[故障排查](troubleshooting.md)。

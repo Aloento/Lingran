@@ -1,6 +1,6 @@
 # MsQuic 2.6.5 OpenSSL runtime provenance
 
-`scripts/ci/stage-msquic.py` stages the pinned MsQuic 2.6.5 OpenSSL native runtime used by the native-dependent features, including cover HTTP/3 (`http3Exit`), QUIC-L3 and native interop tests. Native binaries are **not committed**; the manifest (`native/msquic/manifest.json`), this provenance record and the upstream license texts are committed.
+`scripts/ci/stage-msquic.py` stages the pinned MsQuic 2.6.5 OpenSSL native runtime used by native-dependent carrier features and native interop tests. Native binaries are **not committed**; the manifest (`native/msquic/manifest.json`), this provenance record and the upstream license texts are committed.
 
 For download artifacts the helper verifies the archive size and SHA-256, reads only the listed archive members, verifies each member's size and SHA-256, and writes the runtime plus `stage-metadata.json` into the requested output directory. For `source-build` artifacts (Android and iOS), `scripts/ci/build-msquic-android.sh` and `scripts/ci/build-msquic-ios.sh` build the libraries from the pinned sources below and pass them with `--archive`; the helper verifies each built file against the pinned size and SHA-256 before staging.
 
