@@ -103,9 +103,9 @@ Commands:
                 the compiled policy and print the decision with its ordered explanation. Uses
                 synthetic all-Healthy exits, reads no secrets, opens no sockets or listeners,
                 sends no DNS query or rule-set feed request, and never connects.
-  run           Compose the configured client host (default: StreamCore UDP primary with
-                TLS-TCP fallback, tcpFallback=true; native UDP while StreamCore is active),
-                start the loopback SOCKS5/HTTP CONNECT listener and wait for Ctrl+C. When
+  run           Compose the configured client host (default: best-first StreamCore,
+                FastTCP raw, TLS-TCP; FastTCP raw uses lossyWan), start the loopback
+                SOCKS5/HTTP CONNECT listener and wait for Ctrl+C. When
                 tun.mode is split or full, also run the cross-platform TUN global VPN host.
   system-proxy-restore  Explicitly restore the captured values from the journal, then return.
   system-proxy-recover  Explicitly recover the journal from a crashed managed run, then return.
@@ -209,16 +209,18 @@ dispatched through the selected exit. No DNS listener is started. Encrypted DNS 
 DoH/DoT upstreams require a bootstrap address, which this schema does not carry, and fail
 closed. Without custom DNS pools, domain-name TCP CONNECT and UDP targets fail closed.
 
-SOCKS5 UDP ASSOCIATE uses native unreliable StreamCore datagrams only while StreamCore is the
-active carrier; user datagrams are never carried over TCP. UDP ASSOCIATE replies for a resolved
+SOCKS5 UDP ASSOCIATE carries user datagrams on the active FastTCP raw or StreamCore carrier as
+native unreliable datagrams; TLS-TCP uses bounded reliable streams for compatibility. Existing
+UDP associations close when the carrier switches and are never migrated. UDP ASSOCIATE replies for a resolved
 domain preserve the original domain name in the SOCKS5 UDP response header. Domain UDP is
 resolved only through custom DNS on the client; the exit performs no DNS lookup and without
 custom DNS no OS-resolver fallback is used. UDP/53 is not a DNS proxy: a datagram to port 53 is
 only an ordinary policy-routed payload and never goes to the system resolver or direct.
 Loopback/private UDP, including a resolved DNS answer, follows the same built-in policy
 protection and is not sent direct. One native datagram carries at most 65468 payload bytes
-(65507 bytes on the wire); there is no IP fragmentation, so larger datagrams are dropped.
-UDP payloads are unordered and are not retransmitted. The exit applies the configured numeric
+(65507 bytes on the wire) on FastTCP raw and StreamCore; there is no IP fragmentation, so larger
+datagrams are dropped. FastTCP raw and StreamCore UDP payloads are unordered and are not
+retransmitted. The exit applies the configured numeric
 allow-list to UDP destinations. Direct DNS, fake-IP, LAN sharing, rule-set references and other
 unwired features fail closed when configured. TUN is automatic whenever tun.mode is split or
 full: check-config validates the TUN configuration without opening a device, creating the state
@@ -283,13 +285,14 @@ real readiness probe; when UDP startup, handshake or transport is unavailable or
 connectivity, bounded exponential backoff and a circuit breaker switch new flows to the TLS-TCP
 listener on the same endpoint host and numeric port. Established flows are never migrated or
 replayed, transport Open failures are not replayed, and background recovery probes only affect
-new flows. TLS-TCP carries TCP exits only: UDP ASSOCIATE fails closed on the fallback path, active UDP
-associations are closed when the carrier switches away from StreamCore, and no DIRECT path is
-introduced. Set quicStream.tcpFallback=false to disable fallback.
-Setting quicStream.profile to tlsTcp selects TLS-TCP only: one real TCP + TLS 1.3 session
-(ALPN h2, StreamCore admission inside TLS, strict caller-supplied trust roots) multiplexing TCP
-exit flows with bounded credit windows; quicStream.tlsTcpFlowWindowBytes is the per-flow receive
-window. It is TCP-exit only, never falls back to DIRECT and never uses a custom TCP header or
+new flows. Active UDP and ICMP associations are closed when the carrier switches, and no DIRECT
+path is introduced. Set quicStream.tcpFallback=false to disable fallback. All three carriers
+carry TCP exits, UDP and ICMPv4/ICMPv6 echo: FastTCP raw and StreamCore use native unreliable
+datagrams for UDP and echo, while TLS-TCP uses bounded reliable streams as a compatibility
+fallback. Setting quicStream.profile to tlsTcp selects TLS-TCP only: one real TCP + TLS 1.3
+session (ALPN h2, StreamCore admission inside TLS, strict caller-supplied trust roots)
+multiplexing TCP exit flows with bounded credit windows; quicStream.tlsTcpFlowWindowBytes is the
+per-flow receive window. It never falls back to DIRECT and never uses a custom TCP header or
 per-frame ACK/retransmit.
 """;
 
