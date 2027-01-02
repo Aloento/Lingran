@@ -235,3 +235,9 @@ $DOT <ROOT>/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape ud
 - 共享包（重建后的 r2；仅 Linux arm64 运行资产，不含 Xray/HY 二进制）：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-20270102-r2-linux-arm64.tar.gz`，**235896404 bytes**，SHA-256 **97a34055b23bee0544b9681fa8fdd73446d3c5afbb50b40ea0781966866b1f10**；`MANIFEST.sha256` 1706 条目已逐文件复核（0 mismatch），归档 1725 条目，归档内 xray/hysteria 二进制计数 0。旧包 `891d2c0d...` 因未授权清理丢失并作废。r2 由保留的提交对象重新发布（candidate42=`42e16792`、cab62=`cab62dd79`、FairBench=恢复分支 `1b92d272`），产品/FairBench DLL 哈希因重新构建与 W1 不同，源码与功能未变；新哈希与 runner 字节校验见高丢包 runbook §3。
 - 窗口估计（非实测）：W2a 6–9、W2b 7–10、W2c 5–10（+1 smoke）；W3a 6–9、W3b 7–10、W3c 5–12（+1 smoke）；每 RTT 含 1 smoke 合计 W2 19–30 min、W3 19–32 min，另加首次上传/解压/校验与最终归档清理约 3–5 min。建议拆成六个子窗并由 lead 分别给 GO/cutoff；若窗口硬限制 ≤9 min，Xray 上界需拆 smoke/formal 或按 rep 再拆。
 - W2/W3 本轮**未执行**、未新增 A1 数值；等待 lead GO。runbook 中 9 个 bash 代码块已通过 `bash -n` 语法检查；recipe JSON 已解析验证；包已解包逐文件校验通过。
+
+## 10. W2a A1 实测结果（2027-01-02，GO 12:23:07Z）
+
+- lead GO 后仅执行 W2a（20ms 高丢包 UDP shaper，36 runs）；**36/36 valid、bytesExact、SHA-256 匹配**，无失败、无超时、无 SKIP_CUTOFF。完整逐格中位数与观察见 `docs/zh-CN/streamcore-gate-w2a-2027-01-02.md`。
+- 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W2a-20270102-results.tar.gz`，326362 bytes，SHA-256 `e6f48dc5c376daf6a4e9b4e7e7d09d5fcbca9ecf4e35f56ad7e8b83f07765918`。
+- 清理：12:29:50Z 删除自有 root 与远端结果 tar；12:30:12Z 删除最后自有临时文件并完成 post-state 核验（`ROOT_GONE=yes`、`NO_OWN_TMP_LEFT`、`ip_forward=1`、netns/NAT/veth 空、无自有进程），GO+7m05s 完成，早于 9min 硬窗口；**CLEANUP_OK**。W2b/W2c/W3 子窗本轮未执行。
