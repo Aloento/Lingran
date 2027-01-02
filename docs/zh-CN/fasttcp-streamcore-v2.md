@@ -5,13 +5,13 @@
 > [!WARNING]
 > **历史机制说明：** 当前 main `e5dfbe80` 的后续候选工作已接入显式 opt-in 的 raw FastTCP 载体与三级回退（默认关闭且未过门）；这不改变本页的实验台证据或晋升门槛。
 >
-> 状态：仅为机制工作。本分支**没有 gate-eligible 结论**，也没有 A1 主机运行。单元测试与进程内回环 transport 证明的是共享核心策略和生命周期修复的正确性，不是相对 Hysteria2、上游 Tsubasa 或 VLESS/REALITY 的吞吐、公平性或抗检测能力。本改动未把 FastTcp v2 外观载体接入任何产品宿主或配置档；载体原型及有限的私有实验台证据位于独立的 `t2-fasttcp` 实验分支（见下方 M1/M2 证据节）。FastTcp 是 v1.0.0 必须完成的线；T1 是 FastTcp 建设期间的兜底容量，不是淘汰标准。目标架构是一条长寿命共享 StreamCore 会话承载多路逻辑流；下文早期的每流测量只是分层基线，不代表最终架构。
+> 状态：机制工作，并已接入显式 opt-in 的 `lossyWan` 产品 raw 路径。本分支**没有 gate-eligible 结论**，也没有 A1 主机运行。单元测试与进程内回环 transport 证明的是共享核心策略和生命周期修复的正确性，不是相对 Hysteria2、上游 Tsubasa 或 VLESS/REALITY 的吞吐、公平性或抗检测能力。FastTcp v2 外观载体已接入显式 opt-in 的 `lossyWan` 产品 raw 路径（`FastTcpRawExitSession` 跨逻辑流延迟复用一条 admitted `TunnelClientSession`），default raw 仍保留直连兼容；载体原型及有限的私有实验台证据位于独立的 `t2-fasttcp` 实验分支（见下方 M1/M2 证据节）。FastTcp 是 v1.0.0 必须完成的线；T1 是 FastTcp 建设期间的兜底容量，不是淘汰标准。目标架构是一条长寿命共享 StreamCore 会话承载多路逻辑流；下文早期的每流测量只是分层基线，不代表最终架构。
 
 ## 架构边界
 
 - **FastTcp v2 是不可靠外观载体。** 每个伪 TCP 报文承载一条长寿命共享 StreamCore 会话的 wire datagram（目标：通过 TunnelCore mux 在这条会话上复用多个逻辑流；当前每流实验保留为基线）。载体只负责原始 IP/TUN/WinDivert 抓包发包、类 TCP 报文封装、端口过滤、SYN 准入/封面与有界交接队列；不做 TCP 重传、重组、pacing、拥塞控制、RACK 或尾丢包探测。
 - **StreamCore 是可靠的唯一交付与容量权威。** 共享的 `StreamCoreDuplexSession`、`StreamSender`、`StreamReceiver`、自适应 parity/FEC、HARQ、修复调度、pacing 与公平速率控制器运行在载体之上，并使用与 StreamCoreV1 over UDP 相同的 wire v2 会话。
-- **在共享会话内复用 TunnelCore mux（目标，实现进行中）。** 一条长寿命 StreamCore 会话只维护一份 TLS 1.3 / TS1Q / FEC / HARQ / BBR 或 Fate / pacing 状态，TunnelCore 10 字节 mux 与 `TunnelClientSession` / `TunnelSessionServer` / `TcpExit` 在其上映射多个逻辑 flow id。本地 TUN 终结器把本地 TCP 流映射为逻辑 flow id，不再为每条流新建 StreamCore/TLS/pacing/BBR 会话。T1 仍是内核 TCP 之上 TLS 的可靠字节外壳，也是共享会话实现期间的兜底；不复制 T1 代码。
+- **在共享会话内复用 TunnelCore mux（已在显式 `lossyWan` 产品 raw 路径实现；独立 x64 Linux 实验网 4 并发流共享一条 admitted 会话，12/12 valid/exact/SHA）。** 一条长寿命 StreamCore 会话只维护一份 TLS 1.3 / TS1Q / FEC / HARQ / BBR 或 Fate / pacing 状态，TunnelCore 10 字节 mux 与 `TunnelClientSession` / `TunnelSessionServer` / `TcpExit` 在其上映射多个逻辑 flow id。本地 TUN 终结器把本地 TCP 流映射为逻辑 flow id，不再为每条流新建 StreamCore/TLS/pacing/BBR 会话。T1 仍是内核 TCP 之上 TLS 的可靠字节外壳，也是共享会话实现期间的兜底；不复制 T1 代码。
 - **共享核心审计。** `StreamCoreDuplexSession` 已接受任意 `IStreamCoreDatagramTransport`；FEC/HARQ/修复依据 wire 序列号与 REPORT 反馈工作，不依赖 UDP socket 状态。若 transport 同时实现 `IStreamCoreSyncSendTransport`，会话使用同步 `Send` 快路；否则用池化缓冲通过 `SendAsync` 发送。`FakeTcpAppearanceSessionTransport` 现已实现 `IStreamCoreSyncBatchReceiveTransport` 并以池化缓冲租约批量交付，默认共享批量接收循环每次同步等待最多取 32 个数据报；Linux sendmmsg/recvmmsg 批处理路径仍仅对 `SocketDatagramTransport` 启用。
 
 ## 公平容量策略与执行

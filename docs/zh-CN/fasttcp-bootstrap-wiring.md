@@ -185,7 +185,7 @@ lingran run --config client.json --trust-root root.pem
 
 稳定错误码：`fasttcp.raw.client.single_node_required`、`fasttcp.raw.client.admission_key_invalid`、`fasttcp.raw.client.device_invalid`（当前平台缺少 TUN 接口名 / 缺 WinDivert 路径或 filter / 批参数非法；不会打开设备）、`fasttcp.raw.client.bootstrap_invalid`（cover URI/地址/key/端口非法）；CLI 入口对缺失/短 key 另给 `cli.fasttcp_raw_admission_key_invalid`。`CarrierKind` 为 `ClientCarrierKind.FastTcpRaw`，Desktop/CLI 状态显示为 `fasttcp-raw` / `FastTCP raw`；配置诊断与普通输出不显示 key、token 或 WinDivert 路径。
 
-- 当前缺口：真实 Linux TUN/WinDivert 包路径与 netns/tc-netem 实测统一由 t2-perf A1 窗口验证（本任务未占 A1）；cover 并发/模糊/超时已在 FastTcpAppearance 测试覆盖，但真实生产流量长期统计仍待采。
+- `lossyWan` 产品 raw 路径已改为每条 raw exit 复用一条 admitted `TunnelClientSession` 并承载多条 TunnelCore 逻辑流；独立 172.16.0.137 x64 Linux TUN + two-netns + tc-netem 验证 4 并发流×3rep 全部 valid/exact/SHA 且共享会话计数=1（报告见 tmp/v1.0.0-run/reports/t2-product-shared-20270102/；非 A1、非公网 WAN、非 WinDivert，不构成硬门）；默认/Config 仍 `default` 直连，WinDivert 路径未实测。
 
 ## 权限与多实例边界
 
