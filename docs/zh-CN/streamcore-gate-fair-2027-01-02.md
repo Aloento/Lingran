@@ -263,3 +263,12 @@ $DOT <ROOT>/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape ud
 - candidate42/hy_multi official 中位数比：L10 1.2049×、L15 1.3006×、L20 1.3873×、GE5b4 0.9882×；cab62/HY 1.2287×、1.3161×、1.3899×、1.0091×；candidate42/cab62 0.9807×、0.9882×、0.9981×、0.9793×。StreamCore 两臂全行 qDrop=0、endpoints=2，HY endpoints=1 且 L10/L15/GE5b4 qDrop 分别为 246/73/879，HY 高 RTT 下 L10/L15/L20 各有明显低值尾部。
 - 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W3a-20270102-results.tar.gz`，330388 bytes，SHA-256 `c27d2408d6c87984ce4a367e0ec4626e56770833d0606e0605e42a45dea634fe`。
 - 清理：自有 root/结果 tar/watchdog 标记与进程删除，13:19:45Z 终验 `root_gone=yes`、`res_gone=yes`、`ip_forward=1`、netns/NAT/veth 空、无自有进程/临时文件；GO+8m12s 完成，早于 9min 硬窗口；**CLEANUP_OK**。W3b/W3c 未执行。
+
+## 14. W3b A1 实测结果（2027-01-02，GO 13:23:01Z）
+
+- lead GO 后仅执行 W3b（120ms 隔离 tcp-netem T1/Tsubasa，1 smoke + 27 formal）；**28/28 valid、bytesExact、SHA-256 匹配**，28 START / 28 END rc=0，0 SKIP_CUTOFF，无失败/超时。逐格中位数与限制见 `docs/zh-CN/streamcore-gate-w3b-2027-01-02.md`。
+- Smoke：120ms tcp-netem 4/1MiB 0% T1 valid/exact/SHA，official 23.559 Mbps，p95 936.5ms，Topology=isolated-loopback，TeardownError=null，SMOKE_OK 13:24:41Z。
+- T1/tsubasa_udp official 中位数比：L10 0.8501×、L15 0.5355×、L20 0.6562×；T1/tsubasa_faketcp：0.8394×、0.5387×、0.6827×；Tsubasa UDP/fakeTCP：0.9874×、1.0061×、1.0404×。T1 official 47.571 / 28.553 / 34.615 Mbps，Tsubasa-UDP 55.961 / 53.322 / 52.752 Mbps，Tsubasa-fakeTCP 56.672 / 52.999 / 50.702 Mbps；T1 L15 三次高度离散（9.435/40.195/28.553）。
+- CPU total：T1 21.42–23.10 s/GiB，Tsubasa 48.87–64.67 s/GiB（均为用户态 endpoint+bench，不含内核 softirq/tc-netem）；wire/app 与 qDrop N/A。
+- 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W3b-20270102-results.tar.gz`，197590 bytes，SHA-256 `662e79991ad442ea1c01b4fd27e5e6852183e18a65f671e1c53e7679e45fafec`。
+- 清理：13:28:59Z 终验 `root_gone=yes`、`res_gone=yes`、`ip_forward=1`、netns/NAT/veth 空、无自有进程/临时文件；GO+5m58s 完成，早于 9min 硬窗口（余 3m02s）；**CLEANUP_OK**。W3c（Xray routed 120ms）未执行。
