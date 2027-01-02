@@ -349,6 +349,56 @@ public static class ConfigValidator
                     bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tlsTcpFlowWindowBytes");
                 break;
         }
+        if (quicStream.FastTcpRaw is { } raw)
+            ValidateClientFastTcpRaw(quicStream, raw, path, bag);
+    }
+
+    private static void ValidateClientFastTcpRaw(ClientQuicStreamConfig quicStream, ClientFastTcpRawConfig raw, string path, DiagnosticBag bag)
+    {
+        string rawPath = path + ".fastTcpRaw";
+        if (quicStream.Profile != QuicStreamProfile.StreamCoreV1)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, rawPath);
+        if (quicStream.TcpFallback != false)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
+        if (raw.CoverBaseUri is null || !raw.CoverBaseUri.IsAbsoluteUri)
+            bag.Add(ConfigErrorCodes.RequiredField, rawPath + ".coverBaseUri");
+        else if (!string.Equals(raw.CoverBaseUri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
+            bag.Add(ConfigErrorCodes.InsecureUrl, rawPath + ".coverBaseUri");
+        bool localValid = ConfigRules.TryParseIp(raw.LocalAddress, out IPAddress? localAddress) && localAddress is not null;
+        bool serverValid = ConfigRules.TryParseIp(raw.ServerAddress, out IPAddress? serverAddress) && serverAddress is not null;
+        if (!localValid) bag.Add(ConfigErrorCodes.InvalidIpAddress, rawPath + ".localAddress");
+        if (!serverValid) bag.Add(ConfigErrorCodes.InvalidIpAddress, rawPath + ".serverAddress");
+        if (localValid && serverValid && localAddress!.AddressFamily != serverAddress!.AddressFamily)
+            bag.Add(ConfigErrorCodes.InvalidIpAddress, rawPath + ".serverAddress");
+        if (string.IsNullOrWhiteSpace(raw.AdmissionKeyEnv))
+            bag.Add(ConfigErrorCodes.RequiredField, rawPath + ".admissionKeyEnv");
+        else if (!Regex.IsMatch(raw.AdmissionKeyEnv, "^[A-Za-z_][A-Za-z0-9_]{0,127}$", RegexOptions.CultureInvariant))
+            bag.Add(ConfigErrorCodes.InvalidIdentifier, rawPath + ".admissionKeyEnv");
+        if (string.IsNullOrWhiteSpace(raw.BootstrapPath) || !raw.BootstrapPath.StartsWith('/') || raw.BootstrapPath.Contains('?') || raw.BootstrapPath.Contains('#'))
+            bag.Add(ConfigErrorCodes.InvalidPath, rawPath + ".bootstrapPath");
+        ValidateBoundedInt(raw.MtuBytes, 576, 65535, rawPath + ".mtuBytes", bag);
+        ValidateBoundedInt(raw.WinDivertQueueCapacity, 1, 65536, rawPath + ".winDivertQueueCapacity", bag);
+        ValidateBoundedInt(raw.ReceiveBatchSize, 1, 4096, rawPath + ".receiveBatchSize", bag);
+        ValidateBoundedInt(raw.PollMilliseconds, 1, 60000, rawPath + ".pollMilliseconds", bag);
+        string? linux = raw.LinuxTunInterface;
+        string? winDir = raw.WinDivertDllPath;
+        string? winFilter = raw.WinDivertFilter;
+        bool hasLinux = !string.IsNullOrWhiteSpace(linux);
+        bool hasWinDir = !string.IsNullOrWhiteSpace(winDir);
+        bool hasWinFilter = !string.IsNullOrWhiteSpace(winFilter);
+        if (!hasLinux && !hasWinDir && !hasWinFilter)
+            bag.Add(ConfigErrorCodes.RequiredField, rawPath + ".linuxTunInterface");
+        if (linux is not null)
+        {
+            if (linux.Length is 0 or > 15 || linux is "." or ".." || linux.IndexOfAny(['/', '\\', ' ', '\t', '\r', '\n']) >= 0)
+                bag.Add(ConfigErrorCodes.InvalidIdentifier, rawPath + ".linuxTunInterface");
+        }
+        if (winDir is not null && (winDir.Length == 0 || winDir.Any(char.IsControl)))
+            bag.Add(ConfigErrorCodes.InvalidPath, rawPath + ".winDivertDllPath");
+        if (winFilter is not null && (winFilter.Length == 0 || winFilter.Any(char.IsControl)))
+            bag.Add(ConfigErrorCodes.InvalidText, rawPath + ".winDivertFilter");
+        if (hasWinDir != hasWinFilter)
+            bag.Add(ConfigErrorCodes.RequiredField, rawPath + (hasWinDir ? ".winDivertFilter" : ".winDivertDllPath"));
     }
 
     private static void ValidateClientL3(ClientL3Config? l3, HashSet<string> nodeIds, ClientConfig config, DiagnosticBag bag)

@@ -47,13 +47,66 @@ public sealed record ClientQuicStreamConfig
     /// <summary>Whether T1/TLS-TCP fallback is enabled for this configuration.</summary>
     public bool TcpFallbackEnabled => Profile == QuicStreamProfile.StreamCoreV1 && (TcpFallback ?? true);
 
+    /// <summary>Explicit opt-in raw-packet FastTCP client configuration. Null keeps the existing UDP/T1 carriers; when set the profile is raw-only and requires tcpFallback=false.</summary>
+    public ClientFastTcpRawConfig? FastTcpRaw { get; init; }
+
     public bool Equals(ClientQuicStreamConfig? other) =>
         other is not null
         && Profile == other.Profile
         && TlsBackend == other.TlsBackend
         && LookProfile == other.LookProfile
         && TlsTcpFlowWindowBytes == other.TlsTcpFlowWindowBytes
-        && TcpFallback == other.TcpFallback;
+        && TcpFallback == other.TcpFallback
+        && FastTcpRaw == other.FastTcpRaw;
 
-    public override int GetHashCode() => HashCode.Combine(Profile, TlsBackend, LookProfile, TlsTcpFlowWindowBytes, TcpFallback);
+    public override int GetHashCode() => HashCode.Combine(Profile, TlsBackend, LookProfile, TlsTcpFlowWindowBytes, TcpFallback, FastTcpRaw);
+}
+
+/// <summary>Explicit opt-in raw-packet FastTCP client configuration (Linux TUN or operator-supplied WinDivert).</summary>
+public sealed record ClientFastTcpRawConfig
+{
+    /// <summary>Default HTTPS bootstrap route on the cover front door.</summary>
+    public const string DefaultBootstrapPath = "/api/fasttcp/bootstrap";
+
+    /// <summary>HTTPS base URI of the real Kestrel cover front door used for Bearer bootstrap-token requests.</summary>
+    public Uri CoverBaseUri { get; init; } = null!;
+
+    /// <summary>Client-side source IP address used by raw packets (same address family as ServerAddress).</summary>
+    public string LocalAddress { get; init; } = string.Empty;
+
+    /// <summary>Server-side raw FastTCP IP address (an IP literal; the port comes from the node endpoint).</summary>
+    public string ServerAddress { get; init; } = string.Empty;
+
+    /// <summary>Existing Linux TUN interface name; required when this configuration runs on Linux.</summary>
+    public string? LinuxTunInterface { get; init; }
+
+    /// <summary>Operator-supplied WinDivert.dll path or directory containing it; required on Windows.</summary>
+    public string? WinDivertDllPath { get; init; }
+
+    /// <summary>Explicit WinDivert network-layer filter; required on Windows.</summary>
+    public string? WinDivertFilter { get; init; }
+
+    /// <summary>Validate the operator-supplied WinDivert 2.2.2 hashes/driver signature before loading (default true).</summary>
+    public bool ValidateOfficialWinDivertSupply { get; init; } = true;
+
+    /// <summary>WinDivert receive queue capacity (1..65536).</summary>
+    public int WinDivertQueueCapacity { get; init; } = 1024;
+
+    /// <summary>Native provider receive batch size (1..4096).</summary>
+    public int ReceiveBatchSize { get; init; } = 32;
+
+    /// <summary>Native provider poll interval in milliseconds (1..60000).</summary>
+    public int PollMilliseconds { get; init; } = 50;
+
+    /// <summary>Environment variable name holding the base64/base64url/hex FastTCP admission key (at least 16 bytes; never stored in config).</summary>
+    public string AdmissionKeyEnv { get; init; } = string.Empty;
+
+    /// <summary>Absolute bootstrap route on the cover front door.</summary>
+    public string BootstrapPath { get; init; } = DefaultBootstrapPath;
+
+    /// <summary>Path MTU used by the raw FastTCP appearance carrier (576..65535, default 1500).</summary>
+    public int MtuBytes { get; init; } = 1500;
+
+    /// <summary>Offer TCP timestamps on the raw FastTCP carrier (IPv6 record-look symbol budget becomes 1396).</summary>
+    public bool EnableTcpTimestamps { get; init; }
 }

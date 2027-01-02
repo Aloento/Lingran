@@ -998,6 +998,7 @@ internal static class ConfigJsonReader
         var lookProfile = QuicStreamLookProfile.Default;
         var tlsTcpFlowWindowBytes = ConfigDefaults.TlsTcpFlowWindowBytes;
         bool? tcpFallback = null;
+        ClientFastTcpRawConfig? fastTcpRaw = null;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -1017,6 +1018,9 @@ internal static class ConfigJsonReader
                 case "tcpFallback":
                     tcpFallback = ReadBoolean(field.Value, field.Path, bag);
                     break;
+                case "fastTcpRaw":
+                    fastTcpRaw = ReadClientFastTcpRaw(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -1030,6 +1034,107 @@ internal static class ConfigJsonReader
             LookProfile = lookProfile,
             TlsTcpFlowWindowBytes = tlsTcpFlowWindowBytes,
             TcpFallback = tcpFallback,
+            FastTcpRaw = fastTcpRaw,
+        };
+    }
+
+    private static ClientFastTcpRawConfig? ReadClientFastTcpRaw(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+            return null;
+
+        Uri? coverBaseUri = null;
+        string localAddress = string.Empty;
+        string serverAddress = string.Empty;
+        string? linuxTun = null;
+        string? winDir = null;
+        string? winFilter = null;
+        bool validateSupply = true;
+        int queueCapacity = 1024;
+        int receiveBatchSize = 32;
+        int pollMilliseconds = 50;
+        string admissionKeyEnv = string.Empty;
+        string bootstrapPath = ClientFastTcpRawConfig.DefaultBootstrapPath;
+        int mtuBytes = 1500;
+        bool timestamps = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "coverBaseUri":
+                    string cover = ReadString(field.Value, field.Path, bag);
+                    if (cover.Length != 0)
+                    {
+                        if (!Uri.TryCreate(cover, UriKind.Absolute, out Uri? parsedUri))
+                            bag.Add(ConfigErrorCodes.InvalidUrl, field.Path);
+                        else if (!string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
+                            bag.Add(ConfigErrorCodes.InsecureUrl, field.Path);
+                        else
+                            coverBaseUri = parsedUri;
+                    }
+                    break;
+                case "localAddress":
+                    localAddress = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "serverAddress":
+                    serverAddress = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "linuxTunInterface":
+                    linuxTun = ReadOptionalString(field, bag);
+                    break;
+                case "winDivertDllPath":
+                    winDir = ReadOptionalString(field, bag);
+                    break;
+                case "winDivertFilter":
+                    winFilter = ReadOptionalString(field, bag);
+                    break;
+                case "validateOfficialWinDivertSupply":
+                    validateSupply = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "winDivertQueueCapacity":
+                    queueCapacity = ReadOptionalInt32(field, bag) ?? 1024;
+                    break;
+                case "receiveBatchSize":
+                    receiveBatchSize = ReadOptionalInt32(field, bag) ?? 32;
+                    break;
+                case "pollMilliseconds":
+                    pollMilliseconds = ReadOptionalInt32(field, bag) ?? 50;
+                    break;
+                case "admissionKeyEnv":
+                    admissionKeyEnv = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "bootstrapPath":
+                    bootstrapPath = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "mtuBytes":
+                    mtuBytes = ReadOptionalInt32(field, bag) ?? 1500;
+                    break;
+                case "enableTcpTimestamps":
+                    timestamps = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new ClientFastTcpRawConfig
+        {
+            CoverBaseUri = coverBaseUri!,
+            LocalAddress = localAddress,
+            ServerAddress = serverAddress,
+            LinuxTunInterface = linuxTun,
+            WinDivertDllPath = winDir,
+            WinDivertFilter = winFilter,
+            ValidateOfficialWinDivertSupply = validateSupply,
+            WinDivertQueueCapacity = queueCapacity,
+            ReceiveBatchSize = receiveBatchSize,
+            PollMilliseconds = pollMilliseconds,
+            AdmissionKeyEnv = admissionKeyEnv,
+            BootstrapPath = bootstrapPath,
+            MtuBytes = mtuBytes,
+            EnableTcpTimestamps = timestamps,
         };
     }
 

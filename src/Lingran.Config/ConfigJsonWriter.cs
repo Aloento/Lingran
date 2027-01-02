@@ -176,6 +176,29 @@ internal static class ConfigJsonWriter
             writer.WriteNumber("tlsTcpFlowWindowBytes", quicStream.TlsTcpFlowWindowBytes);
         if (quicStream.TcpFallback is bool tcpFallback)
             writer.WriteBoolean("tcpFallback", tcpFallback);
+        if (quicStream.FastTcpRaw is { } raw) WriteClientFastTcpRaw(writer, raw);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteClientFastTcpRaw(Utf8JsonWriter writer, ClientFastTcpRawConfig raw)
+    {
+        writer.WritePropertyName("fastTcpRaw");
+        writer.WriteStartObject();
+        writer.WriteString("coverBaseUri", raw.CoverBaseUri.ToString());
+        writer.WriteString("localAddress", raw.LocalAddress);
+        writer.WriteString("serverAddress", raw.ServerAddress);
+        if (raw.LinuxTunInterface is not null) writer.WriteString("linuxTunInterface", raw.LinuxTunInterface);
+        if (raw.WinDivertDllPath is not null) writer.WriteString("winDivertDllPath", raw.WinDivertDllPath);
+        if (raw.WinDivertFilter is not null) writer.WriteString("winDivertFilter", raw.WinDivertFilter);
+        if (!raw.ValidateOfficialWinDivertSupply) writer.WriteBoolean("validateOfficialWinDivertSupply", false);
+        if (raw.WinDivertQueueCapacity != 1024) writer.WriteNumber("winDivertQueueCapacity", raw.WinDivertQueueCapacity);
+        if (raw.ReceiveBatchSize != 32) writer.WriteNumber("receiveBatchSize", raw.ReceiveBatchSize);
+        if (raw.PollMilliseconds != 50) writer.WriteNumber("pollMilliseconds", raw.PollMilliseconds);
+        writer.WriteString("admissionKeyEnv", raw.AdmissionKeyEnv);
+        if (!string.Equals(raw.BootstrapPath, ClientFastTcpRawConfig.DefaultBootstrapPath, StringComparison.Ordinal))
+            writer.WriteString("bootstrapPath", raw.BootstrapPath);
+        if (raw.MtuBytes != 1500) writer.WriteNumber("mtuBytes", raw.MtuBytes);
+        if (raw.EnableTcpTimestamps) writer.WriteBoolean("enableTcpTimestamps", true);
         writer.WriteEndObject();
     }
 

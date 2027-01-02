@@ -1,10 +1,12 @@
 using Lingran.ClientHost;
 using Lingran.Config;
+using Lingran.FastTcp.Raw;
 using Lingran.MsQuic.Hosting;
 using Lingran.Policy;
 using Lingran.QuicStreams;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
+using Lingran.StreamCore.Security;
 using Lingran.TlsTcp;
 using Lingran.TlsTcp.Portable;
 
@@ -139,7 +141,42 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 // runtime gate: validation composes without an app-local native runtime and the gate
                 // runs when Connect starts each exit session. The UDP primary probe decides fallback.
                 IReadOnlyList<ClientHostExit> exits;
-                if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+                if (configured.FastTcpRaw is { } rawConfig)
+                {
+                    if (configured.Profile != QuicStreamProfile.StreamCoreV1 || configured.TcpFallbackEnabled)
+                    {
+                        return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
+                            "fasttcp.raw.client.bootstrap_invalid", "$.quicStream.fastTcpRaw",
+                            "Raw FastTCP requires quicStream.profile=streamCoreV1 with tcpFallback=false.")]);
+                    }
+                    string? keyText;
+                    if (options.SecretEnvironment is null)
+                    {
+                        keyText = Environment.GetEnvironmentVariable(rawConfig.AdmissionKeyEnv);
+                    }
+                    else
+                    {
+                        keyText = options.SecretEnvironment.TryGetValue(rawConfig.AdmissionKeyEnv, out string? value) ? value : null;
+                    }
+                    if (!FastTcpRawAdmissionKey.TryDecode(keyText, 16, out byte[] admissionKey))
+                    {
+                        return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
+                            "cli.fasttcp_raw_admission_key_invalid", "$.quicStream.fastTcpRaw.admissionKeyEnv",
+                            "The FastTCP raw admission key environment variable is missing or does not decode to at least 16 bytes.")]);
+                    }
+                    StreamCoreTlsBackend tlsBackend = configured.TlsBackend switch
+                    {
+                        QuicStreamTlsBackend.Auto => StreamCoreTlsBackend.Auto,
+                        QuicStreamTlsBackend.Platform => StreamCoreTlsBackend.Platform,
+                        QuicStreamTlsBackend.Portable => StreamCoreTlsBackend.Portable,
+                        _ => throw new ArgumentOutOfRangeException(nameof(configured), configured.TlsBackend, "Unknown StreamCoreV1 TLS backend."),
+                    };
+                    FastTcpRawNodeBinding rawBinding = FastTcpRawClientHostComposer.Bind(
+                        loaded.Plan, secrets, trustRoots, rawConfig, admissionKey, tlsBackend, hostOptions);
+                    exits = [rawBinding.Exit];
+                    hostOptions = FastTcpRawClientHostComposer.ConfigureHostOptions(hostOptions, rawBinding.Bootstrap);
+                }
+                else if (configured.Profile == QuicStreamProfile.StreamCoreV1)
                 {
                     var primaryOptions = new StreamCoreClientOptions { TrustRoots = trustRoots };
                     if (configured.TcpFallbackEnabled)
@@ -193,6 +230,11 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                     exception.Code, "$", exception.Message)]);
             }
             catch (StreamCoreClientHostBindingException exception)
+            {
+                return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
+                    exception.Code, "$", exception.Message)]);
+            }
+            catch (FastTcpRawClientHostBindingException exception)
             {
                 return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
                     exception.Code, "$", exception.Message)]);
