@@ -17,7 +17,7 @@ IPv4 TCP packet in Wintun
   → selected ClientHost exit (StreamCoreV1 over UDP, or same-port T1 fallback)
 ```
 
-The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fragments, IPv6 and protected destinations are dropped or rejected. The loopback proxy still runs in the same process for TCP exits only; SOCKS5 UDP ASSOCIATE and TUN UDP/DNS are not supported.
+The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fragments, IPv6 and protected destinations are dropped or rejected. The loopback proxy still runs in the same process: it can carry TCP exits and, only while StreamCore is the active carrier, native UDP via SOCKS5 UDP ASSOCIATE over its loopback socket. TUN capture itself does not carry UDP/DNS.
 
 ## Requirements and usage
 

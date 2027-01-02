@@ -3,6 +3,16 @@ using System.Net.Sockets;
 
 namespace Lingran.StreamCore.Carrier;
 
+/// <summary>Recognizes a native datagram frame handled outside the StreamCore packet format.</summary>
+public delegate bool StreamCoreNativeDatagramMatcher(ReadOnlySpan<byte> datagram);
+
+/// <summary>Handles one native datagram received on the shared StreamCore UDP listener.</summary>
+public delegate ValueTask StreamCoreNativeDatagramHandler(
+    ReadOnlyMemory<byte> datagram,
+    IPEndPoint remoteEndPoint,
+    Func<IPEndPoint, ReadOnlyMemory<byte>, CancellationToken, ValueTask> sendAsync,
+    CancellationToken cancellationToken);
+
 /// <summary>Configuration for <see cref="StreamCoreUdpServer"/>. One listener owns exactly one unconnected UDP socket.</summary>
 public sealed class StreamCoreUdpServerOptions
 {
@@ -71,6 +81,12 @@ public sealed class StreamCoreUdpServerOptions
     /// <summary>Required upper-layer session callback (TLS/admission/exit ownership).</summary>
     public StreamCoreSessionHandler SessionHandler { get; init; } = null!;
 
+    /// <summary>Optional matcher for native datagram frames that bypass the StreamCore packet session engine.</summary>
+    public StreamCoreNativeDatagramMatcher? NativeDatagramMatcher { get; init; }
+
+    /// <summary>Optional handler receiving datagrams accepted by <see cref="NativeDatagramMatcher"/>.</summary>
+    public StreamCoreNativeDatagramHandler? NativeDatagramHandler { get; init; }
+
     /// <summary>Options for the built-in <see cref="StreamCoreHandshakeServer"/> when <see cref="HandshakeProcessor"/> is null.</summary>
     public StreamCoreHandshakeServerOptions? HandshakeOptions { get; init; }
 
@@ -100,5 +116,7 @@ public sealed class StreamCoreUdpServerOptions
         if (OutboundQueueMaxBytes < 1 || OutboundQueueMaxBytes > 256 << 20) throw new ArgumentOutOfRangeException(nameof(OutboundQueueMaxBytes));
         if (ShutdownTimeoutMs < 1 || ShutdownTimeoutMs > 120_000) throw new ArgumentOutOfRangeException(nameof(ShutdownTimeoutMs));
         if (SessionHandler is null) throw new ArgumentException("SessionHandler is required.", nameof(SessionHandler));
+        if ((NativeDatagramMatcher is null) != (NativeDatagramHandler is null))
+            throw new ArgumentException("NativeDatagramMatcher and NativeDatagramHandler must be supplied together.");
     }
 }

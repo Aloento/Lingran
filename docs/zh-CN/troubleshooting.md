@@ -51,8 +51,8 @@ Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-
 - **`cli.system_dns_recovery_required` 或桌面端 `desktop_runtime.system_dns_recovery_required`：** 状态目录中存在未解决的接管日志，没有覆盖任何内容。用与启动时相同的目标参数（Windows 为 `--system-dns-interface`，macOS 为 `--system-dns-service`）和足够权限运行 `lingran system-dns-restore --system-dns-state-dir <dir>` 或 `lingran system-dns-recover --system-dns-state-dir <dir>`。退出码 `0` 且 `outcome=Restored` 或 `outcome=Recovered` 表示日志已清除。
 - **恢复失败（`cli.system_dns_restore_failed`、`cli.system_dns_recover_failed` 或桌面清理失败）：** 日志会保留以便重试恢复。查看报告的目标，运行上面的恢复命令；成功前不要重新连接或复用该状态目录。没有崩溃自动恢复或看门狗。
 - **代理可用但 DNS 查询失败：** 系统 DNS 接管把查询直接转发到配置的上游，不经过代理隧道。如果直连这些上游被阻断或其 TLS 信任不正确，解析会失败，而不会回退到其他解析器。检查直连出口、`--dns-trust-root` 信任包与 IP 字面量端点，并在关闭功能前恢复或还原 DNS。
-- **UDP ASSOCIATE 不可用：** 当前没有任何配置承载 UDP 出口。只有直连出口声明 UDP 时才接受 SOCKS5 UDP ASSOCIATE，因此 `streamCoreV1`、T1 与 `http3Exit` 都会失败关闭；请使用 TCP CONNECT。
-- **UDP 主路径失败：** 默认 `streamCoreV1` 要求 UDP 就绪且端口可达。如果 UDP 不可用或失联，在启用回退（默认）时新流会切到同端口 T1；已有流不迁移，失败的 Open 不重放。禁用回退时，请修复 UDP 防火墙/端口。
+- **UDP ASSOCIATE 失败关闭：** 仅当 StreamCore 是活跃载体时提供原生 UDP。T1/TLS-TCP 回退、`tlsTcpV1`、FastTCP raw 与 `http3Exit` 仅承载 TCP 出口并拒绝 UDP ASSOCIATE；从 StreamCore 切换走会关闭已有 UDP 关联。请恢复可用的 StreamCore 主路径。单个 UDP 数据报载荷上限为 65468 字节（不做 IP 分片），超出会被丢弃；出口还必须在已配置的允许列表中允许该数值目标。
+- **UDP 主路径失败：** 默认 `streamCoreV1` 要求 UDP 就绪且端口可达。如果 UDP 不可用或失联，在启用回退（默认）时新流会切到同端口 T1；已有流不迁移，失败的 Open 不重放，已有 UDP 关联会被关闭。禁用回退时，请修复 UDP 防火墙/端口。
 - **未知或不支持的 profile 被拒绝：** 使用 `streamCoreV1`、`tlsTcpV1` 或 `http3Exit`，并移除不属于所选配置的字段。见[协议与模式](protocols.md)。
 - **桌面流量一直为 0 B 或速度归零：** 计数只覆盖经桌面运行时回环入口转发的 TCP 载荷，速度按最近 3 秒平均。请确认应用使用界面显示的本地代理端点；空闲时速度降为 0 B/s，断开后计数清空。不统计 UDP、CLI/TUN/L3 宿主以及直接发往其他代理的流量，也不测量延迟。
 

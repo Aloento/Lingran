@@ -112,8 +112,8 @@ Commands:
                 synthetic all-Healthy exits, reads no secrets, opens no sockets or listeners,
                 sends no DNS query or rule-set feed request, and never connects.
   run           Compose the configured client host (default: StreamCoreV1 UDP primary with
-                T1/TLS-TCP fallback, tcpFallback=true), start the loopback SOCKS5/HTTP CONNECT
-                listener and wait for Ctrl+C.
+                T1/TLS-TCP fallback, tcpFallback=true; native UDP while StreamCore is active),
+                start the loopback SOCKS5/HTTP CONNECT listener and wait for Ctrl+C.
   system-proxy-restore  Explicitly restore the captured values from the journal, then return.
   system-proxy-recover  Explicitly recover the journal from a crashed managed run, then return.
   system-dns-restore    Explicitly restore the captured system DNS settings from the journal, then return.
@@ -216,12 +216,18 @@ dispatched through the selected TS1 exit. No DNS listener is started. Encrypted 
 DoH/DoT upstreams require a bootstrap address, which this schema does not carry, and fail
 closed. Without custom DNS pools, domain-name TCP CONNECT and UDP targets fail closed.
 
-UDP ASSOCIATE replies for a resolved domain preserve the original domain name in the SOCKS5 UDP
-response header. Domain UDP is resolved only through custom DNS; without it no OS-resolver
-fallback is used. UDP/53 is not a DNS proxy: a datagram to port 53 is only an ordinary
-policy-routed payload and never goes to the system resolver or direct. Loopback/private UDP,
-including a resolved DNS answer, follows the same built-in policy protection and is not sent
-direct. Oversized datagrams are dropped. Direct DNS, fake-IP, LAN sharing, rule-set
+SOCKS5 UDP ASSOCIATE uses native unreliable StreamCore datagrams only while StreamCore is the
+active carrier; user datagrams are never carried over TCP. UDP ASSOCIATE replies for a resolved
+domain preserve the original domain name in the SOCKS5 UDP response header. Domain UDP is
+resolved only through custom DNS on the client; the exit performs no DNS lookup and without
+custom DNS no OS-resolver fallback is used. UDP/53 is not a DNS proxy: a datagram to port 53 is
+only an ordinary policy-routed payload and never goes to the system resolver or direct.
+Loopback/private UDP, including a resolved DNS answer, follows the same built-in policy
+protection and is not sent direct. One native datagram carries at most 65468 payload bytes
+(65507 bytes on the wire); there is no IP fragmentation, so larger datagrams are dropped.
+UDP payloads are unordered and are not retransmitted. The exit applies the configured numeric
+allow-list to UDP destinations. When the active carrier is T1/TLS-TCP, FastTCP raw or HTTP/3,
+UDP ASSOCIATE fails closed and existing UDP associations are closed. Direct DNS, fake-IP, LAN sharing, rule-set
 references and other unwired features fail closed when configured. The Windows TUN slice is an
 explicit per-run opt-in: check-config and a plain run still reject a configured tun section; run
 with --tun-adapter and --tun-state-dir accepts IPv4 tun.mode split (including explicit private
@@ -268,15 +274,17 @@ boot-time sysctl loader and is not a guarantee; Lingran never schedules an autom
 at logout or reboot. Run network-tuning restore --consent to revert explicitly. status is
 read-only and needs no consent or root; apply/restore require effective root plus --consent.
 Explicit trust roots still require TLS 1.3 and hostname validation. The default carrier is
-StreamCoreV1 (ALPN h3): one StreamCore + TLS 1.3 session per TCP exit flow over a
-shared UDP listener, TS1Q admission inside TLS and mandatory caller-supplied trust anchors. The
-default streamCoreV1 configuration also enables T1/TLS-TCP fallback (quicStream.tcpFallback=true):
-UDP starts first and must pass a real readiness probe; when UDP startup, handshake or transport is
-unavailable or loses connectivity, bounded exponential backoff and a circuit breaker switch new
-flows to the T1 listener on the same endpoint host and numeric port. Established flows are never
-migrated or replayed, transport Open failures are not replayed, and background recovery probes only
-affect new flows. T1 carries TCP exits only: UDP ASSOCIATE fails closed on the fallback path and no
-DIRECT path is introduced. Set quicStream.tcpFallback=false to disable fallback.
+StreamCoreV1 (ALPN h3): one StreamCore + TLS 1.3 session per TCP exit flow and a
+TLS 1.3 + TS1Q authenticated control session per native UDP association over a shared UDP
+listener, with mandatory caller-supplied trust anchors. The default streamCoreV1 configuration
+also enables T1/TLS-TCP fallback (quicStream.tcpFallback=true): UDP starts first and must pass a
+real readiness probe; when UDP startup, handshake or transport is unavailable or loses
+connectivity, bounded exponential backoff and a circuit breaker switch new flows to the T1
+listener on the same endpoint host and numeric port. Established flows are never migrated or
+replayed, transport Open failures are not replayed, and background recovery probes only affect
+new flows. T1 carries TCP exits only: UDP ASSOCIATE fails closed on the fallback path, active UDP
+associations are closed when the carrier switches away from StreamCore, and no DIRECT path is
+introduced. Set quicStream.tcpFallback=false to disable fallback.
 Setting quicStream.profile to tlsTcpV1 selects T1/TLS-TCP only: one real TCP + TLS 1.3 session
 (ALPN h2, TS1Q admission inside TLS, strict caller-supplied trust roots) multiplexing TCP
 exit flows with bounded credit windows; quicStream.tlsTcpFlowWindowBytes is the per-flow receive
@@ -1583,7 +1591,7 @@ default or speed candidate.
     {
         { FastTcpRaw: not null, FastTcpFallback: true, Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback (explicit three-tier)",
         { FastTcpRaw: not null, FastTcpFallback: null, Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)",
-        null or { TcpFallbackEnabled: true } => "StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)",
+        null or { TcpFallbackEnabled: true } => "StreamCoreV1 + T1/TLS-TCP fallback (native UDP while StreamCore active)",
         { Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1",
         { Profile: QuicStreamProfile.TlsTcpV1 } => "T1/TLS-TCP",
         _ => "HTTP/3 exit (cover)",

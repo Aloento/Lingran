@@ -56,13 +56,17 @@ public static class ServerHostCommandLine
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
         "When the server document contains quicStream, serve and check-config use the default StreamCoreV1\n" +
-        "carrier: one StreamCore+TLS 1.3 session per proxied TCP flow over a shared UDP listener\n" +
-        "(ALPN h3, TS1Q inside TLS, existing TcpExit allow-list/connector; no mux, HTTP/3 cover,\n" +
-        "UDP exit, DATAGRAM or QUIC FEC). By default the server also listens for T1/TLS-TCP on the same bind IP\n" +
-        "literal and numeric TCP port, sharing the certificate, bearer store, TCP allow-list and limits; set\n" +
-        "quicStream.tcpFallback=false for UDP-only StreamCore. quicStream.profile=tlsTcpV1 selects T1-only:\n" +
-        "real TCP with TLS 1.3 (ALPN h2), TS1Q admission inside TLS and a length-framed credit-windowed\n" +
-        "mux of TCP exit flows (T1 cannot carry UDP datagrams). quicStream.profile=http3Exit is the explicit\n" +
+        "carrier: StreamCore+TLS 1.3 sessions over a shared UDP listener: one session per proxied TCP flow\n" +
+        "and one authenticated TLS 1.3 + TS1Q control session per native UDP association (ALPN\n" +
+        "h3, TS1Q inside TLS). TCP exits use the existing TcpExit allow-list and connector; UDP\n" +
+        "associations carry unordered, authenticated native datagrams directly on the shared listener and the\n" +
+        "exit UDP socket is governed by the same numeric allow-list (no exit DNS, no UDP over TCP, no DATAGRAM\n" +
+        "or QUIC FEC). By default the server also listens for T1/TLS-TCP on the same bind IP literal and numeric\n" +
+        "TCP port, sharing the certificate, bearer store, allow-list and limits; set quicStream.tcpFallback=false\n" +
+        "for UDP-only StreamCore. quicStream.profile=tlsTcpV1 selects T1-only: real TCP with TLS 1.3 (ALPN\n" +
+        "h2), TS1Q admission inside TLS and a length-framed credit-windowed mux of TCP exit flows\n" +
+        "(T1 is TCP-only and UDP ASSOCIATE fails closed on the fallback path). quicStream.profile=http3Exit is\n" +
+        "the explicit\n" +
         "opt-in HTTP/3 cover/anti-detection profile and is never the default data plane.\n" +
         "When it contains l3, they validate and use the explicit QUIC-L3 kernel gateway listener\n" +
         "(ALPN h3) beside the cover host on Linux, macOS 14+ or Windows (with l3.winDivertDllDirectory\n" +

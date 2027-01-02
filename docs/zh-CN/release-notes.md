@@ -20,7 +20,7 @@
 
 ## 已知限制
 
-- StreamCoreV1、T1、HTTP/3 cover 与 FastTCP raw 仅承载 TCP 出口；SOCKS5 UDP ASSOCIATE 失败关闭。QUIC-L3/1 在独立的显式模式中承载 IPv4/IPv6 原始 IP。
+- StreamCoreV1 承载 TCP 出口与原生 UDP 数据报；T1/TLS-TCP、HTTP/3 cover 与 FastTCP raw 仅承载 TCP 出口，并对 SOCKS5 UDP ASSOCIATE 失败关闭。QUIC-L3/1 在独立的显式模式中承载 IPv4/IPv6 原始 IP。
 - TUN 与 L3 模式不提供自定义 DNS、Fake-IP、本地 DNS 监听器、全系统断路开关或系统代理集成。TUN 捕获仅限 IPv4 TCP。
 - Windows 客户端到 Windows WinDivert 服务端的 L3，以及 macOS 全隧道路由，可能需要额外的驱动配置并在你的拓扑上测试。
 - Android 与 iOS 包从应用私有文件或 iOS App Group 加载配置，并在应用内提供配置 JSON 与信任根导入；不会导入令牌与私钥。没有 Keystore 集成、DNS 代理或应用商店签名。

@@ -42,7 +42,7 @@ lingran help
 
 ### run
 
-组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认 `streamCoreV1` 使用基于 UDP 的 StreamCoreV1 与同端口 T1 回退；`tlsTcpV1` 直接选择 T1；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
+组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认 `streamCoreV1` 使用基于 UDP 的 StreamCoreV1 与同端口 T1 回退；仅当 StreamCore 活跃时，SOCKS5 UDP ASSOCIATE 使用原生 StreamCore 数据报承载（T1、FastTCP raw 与 HTTP/3 对 UDP 失败关闭，切换走会关闭已有 UDP 关联）；`tlsTcpV1` 直接选择 T1；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
 
 StreamCoreV1 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate`）、`--streamcore-rate-mbps <n>`（仅配合 `brutal`，`0 < n <= 100000`）与 `--streamcore-udp-offload`（Linux GSO/GRO，默认关闭；不支持的内核回退到托管路径）。在非 Linux 或非 StreamCoreV1 profile 上请求 `--streamcore-udp-offload` 会被拒绝。`--tls12-compatibility` 是 ServerHost 选项，对 QUIC 会被拒绝。
 
