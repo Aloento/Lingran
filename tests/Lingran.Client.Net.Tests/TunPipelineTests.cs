@@ -846,7 +846,7 @@ public class TunPipelineTests
         Assert.Equal(0, snap.BytesOut);
         Assert.Equal(0, snap.UdpForwarded);
         Assert.Equal(0, h.Device.WriteCalls);
-        Assert.Throws<ArgumentOutOfRangeException>(() => h.Pipeline.Counters.GetDropCount((DropReason)18));
+        Assert.Throws<ArgumentOutOfRangeException>(() => h.Pipeline.Counters.GetDropCount((DropReason)19));
         Assert.Throws<ArgumentOutOfRangeException>(() => h.Pipeline.Counters.GetDropCount((DropReason)255));
     }
 
