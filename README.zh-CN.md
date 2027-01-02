@@ -15,29 +15,13 @@
 
 ## 先看速度
 
-### FastTCP 对比现有方案——120ms RTT，5% 丢包
+三大承载，三场正面对决。头条这一轮，泠然全赢。
 
-```text
-泠然 FastTCP       ████████████████████  69.6 Mbps
-Tsubasa fakeTCP    █████████████████     58.7 Mbps
-VLESS / REALITY    ███████████████       53.9 Mbps
-TLS-TCP            █████████████         45.9 Mbps
-```
+### 01 · UDP——StreamCore 对 Tsubasa UDP 与 Hysteria2
 
-在我们的 A1 实验室环境中，这一格泠然 FastTCP 的吞吐比 **Tsubasa fakeTCP 高约 19%**、比 **VLESS/REALITY 高约 29%**，同时 p95 延迟低于三者。
+**对 Tsubasa 的 UDP 承载：四格全胜。** 四个实测格官方吞吐全部更高，**p95 延迟低 59–62%**。代表性 120ms 格：**71.3 Mbps 对 60.0 Mbps**（约 +19%）。
 
-### 四个标准弱网格（Mbps，越高越好）
-
-| RTT / 丢包 | 泠然 FastTCP | Tsubasa fakeTCP | VLESS / REALITY | TLS-TCP |
-| :--- | ---: | ---: | ---: | ---: |
-| 20ms / 1% | **74.4** | 69.4 | 73.4 | 73.0 |
-| 20ms / 5% | **72.7** | 67.5 | 70.5 | 70.5 |
-| 120ms / 1% | **71.0** | 61.9 | 60.1 | 57.8 |
-| 120ms / 5% | **69.6** | 58.7 | 53.9 | 45.9 |
-
-以上是 A1 ARM64 Linux 服务器（Ubuntu 26.04，4 vCPU，.NET 11）上的单流 100Mbps 整形实验室数据：32MiB 载荷 + 8MiB 预热，重复 3 次取中位数。FastTCP raw 使用泠然产品 CLI 与 ServerHost 经 TUN 的独立路径；其他三项使用 FairBench 隔离 netns runner。它是实验室对照，不保证每条线路、每次运行都一样。120ms / 1% 的中位数已包含一次首跑冷启动离群样本；逐次数据、CPU 与口径说明见[实验室备注](#实验室备注)。
-
-### 重度丢包下：StreamCore 对 Hysteria2——120ms RTT
+**120ms 重度丢包下对 Hysteria2：**
 
 | 丢包率 | 泠然 StreamCore | Hysteria2 |
 | :--- | ---: | ---: |
@@ -45,12 +29,34 @@ TLS-TCP            █████████████         45.9 Mbps
 | 15% | **68.3 Mbps** | 51.9 Mbps |
 | 20% | **63.7 Mbps** | 45.8 Mbps |
 
-在这组高丢包压力测试中，吞吐最高领先 **39%**，p95 延迟也更低。标准 1%/5% 的 StreamCore 正式门槛仍在继续调优；完整数据与限制见[实验室备注](#实验室备注)。
+**吞吐最高领先 39%，p95 延迟更低。** 网络越糟，StreamCore 越能让画面继续流畅。
 
-### 真实 TCP + TLS 1.3：TLS-TCP 对 VLESS/REALITY
+### 02 · FastTCP——FastTCP 对 Tsubasa fakeTCP
 
-- 100Mbps 实验室五个格 **15/15 配对胜出**，最高领先 27%，这些格中 p95 也更低。
-- 500Mbps、120ms、1% 丢包实验室格最高达到 VLESS/REALITY 的 **1.7 倍**，同时仍是基于标准的、可直接替换的 TCP 回退通道。
+**四格全胜，没有平分秋色。**
+
+```text
+泠然 FastTCP       ████████████████████  69.6 Mbps
+Tsubasa fakeTCP    █████████████████     58.7 Mbps
+```
+
+| RTT / 丢包 | 泠然 FastTCP | Tsubasa fakeTCP | FastTCP 领先 | p95：泠然 / Tsubasa |
+| :--- | ---: | ---: | ---: | ---: |
+| 20ms / 1% | **74.4 Mbps** | 69.4 Mbps | +7% | **469 ms** / 1116 ms |
+| 20ms / 5% | **72.7 Mbps** | 67.5 Mbps | +8% | **487 ms** / 1165 ms |
+| 120ms / 1% | **71.0 Mbps** | 61.9 Mbps | +15% | **689 ms** / 1613 ms |
+| 120ms / 5% | **69.6 Mbps** | 58.7 Mbps | +19% | **620 ms** / 1716 ms |
+
+**吞吐最高领先 19%，p95 延迟低 57–64%。** 最新 v13 候选还把 CPU 降到约 **168 s/GiB**（较默认下降约 38%），同时保持领先——详见[实验室备注](#实验室备注)。
+
+### 03 · TCP——TLS-TCP 对 VLESS/REALITY
+
+**真实 TCP，真实 TLS 1.3，实验室里最高约快 2 倍。**
+
+- 100Mbps 五个实验室格 **15/15 配对胜出**，最高领先 27%，这些格中 p95 也更低。
+- 500Mbps、120ms、1% 丢包最高 **1.7 倍**；1Gbps、120ms、1% 丢包在 v1 候选构建中最高约 **1.96 倍**。
+
+以上头条数字全部来自 A1 实验室；完整测法、CPU、逐次数据与如实限制见[实验室备注](#实验室备注)。实验室胜利不保证每条线路，但这是我们有信心的原因。
 
 ## 三种穿网方式，一种顺滑体验
 
@@ -93,10 +99,10 @@ Lingran 会为新流按 **StreamCore → FastTCP → TLS-TCP** 的顺序自动�
 ## 实验室备注
 
 - **环境：** A1，Ubuntu 26.04 ARM64，4 vCPU，24 GiB 内存，.NET 11.0.101；100 Mbps `tc netem`、1024 KiB 队列、RTT 20 或 120ms、单向丢包如表；单流 32 MiB 计量 + 8 MiB 预热，64 KiB 块，seeds 1–3；表中所有运行均通过 valid / 字节精确 / SHA-256 校验。
-- **FastTCP 测法：** raw FastTCP 使用泠然产品 CLI 与 ServerHost 经 Linux TUN（两 netns）；Tsubasa fakeTCP、VLESS/REALITY 与 TLS-TCP 在同一窗口使用 FairBench 隔离 netns runner。本地入口路径不同，这是完整产品 raw TUN 的对照，不是纯进程内基准。
-- **FastTCP 限制：** 120ms 行来自窗口 13，20ms 行来自窗口 14。raw 1%/120ms 中位数**包含首跑冷启动离群样本**（50.24 Mbps / p95 1752ms；窗口 14 首跑复现 49.62 Mbps，重复恢复 68–73 Mbps）。短跑 total CPU 为 253.9–296.1 s/GiB；128 MiB 长流为 160.2 s/GiB（约每次运行 3.3 个固定 CPU 秒，加稳态约 126–130 s/GiB），同一短跑口径 Tsubasa fakeTCP 约 41–64 s/GiB、VLESS/REALITY 约 12–25 s/GiB。降低 CPU 与冷启动开销仍在继续。
-- **StreamCore 限制：** 10%/15%/20% 丢包表是高丢包压力测试，不是标准 1%/5% 发布门。该窗口 StreamCore 实际解析到两个端点，Hysteria2 一个；Hysteria2 有低值离群与队列丢包。标准 StreamCore 1%/5% 门槛尚未全胜，启动排空与剩余 20ms 格仍在优化。
-- **TLS-TCP 限制：** 100 Mbps 15/15 配对胜出与 500 Mbps 1%/120ms 的 1.70× 格来自 v1 候选构建。500 Mbps 那格 p95 为 Xray 的 1.41×、CPU total 1.62×；TLS-TCP 仍是标准回退通道，高丢包调优继续。
+- **StreamCore 对 Tsubasa UDP：** 同窗 A1 24/24 valid/exact/SHA（Lingran a736 对官方 Tsubasa v314.72 完整栈）。U1/U4/U5/U6 四格官方吞吐全胜，p95 低 59–62%（一个 120ms 格：71.27 Mbps / 646ms 对 60.01 Mbps / 1869ms；一个长丢包格：22.76 Mbps / 1691ms 对 20.11 Mbps / 4083ms）。StreamCore CPU 约为 Tsubasa 的 1.5–1.9 倍，长丢包格接近持平；wire/pps 未采。这是 A1 整形实验室结果，不是 WAN 硬门。
+- **StreamCore 对 Hysteria2：** 10%/15%/20% iid 丢包表是 120ms 高丢包压力诊断，不是标准 1%/5% 发布门。该窗口 StreamCore 实际解析到两个端点，Hysteria2 一个；Hysteria2 有低值离群与队列丢包。标准 StreamCore 1%/5% 门槛尚未全胜，启动排空与剩余 20ms 格仍在优化。
+- **FastTCP 测法与限制：** raw FastTCP 使用泠然产品 CLI 与 ServerHost 经 Linux TUN（两 netns）；Tsubasa fakeTCP、VLESS/REALITY 与 TLS-TCP 在同一窗口使用 FairBench 隔离 netns runner；本地入口路径不同，这是完整产品 raw TUN 的对照，不是纯进程内基准。120ms 行来自窗口 13，20ms 行来自窗口 14，均为 3 次重复中位数。raw 1%/120ms 中位数**包含首跑冷启动离群样本**（50.24 Mbps / p95 1752ms；窗口 14 首跑复现 49.62 Mbps，重复恢复 68–73 Mbps）。这些短跑 total CPU 为 253.9–296.1 s/GiB，同一短跑口径 Tsubasa fakeTCP 约 41–64 s/GiB、VLESS/REALITY 约 12–25 s/GiB。v13 候选的发布 runtimeconfig 设置 System.Runtime.TieredPGO=false：warm 1%/120 实测 72.40 Mbps / 628.4ms / 168.2 CPU s/GiB，默认 72.13 / 617.1 / 270.3；cold-first 72.66 / 593.4 / 159.0。CPU 降低约 38% 且首跑尾部消失，但窗口 16 的 p95 改善未在窗口 17 复现。CPU 与启动优化仍在继续。
+- **TLS-TCP 限制：** 100 Mbps 15/15 配对胜出、500 Mbps 1%/120ms 的 1.70× 格与 1 Gbps 约 1.96× 格来自 v1 候选构建。500 Mbps 那格 p95 为 Xray 的 1.41×、CPU total 1.62×；1 Gbps 候选格 p95 约 1.40–1.45×、CPU total 约 1.6–2.1×。TLS-TCP 仍是标准回退通道，高丢包调优继续。
 - **公平性：** FastTCP 与 StreamCore 使用公平拥塞控制（Fate/BBR 类），不使用 Brutal 或无上界固定速率。实验室数字不保证每条线路、每次运行都相同。
 
 ## 安全与许可

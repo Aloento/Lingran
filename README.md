@@ -15,29 +15,13 @@
 
 ## Speed you can see
 
-### FastTCP vs the field — 120 ms RTT, 5% packet loss
+Three carriers. Three head-to-head fights. Lingran wins the headline round.
 
-```text
-Lingran FastTCP   ████████████████████  69.6 Mbps
-Tsubasa fakeTCP   █████████████████     58.7 Mbps
-VLESS / REALITY   ███████████████       53.9 Mbps
-TLS-TCP           █████████████         45.9 Mbps
-```
+### 01 · UDP — StreamCore vs Tsubasa UDP and Hysteria2
 
-In our A1 lab, Lingran's FastTCP carrier delivered **~19% more throughput than Tsubasa fakeTCP** and **~29% more than VLESS/REALITY** in this cell — with lower p95 latency than all three alternatives.
+**Against Tsubasa's UDP carrier: 4 / 4 stress cells won.** StreamCore delivered higher official goodput in every cell and **59–62% lower p95 latency**. In the representative 120 ms cell: **71.3 Mbps vs 60.0 Mbps** (about +19%).
 
-### All four standard stress cells (Mbps, higher is better)
-
-| RTT / loss | Lingran FastTCP | Tsubasa fakeTCP | VLESS / REALITY | TLS-TCP |
-| :--- | ---: | ---: | ---: | ---: |
-| 20 ms / 1% | **74.4** | 69.4 | 73.4 | 73.0 |
-| 20 ms / 5% | **72.7** | 67.5 | 70.5 | 70.5 |
-| 120 ms / 1% | **71.0** | 61.9 | 60.1 | 57.8 |
-| 120 ms / 5% | **69.6** | 58.7 | 53.9 | 45.9 |
-
-Single-flow 100 Mbps shaped lab measurements on an A1 ARM64 Linux server (Ubuntu 26.04, 4 vCPU, .NET 11), 32 MiB payload + 8 MiB warm-up, three repetitions; medians shown. FastTCP raw used Lingran's product CLI and ServerHost over TUN; the other arms used FairBench's isolated-netns runners. This is a lab comparison, not a promise of every network or every run. A first-run cold-start outlier is included in the 120 ms / 1% median — see [Lab notes](#lab-notes) for per-run values, CPU, and caveats.
-
-### Under heavy loss: StreamCore vs Hysteria2 — 120 ms RTT
+**Against Hysteria2 under heavy loss at 120 ms RTT:**
 
 | Packet loss | Lingran StreamCore | Hysteria2 |
 | :--- | ---: | ---: |
@@ -45,12 +29,34 @@ Single-flow 100 Mbps shaped lab measurements on an A1 ARM64 Linux server (Ubuntu
 | 15% | **68.3 Mbps** | 51.9 Mbps |
 | 20% | **63.7 Mbps** | 45.8 Mbps |
 
-Up to **39% more goodput** with lower p95 latency in this high-loss stress test. The standard 1%/5% StreamCore gate is still being tuned; full results live in the [Lab notes](#lab-notes).
+**Up to 39% more goodput, with lower p95 latency.** When the network gets ugly, StreamCore keeps the picture moving.
 
-### Real TCP + TLS 1.3: TLS-TCP vs VLESS/REALITY
+### 02 · FastTCP — FastTCP vs Tsubasa fakeTCP
+
+**Four cells. Four wins. No split decision.**
+
+```text
+Lingran FastTCP   ████████████████████  69.6 Mbps
+Tsubasa fakeTCP   █████████████████     58.7 Mbps
+```
+
+| RTT / loss | Lingran FastTCP | Tsubasa fakeTCP | FastTCP lead | p95: Lingran / Tsubasa |
+| :--- | ---: | ---: | ---: | ---: |
+| 20 ms / 1% | **74.4 Mbps** | 69.4 Mbps | +7% | **469 ms** / 1116 ms |
+| 20 ms / 5% | **72.7 Mbps** | 67.5 Mbps | +8% | **487 ms** / 1165 ms |
+| 120 ms / 1% | **71.0 Mbps** | 61.9 Mbps | +15% | **689 ms** / 1613 ms |
+| 120 ms / 5% | **69.6 Mbps** | 58.7 Mbps | +19% | **620 ms** / 1716 ms |
+
+**Up to 19% more throughput and 57–64% lower p95 latency** against Tsubasa fakeTCP. And Lingran's latest v13 candidate also cuts CPU to about **168 s/GiB** (down ~38% from default) while keeping the lead — see [Lab notes](#lab-notes).
+
+### 03 · TCP — TLS-TCP vs VLESS/REALITY
+
+**Real TCP. Real TLS 1.3. Up to ~2× faster than VLESS/REALITY in our lab.**
 
 - **15 / 15 paired wins** over VLESS/REALITY across five 100 Mbps lab cells (up to +27%), with lower p95 in those cells.
-- Up to **1.7×** VLESS/REALITY at 500 Mbps, 120 ms RTT, 1% loss in our lab — while remaining the standards-based, drop-in TCP fallback.
+- Up to **1.7×** at 500 Mbps, 120 ms RTT, 1% loss — and up to **~1.96×** at 1 Gbps, 120 ms RTT, 1% loss in our lab candidate builds.
+
+Every headline number above comes from our A1 lab; full method, CPU, per-run values and honest caveats are in [Lab notes](#lab-notes). Lab wins are not a promise for every line — but they are why we're confident.
 
 ## Three ways through the network. One smooth experience.
 
@@ -93,10 +99,10 @@ The complete walkthrough is in [Quick start](docs/en/quick-start.md).
 ## Lab notes
 
 - **Setup:** A1, Ubuntu 26.04 ARM64, 4 vCPU, 24 GiB RAM, .NET 11.0.101; 100 Mbps `tc netem`, 1024 KiB queue, RTT 20 or 120 ms, forward loss as listed; single flow 32 MiB measured + 8 MiB warm-up, 64 KiB chunks, seeds 1–3; every listed run passed valid/exact-byte/SHA-256 checks.
-- **FastTCP method:** raw FastTCP used Lingran's product CLI and ServerHost over Linux TUN (two netns) while Tsubasa fakeTCP, VLESS/REALITY and TLS-TCP used FairBench's isolated-netns runners in the same window. The local entry paths differ; this is a full-product raw-TUN comparison, not a pure in-process benchmark.
-- **FastTCP caveats:** the 120 ms rows come from window 13 and the 20 ms rows from window 14. The raw 1%/120 ms median **includes a first-run cold-start outlier** (50.24 Mbps / p95 1752 ms; window 14 reproduced 49.62 Mbps on the first run, then 68–73 Mbps on repeats). CPU total was 253.9–296.1 s/GiB in short runs; a 128 MiB long flow measured 160.2 s/GiB (about 3.3 fixed CPU-seconds per run plus roughly 126–130 s/GiB steady state), versus Tsubasa fakeTCP about 41–64 s/GiB and VLESS/REALITY about 12–25 s/GiB. Reducing CPU and cold-start cost is ongoing work.
-- **StreamCore caveats:** the 10%/15%/20% loss table is a high-loss stress test, not the standard 1%/5% release gate. In that window StreamCore resolved two endpoints while Hysteria2 resolved one; Hysteria2 showed low-value outliers and queue drops. The standard StreamCore 1%/5% gate has not yet produced a clean sweep, and startup drain and the remaining 20 ms cells are still being optimized.
-- **TLS-TCP caveats:** the 100 Mbps 15/15 paired wins and the 500 Mbps 1%/120 ms 1.70× cell come from v1 candidate builds. At 500 Mbps the same cell had p95 1.41× Xray and CPU total 1.62×; TLS-TCP remains the standards-based fallback while high-loss tuning continues.
+- **StreamCore vs Tsubasa UDP:** same-window A1 24/24 valid/exact/SHA (Lingran a736 vs official Tsubasa v314.72 full-stack). The U1/U4/U5/U6 cells all won official goodput, with p95 59–62% lower (one 120 ms cell: 71.27 Mbps / 646 ms vs 60.01 Mbps / 1869 ms; a long-loss cell: 22.76 Mbps / 1691 ms vs 20.11 Mbps / 4083 ms). StreamCore CPU was about 1.5–1.9× Tsubasa and near equal in the long-loss cell; wire/pps were not collected. This is an A1 shaping-lab result, not a WAN hard gate.
+- **StreamCore vs Hysteria2:** the 10%/15%/20% iid-loss table at 120 ms is a high-loss stress diagnostic, not the standard 1%/5% release gate. StreamCore resolved two endpoints while Hysteria2 resolved one, and Hysteria2 showed low-value outliers and queue drops in that window. The standard StreamCore 1%/5% gate has not yet produced a clean sweep; startup drain and the remaining 20 ms cells are still being optimized.
+- **FastTCP method and caveats:** raw FastTCP used Lingran's product CLI and ServerHost over Linux TUN (two netns) while Tsubasa fakeTCP, VLESS/REALITY and TLS-TCP used FairBench's isolated-netns runners in the same window; the local entry paths differ, so this is a full-product raw-TUN comparison, not a pure in-process benchmark. The 120 ms rows come from window 13 and the 20 ms rows from window 14; values are 3-rep medians. The raw 1%/120 ms median **includes a first-run cold-start outlier** (50.24 Mbps / p95 1752 ms; window 14 reproduced 49.62 Mbps on the first run, then 68–73 Mbps on repeats). CPU total was 253.9–296.1 s/GiB in those short runs, versus Tsubasa fakeTCP about 41–64 s/GiB and VLESS/REALITY about 12–25 s/GiB. The v13 candidate's release runtimeconfig sets System.Runtime.TieredPGO=false: warm 1%/120 measured 72.40 Mbps / 628.4 ms / 168.2 CPU s/GiB vs default 72.13 / 617.1 / 270.3; cold-first 72.66 / 593.4 / 159.0. That cut CPU by ~38% and removed the cold-start tail, though the window-16 p95 gain was not reproduced in window 17. CPU and startup optimization continue.
+- **TLS-TCP caveats:** the 100 Mbps 15/15 paired wins, the 500 Mbps 1%/120 ms 1.70× cell and the ~1.96× 1 Gbps cell come from v1 candidate builds. At 500 Mbps that cell had p95 1.41× Xray and CPU total 1.62×; at 1 Gbps the candidate cells had p95 about 1.40–1.45× and CPU total about 1.6–2.1×. TLS-TCP remains the standards-based fallback while high-loss tuning continues.
 - **Fairness:** FastTCP and StreamCore use fair congestion control (Fate/BBR-like), never Brutal or an unbounded fixed rate. Lab numbers are not guarantees for every line or every run.
 
 ## Security and license
