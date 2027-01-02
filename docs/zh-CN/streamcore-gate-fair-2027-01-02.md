@@ -186,3 +186,54 @@ $DOT <ROOT>/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape ud
 
 - 准备阶段 §6 的“未运行任何 A1 矩阵”在本节执行后更新为：W1 已执行 44 runs（F r3 因 cutoff 缺失），W2/W3 仍未执行；硬门结论仍按 W1 实测：E 胜、D/F 未胜，B 为 0% 参考。
 - 未修改产品代码或 FairBench 评分逻辑；仅新增本次实测记录、逐行 CSV/分组 JSON 与归档。
+
+
+## 8. 收尾短窗（2027-01-02，GO 11:31:58Z）：Xray 阻塞、routed 冒烟、W1 F r3 补齐
+
+> 状态：**短窗 11:34:58Z 清理核验完成（3m00s，≤6min）；W1 48/48 runs 完整有效 exact/SHA；routed 冒烟已成功并清理；Xray 因 pinned cache 版本/哈希不匹配明确 BLOCKED，未执行。** 远端用 nohup 后台执行并轮询，未再发生工具超时打断清理。
+
+### 8.1 Xray pinned cache 核实（BLOCKED）
+
+- /tmp/perf-fair-r5-final-20270101/benchroot/vendor/xray/linux-arm64/xray：size 34,144,380，SHA-256 8c93d7893cbd54510232fa30c3e0a53282b1b531bc949f077976f86ee473bd42，xray version = Xray 26.12.22 (Xray, Penetrates Everything.) cb0b20e (go1.27.5 linux/arm64)。
+- 备用 cache /tmp/perf-fair-r5-cand-20270101/benchroot/vendor/xray/linux-arm64/xray 同为上述 SHA（v26.12.22）；pinned archive .../vendor/xray/archives/Xray-linux-arm64-v8a.zip SHA-256 8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6，不同于 README 期望的 v26.12.31 linux-arm64 二进制 SHA baa3c10832fd2c53b7a0c113c7130c3db373b7b1b9804bef9f82159cd9e76673（34,406,524 bytes）。
+- 结论：pinned cache 实际是旧版本 **v26.12.22**，不是文档期望的 v26.12.31；**Xray 被禁止且未执行，记录为 BLOCKED_SKIPPED**。证据在 w1fix-extracted/out/xray-provenance.txt。
+
+### 8.2 routed tc-netem + veth/NAT/hosts 最小 smoke（成功）
+
+- 使用 sudo -n 运行 candidate42 platform runner，参数 --transport-shape tcp-netem --netem-routed --netem-resolve-host www.microsoft.com --bytes-mib 4 --warmup-mib 1 --seed 1 --rtt-ms 20 --loss-pct 0 --mbps 100 --queue-kib 1024 --timeout-seconds 30（不涉及 Xray 二进制）。
+- 结果：SMOKE_RC=0，JSON valid=true、result.bytesExact=true、sha256Match=true，官方 goodput 56.630Mbps、p95 349.01ms、CPU total 122.28s/GiB；原始 JSON netem.Topology = routed-veth-nat（注意 JSON 字段为 PascalCase：Topology/Netns/Limitation），Netns=lfair-09ce9645，TeardownError=null，QdiscShowAfterTeardown=qdisc noqueue 0: root refcnt 2；Limitation 明确记录 veth 外部握手不经 tc 整形，只有 loopback 代理端口 payload 被整形。
+- 清理核验：smoke 后 ip_forward=1、ip netns list 空、无 lfh*/lfair* veth、iptables -t nat -S POSTROUTING 无 192.0.2.2/lfh 残留；netem.log 显示 tc qdisc del dev lo root 后恢复 qdisc noqueue。证据：w1fix-extracted/out/routed-smoke-check.txt、smoke-routed-platform.stdout、routed-platform.json、runs/smoke-routed-platform/netem.log。
+- 说明：脚本内检查用的小写 d.netem.topology 打印成 None 是检查脚本字段大小写错误；原始 JSON 实际为 netem.Topology=routed-veth-nat（已复核 raw/上述字段）。外部公网 NAT/DNS 路径本身仍仅由 veth+NAT+hosts 配置成功与 runner 正常完成间接验证，未运行 Xray REALITY 验证外部握手。
+
+### 8.3 W1 F(20ms/5%) r3 补齐（4 runs）
+
+| label | official Mbps | post | tail | p95 ms | drain s | CPU total s/GiB | CPU endpoint | wire/app | qDrop | endpoints | valid/exact/SHA |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| W1_F_hy_multi_r3 | 84.305 | 96.286 | 95.543 | 391.1 | 0.297 | 188.65 | 92.16 | 1.0898 | 0 | 1 | 通过 |
+| W1_F_hy_single_r3 | 81.088 | 91.229 | 203.617 | 1586.7 | 0.276 | 78.44 | 38.83 | 1.0904 | 0 | 1 | 通过 |
+| W1_F_candidate42_r3 | 80.793 | 97.409 | 98.345 | 449.3 | 0.425 | 195.03 | 101.55 | 1.0971 | 0 | 2 | 通过 |
+| W1_F_cab62_r3 | 82.103 | 97.156 | 97.583 | 456.9 | 0.380 | 186.50 | 90.03 | 1.0967 | 0 | 2 | 通过 |
+
+- **异常记录**：W1_F_hy_single_r3 虽 valid/exact/SHA 全通过，但 tail=203.617Mbps（>100Mbps 线速）、p95=1586.7ms、CPU total=78.44s/GiB，明显偏离同臂 r1/r2（official 82.656/85.144、p95 389.4/405.9、CPU 202.50/179.24）；保留原始行不剔除，不能拿该行 tail/CPU 作正常性能证据；可能为瞬时系统停顿/测量伪影，原因未确定。
+
+### 8.4 W1 最终结果（48/48 valid/exact/SHA；B/D/E 各臂 n=3、F 补齐后各臂 n=3）
+
+- 原始合并指标：W1-final-rows.csv（48 行）、W1-final-groups.json；原始 JSON 分两包：主包 streamcore-gate-fair-w1-20270102-results.tar.gz（44 runs）+ 本窗 streamcore-gate-fair-w1fix-20270102-results.tar.gz（4 runs）。
+- B/D/E 各格中位数与 §7.3 完全一致（无新变化）；F（n=3）更新如下：
+
+| F 20/5 arm | official Mbps | post | tail | p95 ms | drain s | CPU total s/GiB | CPU endpoint | wire/app | qDrop | endpoints |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| candidate42 | 80.793 | 97.409 | 98.345 | 444.0 | 0.415 | 195.03 | 100.69 | 1.0968 | 0 | 2 |
+| cab62 | 81.287 | 96.540 | 95.584 | 454.2 | 0.388 | 186.90 | 95.57 | 1.0962 | 0 | 2 |
+| hy_multi | 84.305 | 96.286 | 95.543 | 391.9 | 0.297 | 188.65 | 92.16 | 1.0908 | 0 | 1 |
+| hy_single | 82.656 | 93.441 | 96.934 | 405.9 | 0.281 | 179.24 | 87.47 | 1.0907 | 0 | 1 |
+
+- 最终 candidate42 / hy_multi 官方中位数比：B 0.9882、D **0.9572 (95.72%)**、E **1.1892 (118.92%)**、F **0.9583 (95.83%)**；F p95 444.0 vs 391.9ms（+13.3%）、CPU total 195.03 vs188.65（+3.4%）、wire 1.0968 vs1.0908；D p95 +3.6%；E 胜；B 为 0% 参考。candidate42 / cab62 官方比 B 0.9984 / D 1.0060 / E 0.9775 / F 0.9939。硬门结论仍：**D/F 未过，E 胜，B 参考**。
+- HY multi/single 官方中位数差 B -0.009%、D +0.144%、E +0.638%、F +1.994%（F 受 hy_single r3 异常值影响；两侧实际仍均只有 1 个端点，basic multiEndpoint 只控制 shaper 策略）。
+
+### 8.5 短窗归档与清理
+
+- 本窗归档：streamcore-gate-fair-w1fix-20270102-results.tar.gz，52804 bytes，SHA-256 12DC54AF1CB3BFE3C47AC21CEB1DF6D01C8B285D7F634C7F756E9973B3A3D0E9；解压 w1fix-extracted/out/。
+- 时间线：GO 11:31:58Z；脚本 nohup 启动 11:33:37Z；smoke 11:33:45Z；F r3 运行 11:33:45–11:34:08Z；脚本自身归档 11:34:08Z（因 smoke 产生 root 所有文件，非 sudo 的 rm -rf 失败，root 仍存在）；手工 sudo rm -rf 自有 root 并最终核验 11:34:58Z（3m00s，≤6min）：NO_OWN_REMOTE_FILES、ROOT_GONE、ip_forward=1、netns/veth/NAT 全空、无自有进程、根盘68GB。**CLEANUP_OK**；工具未超时打断。
+- 下一窗仍需：确认/获取官方 v26.12.31 Xray 二进制后再跑 Xray（当前 blocked）；W2/W3 长窗需 lead GO；本轮未改代码/评分逻辑，只补结果与记录。
+
