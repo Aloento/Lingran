@@ -365,6 +365,38 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void Fate_DrainWithoutDeliveryEstimateAppliesDiscountOnce()
+    {
+        var cfg = FateConfig(initialMbps: 100.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0;
+        c.OnRttSample(now = 1_000, 20_000);
+        for (int i = 0; i < 4 && c.State != RateControlState.Drain; i++)
+            c.OnRttSample(now += 10_000, 80_000);
+        Assert.Equal(RateControlState.Drain, c.State);
+        Assert.InRange(c.PacingRateBps, 79e6, 81e6);
+        double afterEntry = c.PacingRateBps;
+        // With no delivery estimate yet, six more drain rounds must not compound 0.8^N toward the floor.
+        for (int i = 0; i < 8; i++)
+        {
+            c.OnRttSample(now += 5_000, 80_000);
+            now += 45_000;
+            c.OnRound(now);
+            Assert.Equal(RateControlState.Drain, c.State);
+            Assert.InRange(c.PacingRateBps, afterEntry - 1.0, afterEntry + 1.0);
+        }
+        for (int i = 0; i < 50; i++) c.OnRttSample(now += 5_000, 20_000);
+        for (int i = 0; i < 4 && c.State == RateControlState.Drain; i++)
+        {
+            now += 10_000;
+            c.OnRound(now);
+        }
+        Assert.NotEqual(RateControlState.Drain, c.State);
+        Assert.True(c.PacingRateBps >= 75e6, $"drain collapsed pacing to {c.PacingRateBps / 1e6:F1} Mbps");
+    }
+
+    [Fact]
     public void Fate_DrainLossIsExcludedAndCollapsedEstimateRecovers()
     {
         var cfg = FateConfig();

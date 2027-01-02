@@ -620,7 +620,9 @@ internal sealed class FateRateController : IRateController
         _startupHoldUntilUs = 0;
         _startupPreviousReferenceBps = 0;
         _rttCongestedRounds = 0;
-        PacingRateBps = DrainRateBps();
+        PacingRateBps = DeliveredRateMaxBps > 0
+            ? DrainRateBps()
+            : Math.Max(PacingRateBps * _drainGain, _floorBps);
     }
 
     private double CruiseRateBps()
@@ -651,7 +653,12 @@ internal sealed class FateRateController : IRateController
 
     private double DrainRateBps()
     {
-        if (DeliveredRateMaxBps <= 0) return Math.Max(PacingRateBps * _drainGain, _floorBps);
+        // Before the first delivery estimate exists, apply the drain discount once when entering Drain and then
+        // hold that rate. Re-applying it every round compounded 0.8^N down to the floor during a long RTT stall,
+        // so a flow that briefly overshot a low-capacity link took seconds to climb back through Cruise probes.
+        // If the filter already has an estimate, DrainRateBps returns the same fixed estimate-based target each
+        // round (it does not compound), so holding is consistent with the estimated-drain path.
+        if (DeliveredRateMaxBps <= 0) return Math.Max(PacingRateBps, _floorBps);
         return Math.Max(DeliveredRateMaxBps * _drainGain, _floorBps);
     }
 }
