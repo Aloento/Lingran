@@ -395,4 +395,146 @@ public sealed class ReportSecurityTests
         Assert.Equal(0, sender.CurrentBaseParityRows);
         Assert.True(sender.AdaptiveLossEwma < 0.005, $"ewma={sender.AdaptiveLossEwma}");
     }
+
+    private static ProtocolConfig RepairPacingConfig(double initialLoss) => TestSupport.DirectConfig(
+        symbolBytes: 100, symbolCount: 8, baseRows: 1, extraRows: 0, repairMaxPerReport: 1,
+        repairBytesPerReport: 20 * 140, repairBytesPerSecond: 200 * 140, adaptiveInitialLoss: initialLoss);
+
+    private static ReportEntry Partial(uint blockId, ulong mask, byte receivedData) => new()
+    {
+        BlockId = blockId, DataCount = 8, ValidAppBytes = 800, DataMask = mask, ParityMask = 0,
+        ReceivedData = receivedData, ReceivedParity = 0,
+    };
+
+    [Fact]
+    public void LowRttHighLossKeepsLegacyRepairWatermark()
+    {
+        var cfg = RepairPacingConfig(0.20);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 800);
+        // 40 ms RTT sample -> HasRtt=true, MinRttUs=40ms; EWMA is already above .075 from config.
+        sender.ProcessReport(40_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry missingTwo = Partial(0, 0x7E, 6);
+        sender.ProcessReport(80_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, missingTwo));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(81_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        // Legacy repair watermark pacing: emitting the repair resets the base block watermark/timer, so a report
+        // 1 ms later is unsettled and requests no second symbol. The fixed path would queue the other missing symbol.
+        sender.ProcessReport(82_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, missingTwo));
+        Assert.Equal(0, sender.RepairQueueCount);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.Equal(0, sender.InvalidReports);
+    }
+
+    [Fact]
+    public void LowRttHighLossUsesLegacyShortInFlightRetryTimeout()
+    {
+        var cfg = RepairPacingConfig(0.20);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 800);
+        sender.ProcessReport(40_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry missingOne = Partial(0, 0x7F, 7);
+        sender.ProcessReport(80_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(81_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        uint repairSeq = batch.First(p => p.Kind == StreamCorePacketKind.RepairData).Seq;
+        // 32 ms after the repair was queued (~39 ms SRTT) exceeds the legacy 0.75*SRTT retry interval (29 ms) but is
+        // far below the full-RTT 1.25*SRTT+2*Report+30ms interval (~89 ms). The report echoes the repair seq, so the
+        // block watermark is covered and the timeout is the only difference; legacy must requeue the in-flight symbol.
+        sender.ProcessReport(112_000, BuildReport(cfg, receiverCtx, 3, repairSeq, repairSeq, 0, 0, 0, missingOne));
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.Equal(1, sender.RepairQueueCount);
+        Assert.Equal(0, sender.InvalidReports);
+    }
+
+    [Theory]
+    [InlineData(79_999L, 0.076, 0)] // just below 80ms MinRtt + high-loss EWMA -> legacy pacing
+    [InlineData(80_000L, 0.076, 1)] // 80ms is not < 80ms -> fixed pacing (watermark not reset)
+    [InlineData(40_000L, 0.075, 0)] // EWMA exactly at AdaptiveMidLossBelow -> legacy pacing
+    [InlineData(40_000L, 0.074, 1)] // EWMA just below threshold -> fixed pacing
+    [InlineData(40_000L, 0.02, 1)]  // default low loss -> fixed pacing
+    public void MinRttAndLossGateSelectsLegacyRepairPacing(long rttUs, double initialLoss, int expectedQueued)
+    {
+        var cfg = RepairPacingConfig(initialLoss);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 800);
+        sender.ProcessReport(rttUs, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry missingTwo = Partial(0, 0x7E, 6);
+        sender.ProcessReport(2 * rttUs, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, missingTwo));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(2 * rttUs + 1_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        // 1 ms after the repair: only the legacy watermark-reset path leaves the block unsettled and queues nothing.
+        sender.ProcessReport(2 * rttUs + 2_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, missingTwo));
+        Assert.Equal(expectedQueued, sender.RepairQueueCount);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.Equal(0, sender.InvalidReports);
+    }
+
+    [Theory]
+    [InlineData(0.20)] // high loss
+    [InlineData(0.02)] // low loss
+    public void HighRttUsesFullRttRepairPacingForBothLossRegimes(double initialLoss)
+    {
+        var cfg = RepairPacingConfig(initialLoss);
+        // Part 1: watermark stays anchored to the base block after a repair at 151 ms.
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 800);
+        sender.ProcessReport(120_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry missingTwo = Partial(0, 0x7E, 6);
+        sender.ProcessReport(150_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, missingTwo));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(151_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        sender.ProcessReport(152_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, missingTwo));
+        Assert.Equal(1, sender.RepairQueueCount); // second missing symbol queued: watermark was not reset
+        // Part 2: a 96 ms wait after queuing exceeds the old 0.75*SRTT (90 ms) but not the full-RTT interval (190 ms).
+        var (sender2, _, _, _, receiverCtx2, _, largest2) = ActiveSender(cfg, payloadBytes: 800);
+        sender2.ProcessReport(120_000, BuildReport(cfg, receiverCtx2, 1, largest2, largest2, 0, 0, 0));
+        ReportEntry missingOne = Partial(0, 0x7F, 7);
+        sender2.ProcessReport(150_000, BuildReport(cfg, receiverCtx2, 2, largest2, largest2, 0, 0, 0, missingOne));
+        Assert.Equal(1, sender2.RepairQueueCount);
+        var batch2 = new List<OutgoingPacket>();
+        sender2.CollectSendBatch(151_000, cfg.BurstPackets, batch2);
+        Assert.Equal(1, sender2.HarqRepairPacketsSent);
+        sender2.ProcessReport(246_000, BuildReport(cfg, receiverCtx2, 3, largest2, largest2, 0, 0, 0, missingOne));
+        Assert.Equal(0, sender2.RepairQueueCount);
+        Assert.Equal(1, sender2.HarqRepairPacketsSent);
+        Assert.True(sender2.RepairBytesReportLimited > 0);
+        Assert.Equal(0, sender.InvalidReports);
+        Assert.Equal(0, sender2.InvalidReports);
+    }
+
+    [Fact]
+    public void NoiseBeforeFirstRttSampleUsesFullRttRepairPacingEvenAtHighLoss()
+    {
+        var cfg = RepairPacingConfig(0.20);
+        // Part 1: no RTT sample (LargestPacketSeq=0). High loss alone must not select the legacy watermark path.
+        var (sender, _, _, _, receiverCtx, _, _) = ActiveSender(cfg, payloadBytes: 800);
+        ReportEntry missingTwo = Partial(0, 0x7E, 6);
+        sender.ProcessReport(60_000, BuildReport(cfg, receiverCtx, 1, 0, 0, 0, 0, 0, missingTwo));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(61_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        sender.ProcessReport(62_000, BuildReport(cfg, receiverCtx, 2, 0, 0, 0, 0, 0, missingTwo));
+        Assert.Equal(1, sender.RepairQueueCount); // fixed watermark: second missing symbol queued
+        Assert.True(sender.RttSampleCount == 0);
+        // Part 2: without an RTT sample the full-RTT timeout floor is 2*ReportInterval+30ms = 40 ms; 32 ms must not retry.
+        var (sender2, _, _, _, receiverCtx2, _, _) = ActiveSender(cfg, payloadBytes: 800);
+        ReportEntry missingOne = Partial(0, 0x7F, 7);
+        sender2.ProcessReport(60_000, BuildReport(cfg, receiverCtx2, 1, 0, 0, 0, 0, 0, missingOne));
+        Assert.Equal(1, sender2.RepairQueueCount);
+        var batch2 = new List<OutgoingPacket>();
+        sender2.CollectSendBatch(61_000, cfg.BurstPackets, batch2);
+        Assert.Equal(1, sender2.HarqRepairPacketsSent);
+        sender2.ProcessReport(92_000, BuildReport(cfg, receiverCtx2, 2, 0, 0, 0, 0, 0, missingOne));
+        Assert.Equal(0, sender2.RepairQueueCount);
+        Assert.Equal(1, sender2.HarqRepairPacketsSent);
+        Assert.True(sender2.RepairBytesReportLimited > 0);
+        Assert.Equal(0, sender.InvalidReports);
+        Assert.Equal(0, sender2.InvalidReports);
+    }
 }

@@ -192,6 +192,11 @@ internal sealed class StreamSender
     public long FlowWindowBlockedCount => _flowWindowBlockedCount;
     public int CurrentBaseParityRows => _adaptiveBaseRows;
     public double AdaptiveLossEwma => _adaptiveLossEwma;
+    // On confirmed low-RTT high-loss paths keep the legacy repair pacing (watermark updates and the 0.75*SRTT
+    // retry interval); on other paths use the fixed edffa355 behavior. Minimum RTT is stable across congestion
+    // bursts and HasRtt prevents classifying a high-RTT path before its first RTT sample arrives.
+    private bool UseLegacyLowRttHighLossRepairPacing => _controller is FateRateController fate
+        && fate.HasRtt && fate.MinRttUs > 0 && fate.MinRttUs < 80_000 && _adaptiveLossEwma >= _cfg.AdaptiveMidLossBelow;
     public long BlocksSealedWithZeroParity => _blocksSealedWithZeroParity;
     public long BlocksSealed => _blocksSealed;
     public long BlocksSealedPartial => _blocksSealedPartial;
@@ -265,7 +270,8 @@ internal sealed class StreamSender
                 }
                 _tokensBytes -= _cfg.PacketWireBytes;
                 uint seq = ++_packetSeq;
-                RecordSent(repairSlot, seq, nowUs, updateBlockWatermark: false);
+                bool legacyRepairPacing = UseLegacyLowRttHighLossRepairPacing;
+                RecordSent(repairSlot, seq, nowUs, updateBlockWatermark: legacyRepairPacing);
                 if (item.IsData) _harqRepairPacketsSent++;
                 else
                 {
@@ -783,9 +789,13 @@ internal sealed class StreamSender
         }
         int repairs = 0;
         // A RepairData symbol needs one full RTT plus report-timer slack to be reflected in a receiver report.
-        // 0.75*SRTT declared in-flight repairs lost before their receipt could be reported, re-clearing
-        // HarqInFlightMask and re-sending whole missing sets (observed as hundreds of redundant HARQ copies).
-        long repairIntervalUs = Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 1250.0) + 2L * _cfg.ReportIntervalMs * 1000L + 30_000L);
+        // On high-RTT paths the old 0.75*SRTT timeout declared in-flight repairs lost before their receipt could be
+        // reported, re-clearing HarqInFlightMask and re-sending whole missing sets. On a confirmed low-RTT high-loss
+        // path, removing the settle guard under the full product repair budget instead causes a repair burst and
+        // lower goodput, so keep both legacy pacing behaviors there.
+        long repairIntervalUs = UseLegacyLowRttHighLossRepairPacing
+            ? Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 750.0))
+            : Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 1250.0) + 2L * _cfg.ReportIntervalMs * 1000L + 30_000L);
         if (entries > 0)
         {
             if (DiagnosticRepairTrace && nowUs - _lastRepairTraceUs >= 100_000)
