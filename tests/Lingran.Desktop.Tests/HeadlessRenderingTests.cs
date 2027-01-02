@@ -10,6 +10,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Lingran.Desktop.Core.State;
 using Lingran.Desktop.Core.ViewModels;
+using Lingran.Desktop.Runtime;
 
 namespace Lingran.Desktop.Tests;
 
@@ -60,6 +61,7 @@ public sealed class HeadlessRenderingTests
         Assert.NotEqual(light, contrast);
         Assert.NotEqual(dark, contrast);
 
+        string? insightsLight = null;
         foreach ((string name, AppSection section) in new (string, AppSection)[]
                  {
                      ("network-light", AppSection.Network),
@@ -70,8 +72,21 @@ public sealed class HeadlessRenderingTests
                      ("insights-light", AppSection.Insights),
                  })
         {
-            await CaptureAsync(session, name, AppThemePreference.Light, section, output);
+            string hash = await CaptureAsync(session, name, AppThemePreference.Light, section, output);
+            if (section == AppSection.Insights)
+                insightsLight = hash;
         }
+
+        string dashboardTraffic = await CaptureAsync(session, "dashboard-traffic-light", AppThemePreference.Light,
+            AppSection.Dashboard, output, snapshot: TrafficTestFixtures.ConnectedTrafficSnapshot());
+        string dashboardZeroTraffic = await CaptureAsync(session, "dashboard-zero-traffic-light", AppThemePreference.Light,
+            AppSection.Dashboard, output, snapshot: TrafficTestFixtures.ConnectedZeroTrafficSnapshot());
+        string insightsTraffic = await CaptureAsync(session, "insights-traffic-light", AppThemePreference.Light,
+            AppSection.Insights, output, snapshot: TrafficTestFixtures.ConnectedTrafficSnapshot());
+        Assert.NotEqual(light, dashboardTraffic);
+        Assert.NotEqual(dashboardTraffic, dashboardZeroTraffic);
+        Assert.NotNull(insightsLight);
+        Assert.NotEqual(insightsLight, insightsTraffic);
 
         await CaptureAsync(session, "settings-contrast", AppThemePreference.HighContrast, AppSection.Settings, output);
         await CaptureAsync(
@@ -116,11 +131,14 @@ public sealed class HeadlessRenderingTests
         AppSection section,
         string? output,
         Action<MainWindowViewModel>? configure = null,
-        string? bringIntoViewAutomationId = null)
+        string? bringIntoViewAutomationId = null,
+        DesktopRuntimeSnapshot? snapshot = null)
     {
         return await session.Dispatch(async () =>
         {
-            ShellHarness harness = DesktopFixtures.CreateShell();
+            ShellHarness harness = snapshot is null
+                ? DesktopFixtures.CreateShell()
+                : TrafficTestFixtures.CreateShellWithRuntime(new TrafficRuntimeService(snapshot));
             MainWindowViewModel viewModel = harness.ViewModel;
             viewModel.SelectedItem = viewModel.NavigationItems.Single(item => item.Section == section);
             viewModel.Appearance.SetPreference(preference);

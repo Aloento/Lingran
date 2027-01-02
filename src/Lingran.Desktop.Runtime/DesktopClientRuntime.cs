@@ -22,6 +22,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
         new DesktopRuntimeDiagnostic("desktop_runtime.connection_lost", "$", "No connected TLS 1.3 exit remains; the connected state was cleared."));
 
     private readonly TimeProvider _timeProvider;
+    private readonly DesktopRuntimeTrafficSampler _trafficSampler;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _sync = new();
     private readonly TaskCompletionSource _disposeCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -33,9 +34,10 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
     private long _logSequence;
     private int _disposed;
 
-    public DesktopClientRuntime(TimeProvider? timeProvider = null)
+    public DesktopClientRuntime(TimeProvider? timeProvider = null, TimeSpan? trafficWindow = null)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _trafficSampler = new DesktopRuntimeTrafficSampler(_timeProvider, trafficWindow);
         DateTimeOffset now = _timeProvider.GetUtcNow();
         _snapshot = new DesktopRuntimeSnapshot
         {
@@ -232,6 +234,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxy = null,
                     Exits = [],
                     LocalProxyActiveConnections = null,
+                    Traffic = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
                 };
@@ -322,6 +325,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 }
 
                 _composition = composition;
+                _trafficSampler.Reset();
+                DesktopRuntimeTrafficSnapshot initialTraffic = _trafficSampler.Observe(composition.Host.CaptureTraffic());
                 DateTimeOffset now = _timeProvider.GetUtcNow();
                 DesktopRuntimeCarrier? activeCarrier = exits
                     .Where(static exit => exit.State == DesktopRuntimeExitState.Connected)
@@ -339,6 +344,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxy = local,
                     Exits = exits,
                     LocalProxyActiveConnections = status.ActiveConnections,
+                    Traffic = initialTraffic,
                 };
                 connected = WithLog(connected, DesktopRuntimeLogLevel.Information,
                     "desktop_runtime.connected", "Connected via " + (activeCarrier?.Name ?? "the active carrier") + " over TLS 1.3.");
@@ -395,6 +401,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxy = null,
                     Exits = [],
                     LocalProxyActiveConnections = null,
+                    Traffic = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
                 };
@@ -431,6 +438,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxy = null,
                     Exits = [],
                     LocalProxyActiveConnections = null,
+                    Traffic = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
                 };
@@ -450,6 +458,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 LocalProxy = null,
                 Exits = [],
                 LocalProxyActiveConnections = null,
+                Traffic = null,
                 ConnectedAtUtc = null,
                 Uptime = null,
             };
@@ -477,10 +486,12 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 return;
             ClientHostStatus status;
             ExitHealthSnapshot health;
+            ClientHostTrafficSnapshot trafficCounters;
             try
             {
                 status = _composition.Host.Status;
                 health = _composition.Host.CaptureExitHealth();
+                trafficCounters = _composition.Host.CaptureTraffic();
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
@@ -489,6 +500,9 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             DesktopRuntimeLocalProxy? local = MapLocalProxy(status.LocalProxyEndPoint);
             IReadOnlyList<DesktopRuntimeExitSnapshot> exits = MapExits(status, health);
             (DesktopRuntimeState state, DesktopRuntimeCarrier? carrier) = AssessConnection(status.State, local, exits);
+            DesktopRuntimeTrafficSnapshot? traffic = state == DesktopRuntimeState.Connected
+                ? _trafficSampler.Observe(trafficCounters)
+                : null;
             DesktopRuntimeError? error = state == DesktopRuntimeState.Connected ? null : ConnectionLostError;
             DateTimeOffset now = _timeProvider.GetUtcNow();
             bool changedState = state != _snapshot.State;
@@ -498,6 +512,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             if (!changedState
                 && ExitsEqual(_snapshot.Exits, exits)
                 && _snapshot.LocalProxyActiveConnections == status.ActiveConnections
+                && TrafficEqual(_snapshot.Traffic, traffic)
                 && Equals(_snapshot.LocalProxy, local)
                 && Equals(_snapshot.Carrier, carrier)
                 && Equals(_snapshot.Error, error)
@@ -511,6 +526,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 StateChangedAtUtc = changedState ? now : _snapshot.StateChangedAtUtc,
                 Exits = exits,
                 LocalProxyActiveConnections = status.ActiveConnections,
+                Traffic = traffic,
                 LocalProxy = local,
                 Carrier = carrier,
                 Error = error,
@@ -601,6 +617,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxy = null,
                     Exits = [],
                     LocalProxyActiveConnections = null,
+                    Traffic = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
                 };
@@ -645,6 +662,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxy = null,
                     Exits = [],
                     LocalProxyActiveConnections = null,
+                    Traffic = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
                 };
@@ -683,6 +701,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             LocalProxy = null,
             Exits = [],
             LocalProxyActiveConnections = null,
+            Traffic = null,
             ConnectedAtUtc = null,
             Uptime = null,
         };
@@ -710,6 +729,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             LocalProxy = null,
             Exits = [],
             LocalProxyActiveConnections = null,
+            Traffic = null,
             ConnectedAtUtc = null,
             Uptime = null,
         };
@@ -741,6 +761,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             LocalProxy = null,
             Exits = [],
             LocalProxyActiveConnections = null,
+            Traffic = null,
             ConnectedAtUtc = null,
             Uptime = null,
         };
@@ -768,6 +789,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             LocalProxy = null,
             Exits = [],
             LocalProxyActiveConnections = null,
+            Traffic = null,
             ConnectedAtUtc = null,
             Uptime = null,
         };
@@ -801,6 +823,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxy = null,
                     Exits = [],
                     LocalProxyActiveConnections = null,
+                    Traffic = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
                 };
@@ -832,6 +855,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxy = null,
                     Exits = [],
                     LocalProxyActiveConnections = null,
+                    Traffic = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
                 });
@@ -902,6 +926,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
     private void Publish(DesktopRuntimeSnapshot next)
     {
         DateTimeOffset now = _timeProvider.GetUtcNow();
+        if (next.Traffic is null)
+            _trafficSampler.Reset();
         Action<DesktopRuntimeSnapshot>? handlers;
         lock (_sync)
         {
@@ -1017,6 +1043,37 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 || a.Health != b.Health
                 || !Equals(a.Carrier, b.Carrier)
                 || a.ObservedAtUtc != b.ObservedAtUtc)
+                return false;
+        }
+        return true;
+    }
+
+    private static bool TrafficEqual(DesktopRuntimeTrafficSnapshot? left, DesktopRuntimeTrafficSnapshot? right)
+    {
+        if (ReferenceEquals(left, right))
+            return true;
+        if (left is null || right is null)
+            return false;
+        if (left.UploadedBytes != right.UploadedBytes
+            || left.DownloadedBytes != right.DownloadedBytes
+            || !left.UploadBytesPerSecond.Equals(right.UploadBytesPerSecond)
+            || !left.DownloadBytesPerSecond.Equals(right.DownloadBytesPerSecond)
+            || left.ActiveFlows != right.ActiveFlows
+            || left.TotalConnections != right.TotalConnections
+            || left.Window != right.Window
+            || left.Nodes.Count != right.Nodes.Count)
+            return false;
+        for (int index = 0; index < left.Nodes.Count; index++)
+        {
+            DesktopRuntimeNodeTrafficSnapshot a = left.Nodes[index];
+            DesktopRuntimeNodeTrafficSnapshot b = right.Nodes[index];
+            if (!string.Equals(a.NodeId, b.NodeId, StringComparison.Ordinal)
+                || a.UploadedBytes != b.UploadedBytes
+                || a.DownloadedBytes != b.DownloadedBytes
+                || !a.UploadBytesPerSecond.Equals(b.UploadBytesPerSecond)
+                || !a.DownloadBytesPerSecond.Equals(b.DownloadBytesPerSecond)
+                || a.ActiveFlows != b.ActiveFlows
+                || a.TotalConnections != b.TotalConnections)
                 return false;
         }
         return true;

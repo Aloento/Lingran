@@ -64,6 +64,18 @@ Omitting `quicStream` selects `streamCoreV1` with `tcpFallback` defaulting to `t
 
 `localProxy.bind` must be a loopback IP literal (default `127.0.0.1`); `localProxy.port` defaults to 7890. The client is not a LAN-sharing proxy. Applications can use it as an HTTP proxy (CONNECT) or SOCKS5 proxy. SOCKS5 UDP ASSOCIATE is unavailable in the current TCP-only profiles and fails closed; TCP is unaffected.
 
+## Desktop traffic metrics
+
+The desktop runtime measures TCP flows that pass through its loopback proxy entry. Dashboard and Insights show these counters; the CLI, TUN, L3 and mobile hosts do not report them.
+
+- **Uploaded** counts TCP payload bytes written to the selected exit (client → exit). **Downloaded** counts TCP payload bytes read from the exit (exit → client). The counters exclude proxy handshakes, carrier framing, TLS records and other wire overhead, and they do not include UDP.
+- **Active flows** is the number of TCP flows returned by the local host that have not been disposed yet. **Total connections** is the number of flows opened during the current connection. A flow that fails to open is not counted.
+- **Current speed** averages the change in byte counters over a 3-second sliding window. The desktop UI refreshes it about once per second; after 3 seconds without new bytes it drops to zero. Disconnecting clears speed, totals and node rows, and a new connection starts from zero.
+- **Per-node totals** attribute each flow to the exit node selected when that flow opened. Changing nodes does not move an open flow, and later health or selector changes do not rewrite earlier bytes.
+- Counters live in memory for the active ClientHost instance and cover only the desktop runtime's own loopback entry, not traffic sent directly to another proxy or an OS-level capture. Latency, per-host or per-process attribution, and carrier connection counts are not measured.
+
+Values use binary units (1 KiB = 1024 B). Zero means no measured TCP payload, not missing data.
+
 ## Nodes
 
 | Field | Rules |

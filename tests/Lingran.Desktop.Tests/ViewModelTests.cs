@@ -55,7 +55,7 @@ public sealed class MainWindowViewModelTests
 
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
         Assert.Contains("Local proxy runtime only", viewModel.HostBanner);
-        Assert.Contains("traffic metrics are not measured", viewModel.SliceNote);
+        Assert.Contains("measured TCP traffic", viewModel.SliceNote);
         Assert.Equal("Not connected", viewModel.Dashboard.ConnectionState);
         Assert.Equal(shell.Text["runtime.detail.idle"], viewModel.Dashboard.ConnectionDetail);
         Assert.Equal(shell.Text["runtime.state.idle"], viewModel.ConnectionStateText);
@@ -150,9 +150,11 @@ public sealed class MainWindowViewModelTests
         Assert.False(viewModel.Network.HasValidatedConfiguration);
         Assert.False(viewModel.Policy.HasValidatedConfiguration);
         Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[0].Value);
-        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[1].Value);
-        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[2].Value);
-        Assert.Equal(shell.Text["common.notMeasuredPermanently"], viewModel.Dashboard.Metrics[3].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[1].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[2].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[5].Value);
+        Assert.Equal(6, viewModel.Dashboard.Metrics.Count);
+        Assert.DoesNotContain(viewModel.Dashboard.Metrics, item => item.Value is "Not measured" or "未测量");
 
         viewModel.Settings.EditorText = DesktopFixtures.ClientJson;
         viewModel.Settings.ValidateCommand.Execute(null);
@@ -175,9 +177,10 @@ public sealed class MainWindowViewModelTests
             string.Join("\n", viewModel.Network.ConfigSections.Select(section => section.Title + section.Body));
         Assert.DoesNotContain(DesktopFixtures.CredentialHandle, rendered);
         Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[0].Value);
-        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[1].Value);
-        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[2].Value);
-        Assert.Equal(shell.Text["common.notMeasuredPermanently"], viewModel.Dashboard.Metrics[3].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[1].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[2].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[5].Value);
+        Assert.Equal(6, viewModel.Dashboard.Metrics.Count);
     }
 }
 
@@ -712,7 +715,7 @@ public sealed class ToolsAndOtherPagesTests
         });
         Assert.Equal(text["insights.noFake"], viewModel.Insights.NoFake);
         Assert.False(string.IsNullOrWhiteSpace(viewModel.Insights.Privacy));
-        Assert.Contains("Nothing on this page is simulated", viewModel.Insights.NoFake);
+        Assert.Contains("real ClientHost relay", viewModel.Insights.NoFake);
     }
 }
 

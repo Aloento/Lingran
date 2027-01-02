@@ -53,5 +53,5 @@ TLS-TCP（包括 StreamCore 回退）宣告并要求标准 HTTPS ALPN `h2`；UDP
 ## 传输限制
 
 - StreamCoreV1、T1、http3Exit 与 FastTCP raw 仅支持 TCP 出口；SOCKS5 UDP ASSOCIATE 失败关闭。QUIC-L3/1 在其独立显式模式中承载 IPv4/IPv6 原始 IP。
-- 没有直连回退、开放中继、出口侧 DNS 解析、QUIC DATAGRAM 出口、0-RTT、HTTP/2 回退、WebTransport 或流量/速度测量。
+- 没有直连回退、开放中继、出口侧 DNS 解析、QUIC DATAGRAM 出口、0-RTT、HTTP/2 回退或 WebTransport。流量与速度计数仅覆盖经桌面运行时回环入口转发的 TCP 载荷（见[桌面流量统计](client.md#桌面流量统计)）；CLI、TUN、L3 与移动端宿主不报告这些计数。
 - FastTCP raw、Windows TUN、Linux GSO/GRO 与 L3 需要显式配置，并在所述场景下由操作者提供驱动或权限。

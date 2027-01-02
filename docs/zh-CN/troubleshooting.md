@@ -48,6 +48,7 @@ Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-
 - **UDP ASSOCIATE 不可用：** 当前没有任何配置承载 UDP 出口。只有直连出口声明 UDP 时才接受 SOCKS5 UDP ASSOCIATE，因此 `streamCoreV1`、T1 与 `http3Exit` 都会失败关闭；请使用 TCP CONNECT。
 - **UDP 主路径失败：** 默认 `streamCoreV1` 要求 UDP 就绪且端口可达。如果 UDP 不可用或失联，在启用回退（默认）时新流会切到同端口 T1；已有流不迁移，失败的 Open 不重放。禁用回退时，请修复 UDP 防火墙/端口。
 - **未知或不支持的 profile 被拒绝：** 使用 `streamCoreV1`、`tlsTcpV1` 或 `http3Exit`，并移除不属于所选配置的字段。见[协议与模式](protocols.md)。
+- **桌面流量一直为 0 B 或速度归零：** 计数只覆盖经桌面运行时回环入口转发的 TCP 载荷，速度按最近 3 秒平均。请确认应用使用界面显示的本地代理端点；空闲时速度降为 0 B/s，断开后计数清空。不统计 UDP、CLI/TUN/L3 宿主以及直接发往其他代理的流量，也不测量延迟。
 
 ## TUN、系统代理与调优
 

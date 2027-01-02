@@ -48,6 +48,7 @@ See [Server configuration](server.md) and [Quick start](quick-start.md). ServerH
 - **UDP ASSOCIATE unavailable:** no current profile carries UDP exits. SOCKS5 UDP ASSOCIATE is accepted only when a direct exit advertises UDP, so it fails closed for `streamCoreV1`, T1 and `http3Exit`; use TCP CONNECT.
 - **UDP primary fails:** default `streamCoreV1` requires UDP readiness and a reachable UDP port. If UDP is unavailable or lost, new flows move to same-port T1 when fallback is enabled (the default); existing flows are not migrated and failed Opens are not replayed. Without fallback, fix the UDP firewall/port.
 - **Unknown or unsupported profile rejected:** use `streamCoreV1`, `tlsTcpV1` or `http3Exit`, and remove fields that do not belong to the chosen profile. See [Protocols and modes](protocols.md).
+- **Desktop traffic stays at 0 B or speed drops to zero:** counters cover only TCP payload forwarded through the desktop runtime's loopback entry, and speed is averaged over the last 3 seconds. Confirm applications use the local proxy endpoint shown in the app; idle speeds fall to 0 B/s, and disconnecting clears the counters. UDP, CLI/TUN/L3 hosts and traffic sent directly to another proxy are not counted, and latency is not measured.
 
 ## TUN, system proxy, and tuning
 

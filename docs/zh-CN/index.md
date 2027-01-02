@@ -12,6 +12,7 @@ Lingran 是为高丢包、不稳定网络链路优化的全能 C# L3 代理。�
 | 从零运行服务端与客户端 | [快速开始](quick-start.md) |
 | 配置出口服务器、证书、令牌与服务管理 | [服务器配置](server.md) |
 | 配置本地代理、节点、池、策略、DNS 与调优 | [客户端配置](client.md) |
+| 查看桌面流量统计包含哪些内容 | [桌面流量统计](client.md#桌面流量统计) |
 | 选择 StreamCoreV1 + T1 回退、T1、FastTCP、HTTP/3 cover 或 L3 | [协议与模式](protocols.md) |
 | 查询命令、参数、默认值与退出码 | [CLI 参考](cli.md) |
 | 配置 QUIC-L3/1 原始 IP 宿主 | [QUIC-L3/1 宿主](l3-host.md) |

@@ -12,6 +12,7 @@ Lingran is a full-featured C# L3 proxy optimized for high-loss and unstable netw
 | Run a server and client from scratch | [Quick start](quick-start.md) |
 | Configure the exit server, certificates, tokens and service management | [Server configuration](server.md) |
 | Configure the local proxy, nodes, pools, policy, DNS and tuning | [Client configuration](client.md) |
+| See what desktop traffic metrics include | [Desktop traffic metrics](client.md#desktop-traffic-metrics) |
 | Choose StreamCoreV1 + T1 fallback, T1, FastTCP, HTTP/3 cover or L3 | [Protocols and modes](protocols.md) |
 | Look up commands, flags, defaults and exit codes | [CLI reference](cli.md) |
 | Configure the QUIC-L3/1 raw-IP host | [QUIC-L3/1 host](l3-host.md) |
