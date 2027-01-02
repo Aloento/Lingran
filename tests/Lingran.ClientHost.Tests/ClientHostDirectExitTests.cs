@@ -290,6 +290,35 @@ public sealed class ClientHostDirectExitTests
     }
 
     [Fact]
+    public async Task Tun_dispatch_opens_an_entry_flow_for_numeric_ipv6_tcp_and_echoes_bytes()
+    {
+        await using HostBuild build = await ClientHostTestData.CreateHostAsync();
+        await build.Host.StartAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        CancellationToken cancellationToken = timeout.Token;
+        var source = new IPEndPoint(IPAddress.Parse("fd00::1"), 40000);
+        var destination = new IPEndPoint(IPAddress.Parse("2001:db8::10"), 443);
+
+        IEntryTcpFlow flow = await build.Host.DispatchTunTcpAsync(source, destination, cancellationToken);
+        await using (flow)
+        {
+            TcpExitRequest request = Assert.IsType<TcpExitRequest>(build.Factory.LastExitRequest);
+            Assert.Equal(destination.Address, request.DestinationAddress);
+            Assert.Equal(destination.Port, request.DestinationPort);
+            Assert.Equal(1, build.Factory.AcceptedFlowCount);
+            byte[] payload = ClientHostWireClient.CreatePayload(4099);
+            await flow.WriteAsync(payload, cancellationToken);
+            byte[] echoed = new byte[payload.Length];
+            int received = 0;
+            while (received < echoed.Length)
+                received += await flow.ReadAsync(echoed.AsMemory(received), cancellationToken);
+            Assert.Equal(payload, echoed);
+            Assert.Equal(payload.Length, build.Factory.EchoedBytes);
+        }
+        Assert.Empty(build.Factory.ServerErrors);
+    }
+
+    [Fact]
     public async Task Connected_direct_exit_endpoints_are_reported_only_while_the_exit_is_connected()
     {
         await using HostBuild build = await ClientHostTestData.CreateHostAsync();

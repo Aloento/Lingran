@@ -114,20 +114,19 @@ public sealed class ClientHost : IAsyncDisposable, IClientHostTrafficSource
     /// <summary>
     /// Dispatches one numeric TCP flow originating from the TUN data path through the same fresh-health
     /// policy evaluation and single selected direct exit as the loopback entry. It opens no socket itself
-    /// and has no direct fallback; non-running, denied, unavailable or non-IPv4 requests fail closed.
+    /// and has no direct fallback; denied, unavailable or invalid requests fail closed.
     /// </summary>
     public ValueTask<IEntryTcpFlow> DispatchTunTcpAsync(
         IPEndPoint source, IPEndPoint destination, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(destination);
-        if (source.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork
-            || destination.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork
-            || destination.Port is < 1 or > 65535
-            || source.Port is < 0 or > 65535)
+        bool validFamily = source.AddressFamily is System.Net.Sockets.AddressFamily.InterNetwork or System.Net.Sockets.AddressFamily.InterNetworkV6
+            && source.AddressFamily == destination.AddressFamily;
+        if (!validFamily || destination.Port is < 1 or > 65535 || source.Port is < 0 or > 65535)
         {
             return ValueTask.FromException<IEntryTcpFlow>(new EntryFlowDispatchException(
-                EntryFlowFailure.InvalidTarget, "The TUN TCP destination must be an IPv4 endpoint with a valid port."));
+                EntryFlowFailure.InvalidTarget, "The TUN TCP endpoints must use the same IPv4 or IPv6 family with valid ports."));
         }
 
         var request = new EntryFlowRequest(
