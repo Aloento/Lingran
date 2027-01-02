@@ -175,7 +175,8 @@ public sealed class StreamCoreNativeDatagramEndToEndTests
     }
 
     private static async Task<(StreamCoreExitSession Session, LingranCredential Credential)> CreateSessionAsync(
-        TestEnvironment environment, TimeSpan? icmpEchoTimeout, CancellationToken cancellationToken, int queueCapacity = 128)
+        TestEnvironment environment, TimeSpan? icmpEchoTimeout, CancellationToken cancellationToken, int queueCapacity = 128,
+        TimeSpan? icmpAssociationIdleTimeout = null)
     {
         LingranCredential credential = LingranCredential.FromToken(
             "node-a", environment.Token, "e2e", DateTimeOffset.UtcNow.AddMinutes(10));
@@ -191,6 +192,7 @@ public sealed class StreamCoreNativeDatagramEndToEndTests
                 DatagramReceiveQueueCapacity = queueCapacity,
                 IcmpEchoTimeout = icmpEchoTimeout ?? TimeSpan.FromSeconds(5),
                 MaxPendingIcmpEchoes = 16,
+                IcmpAssociationIdleTimeout = icmpAssociationIdleTimeout ?? TimeSpan.FromSeconds(3),
             };
             var endpoint = new Uri("https://127.0.0.1:" + environment.Host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) + "/");
             var session = new StreamCoreExitSession("node-a", endpoint, HostConfigJson.Domain, credential, options);
@@ -339,6 +341,103 @@ public sealed class StreamCoreNativeDatagramEndToEndTests
         StreamCoreUdpAssociationStats hostStats = environment.Host.GetUdpAssociationStats()!;
         Assert.Equal(0, hostStats.DroppedWrongEndpoint);
         Assert.Equal(0, hostStats.DroppedAuthFailed);
+    }
+
+    [Fact]
+    public async Task Native_icmp_echo_flows_reuse_one_association_until_idle_expiry()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await using TestEnvironment environment = await CreateEnvironmentAsync();
+        (StreamCoreExitSession session, LingranCredential credential) = await CreateSessionAsync(
+            environment, null, cts.Token, icmpAssociationIdleTimeout: TimeSpan.FromMilliseconds(300));
+        using var credentialLifetime = credential;
+        await using var sessionLifetime = session;
+        for (int index = 0; index < 4; index++)
+        {
+            await using IEntryIcmpFlow flow = await session.OpenIcmpExitAsync(new IcmpExitRequest(IPAddress.Loopback), cts.Token);
+            byte[] payload = Pattern(48, index);
+            ReadOnlyMemory<byte>? reply = await flow.EchoAsync(payload, cts.Token);
+            Assert.True(reply.HasValue);
+            Assert.Equal(payload, reply!.Value.ToArray());
+        }
+        StreamCoreDatagramStats stats = session.GetDatagramStats();
+        Assert.Equal(1, stats.AssociationsOpened);
+        Assert.True(stats.EchoRequests >= 4);
+        Assert.True(stats.EchoReplies >= 4);
+        Assert.Equal(0, stats.EchoTimeouts);
+        await WaitUntilAsync(() => session.GetDatagramStats().AssociationsClosed >= 1, TimeSpan.FromSeconds(6), "cached client ICMP association closed after idle timeout");
+        Assert.Equal(1, session.GetDatagramStats().AssociationsClosed);
+        await WaitUntilAsync(() => environment.Host.GetUdpAssociationStats() is
+            { ActiveAssociations: 0, ClosedAssociations: >= 1, EchoRequests: >= 4, EchoReplies: >= 4 },
+            TimeSpan.FromSeconds(6), "server ICMP association cleanup after idle timeout");
+    }
+
+    [Fact]
+    public async Task Native_icmp_concurrent_flows_share_one_association()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await using TestEnvironment environment = await CreateEnvironmentAsync();
+        (StreamCoreExitSession session, LingranCredential credential) = await CreateSessionAsync(environment, null, cts.Token);
+        using var credentialLifetime = credential;
+        await using var sessionLifetime = session;
+        const int flows = 6;
+        Task<byte[]>[] tasks = new Task<byte[]>[flows];
+        for (int index = 0; index < flows; index++)
+        {
+            int seed = index;
+            tasks[index] = Task.Run(async () =>
+            {
+                byte[] payload = Pattern(64, seed);
+                await using IEntryIcmpFlow flow = await session.OpenIcmpExitAsync(new IcmpExitRequest(IPAddress.Loopback), cts.Token);
+                ReadOnlyMemory<byte>? reply = await flow.EchoAsync(payload, cts.Token);
+                Assert.True(reply.HasValue);
+                return reply!.Value.ToArray();
+            }, cts.Token);
+        }
+        byte[][] replies = await Task.WhenAll(tasks);
+        for (int index = 0; index < flows; index++) Assert.Equal(Pattern(64, index), replies[index]);
+        StreamCoreDatagramStats stats = session.GetDatagramStats();
+        Assert.Equal(1, stats.AssociationsOpened);
+        Assert.True(stats.EchoRequests >= flows);
+        Assert.Equal(0, stats.EchoTimeouts);
+    }
+
+    [Fact]
+    public async Task CloseAsync_disposes_udp_and_cached_icmp_associations()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await using TestEnvironment environment = await CreateEnvironmentAsync();
+        (StreamCoreExitSession session, LingranCredential credential) = await CreateSessionAsync(environment, null, cts.Token);
+        using var credentialLifetime = credential;
+        await using var sessionLifetime = session;
+        await using (IEntryUdpFlow udp = await session.OpenUdpExitAsync(new UdpExitRequest(IPAddress.Loopback, environment.Echo.Port), cts.Token))
+        {
+            byte[] payload = Pattern(96, 5);
+            await udp.SendAsync(payload, cts.Token);
+            EntryDatagram? received = await udp.ReceiveAsync(cts.Token);
+            Assert.NotNull(received);
+            Assert.Equal(payload, received!.Value.Payload.ToArray());
+        }
+        await using (IEntryIcmpFlow icmp = await session.OpenIcmpExitAsync(new IcmpExitRequest(IPAddress.Loopback), cts.Token))
+        {
+            byte[] payload = Pattern(48, 9);
+            ReadOnlyMemory<byte>? reply = await icmp.EchoAsync(payload, cts.Token);
+            Assert.True(reply.HasValue);
+            Assert.Equal(payload, reply!.Value.ToArray());
+        }
+        StreamCoreDatagramStats beforeClose = session.GetDatagramStats();
+        Assert.Equal(2, beforeClose.AssociationsOpened);
+        await session.CloseAsync();
+        StreamCoreDatagramStats afterClose = session.GetDatagramStats();
+        Assert.Equal(2, afterClose.AssociationsOpened);
+        Assert.Equal(2, afterClose.AssociationsClosed);
+        await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            await session.OpenIcmpExitAsync(new IcmpExitRequest(IPAddress.Loopback), cts.Token));
+        await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            await session.OpenUdpExitAsync(new UdpExitRequest(IPAddress.Loopback, environment.Echo.Port), cts.Token));
+        await WaitUntilAsync(() => environment.Host.GetUdpAssociationStats() is
+            { ActiveAssociations: 0, ClosedAssociations: >= 2, DatagramsToExit: >= 1, EchoRequests: >= 1, EchoReplies: >= 1 },
+            TimeSpan.FromSeconds(8), "server association cleanup after CloseAsync");
     }
 
     [Fact]

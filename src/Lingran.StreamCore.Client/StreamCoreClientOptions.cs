@@ -17,7 +17,8 @@ public enum StreamCoreDatagramOverflowPolicy
 /// trust roots, SNI from the configured node server name, StreamCore bearer admission inside TLS). Each
 /// proxied TCP flow or native UDP/ICMP association opens its own connected UDP socket and independent
 /// StreamCore+TLS control session; user datagrams travel as encrypted LRUD packets, never as reliable stream data,
-/// with bounded queues per association. FEC and implicit system trust are not supported.
+/// with bounded queues per association. ICMP echo flows reuse a bounded per-destination association cache; UDP
+/// associations are owned by their flow. FEC and implicit system trust are not supported.
 /// </summary>
 public sealed class StreamCoreClientOptions
 {
@@ -68,6 +69,20 @@ public sealed class StreamCoreClientOptions
     /// <summary>Maximum concurrently pending ICMP echoes per association (1..4096). Default 64.</summary>
     public int MaxPendingIcmpEchoes { get; init; } = 64;
 
+    /// <summary>Idle time after which a cached ICMP echo association is closed (100 ms..5 minutes). Default three seconds.
+    /// Cached associations are also closed on a capacity eviction and on session close.</summary>
+    public TimeSpan IcmpAssociationIdleTimeout { get; init; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>Maximum number of cached ICMP echo associations per session (1..64). Default eight. Leases that are
+    /// still in use are retired instead of closed and are released to the bound once they finish.</summary>
+    public int MaxCachedIcmpAssociations { get; init; } = 8;
+
+    /// <summary>Report interval for the StreamCore control session of native UDP/ICMP associations when
+    /// <see cref="ProtocolConfig"/> is null (1..1000 ms). Default 20 ms; the control session carries only setup and
+    /// lifetime signals, so a relaxed cadence avoids continuous small control datagrams without affecting user
+    /// datagrams. An explicit <see cref="ProtocolConfig"/> is used as-is for those control sessions.</summary>
+    public int NativeControlReportIntervalMs { get; init; } = 20;
+
     /// <summary>Validates trust roots, timeouts, the clock and the TLS backend.</summary>
     public void Validate()
     {
@@ -95,6 +110,12 @@ public sealed class StreamCoreClientOptions
             throw new ArgumentOutOfRangeException(nameof(IcmpEchoTimeout), IcmpEchoTimeout, "IcmpEchoTimeout must be between 1 millisecond and 5 minutes.");
         if (MaxPendingIcmpEchoes is < 1 or > 4096)
             throw new ArgumentOutOfRangeException(nameof(MaxPendingIcmpEchoes), MaxPendingIcmpEchoes, "MaxPendingIcmpEchoes must be in 1..4096.");
+        if (IcmpAssociationIdleTimeout < TimeSpan.FromMilliseconds(100) || IcmpAssociationIdleTimeout > TimeSpan.FromMinutes(5))
+            throw new ArgumentOutOfRangeException(nameof(IcmpAssociationIdleTimeout), IcmpAssociationIdleTimeout, "IcmpAssociationIdleTimeout must be between 100 milliseconds and 5 minutes.");
+        if (MaxCachedIcmpAssociations is < 1 or > 64)
+            throw new ArgumentOutOfRangeException(nameof(MaxCachedIcmpAssociations), MaxCachedIcmpAssociations, "MaxCachedIcmpAssociations must be in 1..64.");
+        if (NativeControlReportIntervalMs is < 1 or > 1000)
+            throw new ArgumentOutOfRangeException(nameof(NativeControlReportIntervalMs), NativeControlReportIntervalMs, "NativeControlReportIntervalMs must be in 1..1000.");
         ProtocolConfig?.Validate();
     }
 }

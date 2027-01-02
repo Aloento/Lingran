@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
@@ -38,6 +39,14 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     private int _closing;
     private readonly ConcurrentDictionary<StreamCoreTcpFlow, byte> _activeFlows = new();
     private readonly StreamCoreDatagramTelemetry _datagramTelemetry = new();
+    private readonly object _nativeGate = new();
+    private readonly Dictionary<StreamCoreNativeDatagramTransport, byte> _nativeTransports = new();
+    private readonly object _icmpPoolGate = new();
+    private readonly Dictionary<IPAddress, IcmpPoolEntry> _icmpPool = new();
+    private readonly Dictionary<IPAddress, Task<StreamCoreNativeIcmpFlow>> _icmpOpens = new();
+    private Timer? _icmpScavenger;
+    private readonly object _shutdownGate = new();
+    private Task? _shutdownTask;
 
     /// <summary>Creates a session for one node. No network I/O happens until <see cref="StartAsync"/>.</summary>
     public StreamCoreExitSession(string nodeId, Uri endpoint, string serverName, LingranCredential credential, StreamCoreClientOptions options)
@@ -419,13 +428,16 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     }
 
     /// <summary>
-    /// Opens one native ICMP or ICMPv6 echo association using a portless kind=3 control open request over its own
-    /// authenticated StreamCore TLS and admission session. Echo exchanges then travel as encrypted LRUD datagrams
-    /// on a dedicated connected UDP data socket.
+    /// Leases an ICMP or ICMPv6 echo flow from the bounded per-destination association cache. The first flow for a
+    /// destination performs the portless kind=3 open exchange over a new authenticated StreamCore TLS and admission
+    /// session; later flows reuse that association, including its echo tags, until it idles out, is evicted, fails or
+    /// the session closes. Echo exchanges travel as encrypted LRUD datagrams on the association's data socket.
     /// </summary>
     public async ValueTask<IEntryIcmpFlow> OpenIcmpExitAsync(IcmpExitRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
         byte[] open;
         try
         {
@@ -435,7 +447,227 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
         {
             throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The ICMP destination is not a supported numeric unicast endpoint.", exception);
         }
-        return (StreamCoreNativeIcmpFlow)await OpenNativeAssociationAsync(open, icmp: true, cancellationToken).ConfigureAwait(false);
+        IPAddress destination = request.DestinationAddress;
+        while (true)
+        {
+            if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _disposed) != 0)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session closed before the ICMP association was established.");
+            if (TryLeaseIcmpAssociation(destination, out IEntryIcmpFlow? cached)) return cached!;
+            Task<StreamCoreNativeIcmpFlow> openTask;
+            lock (_icmpPoolGate)
+            {
+                if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _disposed) != 0)
+                    throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session closed before the ICMP association was established.");
+                if (!_icmpOpens.TryGetValue(destination, out openTask!))
+                {
+                    openTask = OpenAndPoolIcmpAsync(destination, open);
+                    _icmpOpens[destination] = openTask;
+                    _ = openTask.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
+            }
+            // A caller timeout stops only this wait: the shared open keeps filling the cache for the next echo.
+            await openTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<StreamCoreNativeIcmpFlow> OpenAndPoolIcmpAsync(IPAddress destination, byte[] open)
+    {
+        StreamCoreNativeIcmpFlow? flow = null;
+        bool released = false;
+        try
+        {
+            flow = (StreamCoreNativeIcmpFlow)await OpenNativeAssociationAsync(open, icmp: true, _lifetimeToken).ConfigureAwait(false);
+            List<StreamCoreNativeIcmpFlow>? toDispose = null;
+            bool accepted = false;
+            lock (_icmpPoolGate)
+            {
+                _icmpOpens.Remove(destination);
+                if (Volatile.Read(ref _closing) == 0 && Volatile.Read(ref _disposed) == 0)
+                {
+                    accepted = true;
+                    var entry = new IcmpPoolEntry(destination, flow);
+                    if (_icmpPool.TryGetValue(destination, out IcmpPoolEntry? previous))
+                        RemoveFromPoolLocked(previous, ref toDispose);
+                    _icmpPool[destination] = entry;
+                    EnforceIcmpCacheLimitLocked(entry, ref toDispose);
+                    if (_icmpScavenger is null)
+                    {
+                        int periodMs = Math.Clamp((int)(_options.IcmpAssociationIdleTimeout.TotalMilliseconds / 4), 50, 500);
+                        _icmpScavenger = new Timer(static state => ((StreamCoreExitSession)state!).ScavengeIcmpPool(), this, periodMs, periodMs);
+                    }
+                }
+            }
+            if (!accepted)
+            {
+                await DisposeNativeFlowQuietlyAsync(flow).ConfigureAwait(false);
+                released = true;
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session closed before the ICMP association was established.");
+            }
+            if (toDispose is not null)
+            {
+                foreach (StreamCoreNativeIcmpFlow removed in toDispose) _ = DisposeNativeFlowQuietlyAsync(removed);
+            }
+            return flow;
+        }
+        catch
+        {
+            if (flow is not null && !released) await DisposeNativeFlowQuietlyAsync(flow).ConfigureAwait(false);
+            lock (_icmpPoolGate) _icmpOpens.Remove(destination);
+            throw;
+        }
+    }
+
+    private void EnforceIcmpCacheLimitLocked(IcmpPoolEntry entry, ref List<StreamCoreNativeIcmpFlow>? toDispose)
+    {
+        int active = 0;
+        foreach (IcmpPoolEntry candidate in _icmpPool.Values)
+        {
+            if (!candidate.Retired && !candidate.Removed) active++;
+        }
+        while (active >= _options.MaxCachedIcmpAssociations)
+        {
+            IcmpPoolEntry? idleVictim = null;
+            IcmpPoolEntry? leasedVictim = null;
+            foreach (IcmpPoolEntry candidate in _icmpPool.Values)
+            {
+                if (candidate.Removed || candidate.Retired || ReferenceEquals(candidate, entry)) continue;
+                if (candidate.Leases == 0)
+                {
+                    if (idleVictim is null || candidate.LastUsed < idleVictim.LastUsed) idleVictim = candidate;
+                }
+                else if (leasedVictim is null || candidate.LastUsed < leasedVictim.LastUsed)
+                {
+                    leasedVictim = candidate;
+                }
+            }
+            if (idleVictim is not null)
+            {
+                RemoveFromPoolLocked(idleVictim, ref toDispose);
+                active--;
+                continue;
+            }
+            if (leasedVictim is null) break;
+            leasedVictim.Retired = true;
+            active--;
+        }
+    }
+
+    private bool TryLeaseIcmpAssociation(IPAddress destination, out IEntryIcmpFlow? lease)
+    {
+        List<StreamCoreNativeIcmpFlow>? toDispose = null;
+        lock (_icmpPoolGate)
+        {
+            lease = null;
+            if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _disposed) != 0) return false;
+            if (!_icmpPool.TryGetValue(destination, out IcmpPoolEntry? entry)) return false;
+            if (entry.Removed || entry.Retired || entry.Flow.IsCompleted || entry.Flow.IsDisposed)
+            {
+                RemoveFromPoolLocked(entry, ref toDispose);
+            }
+            else
+            {
+                entry.Leases++;
+                entry.LastUsed = Stopwatch.GetTimestamp();
+                lease = new PooledIcmpFlow(this, entry);
+                return true;
+            }
+        }
+        if (toDispose is not null)
+        {
+            foreach (StreamCoreNativeIcmpFlow flow in toDispose) _ = DisposeNativeFlowQuietlyAsync(flow);
+        }
+        return false;
+    }
+
+    private async ValueTask ReleaseIcmpLeaseAsync(IcmpPoolEntry entry)
+    {
+        StreamCoreNativeIcmpFlow? toDispose = null;
+        lock (_icmpPoolGate)
+        {
+            if (entry.Leases > 0) entry.Leases--;
+            if (entry.Leases > 0) return;
+            if (entry.Removed)
+            {
+                toDispose = entry.Flow;
+            }
+            else if (entry.Retired || entry.Flow.IsCompleted || entry.Flow.IsDisposed)
+            {
+                List<StreamCoreNativeIcmpFlow>? removed = null;
+                RemoveFromPoolLocked(entry, ref removed);
+                if (removed is not null) toDispose = removed[0];
+            }
+            else
+            {
+                entry.LastUsed = Stopwatch.GetTimestamp();
+            }
+        }
+        if (toDispose is not null) await DisposeNativeFlowQuietlyAsync(toDispose).ConfigureAwait(false);
+    }
+
+    private void ScavengeIcmpPool()
+    {
+        List<IcmpPoolEntry>? expired = null;
+        List<StreamCoreNativeIcmpFlow>? toDispose = null;
+        long now = Stopwatch.GetTimestamp();
+        long idleTicks = (long)(_options.IcmpAssociationIdleTimeout.TotalSeconds * Stopwatch.Frequency);
+        lock (_icmpPoolGate)
+        {
+            foreach (IcmpPoolEntry entry in _icmpPool.Values)
+            {
+                if (entry.Leases != 0 || entry.Removed) continue;
+                if (entry.Retired || entry.Flow.IsCompleted || entry.Flow.IsDisposed || now - entry.LastUsed >= idleTicks)
+                    (expired ??= []).Add(entry);
+            }
+            if (expired is not null)
+            {
+                foreach (IcmpPoolEntry entry in expired) RemoveFromPoolLocked(entry, ref toDispose);
+            }
+        }
+        if (toDispose is not null)
+        {
+            foreach (StreamCoreNativeIcmpFlow flow in toDispose) _ = DisposeNativeFlowQuietlyAsync(flow);
+        }
+    }
+
+    private void RemoveFromPoolLocked(IcmpPoolEntry entry, ref List<StreamCoreNativeIcmpFlow>? toDispose)
+    {
+        if (entry.Removed) return;
+        if (_icmpPool.TryGetValue(entry.Destination, out IcmpPoolEntry? current) && ReferenceEquals(current, entry))
+            _icmpPool.Remove(entry.Destination);
+        entry.Removed = true;
+        if (entry.Leases == 0) (toDispose ??= []).Add(entry.Flow);
+    }
+
+    private static async Task DisposeNativeFlowQuietlyAsync(StreamCoreNativeDatagramTransport flow)
+    {
+        try { await flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+    }
+
+    private ProtocolConfig CreateNativeControlProtocolConfig()
+    {
+        if (_options.ProtocolConfig is not null) return _options.ProtocolConfig;
+        return new ProtocolConfig
+        {
+            ReportIntervalMs = _options.NativeControlReportIntervalMs,
+            LoopDrivenReports = false,
+            KeepAliveIntervalMs = 0,
+            WarmupDurationMs = 0,
+        };
+    }
+
+    private bool RegisterNativeTransport(StreamCoreNativeDatagramTransport flow)
+    {
+        flow.DisposedCallback = () =>
+        {
+            lock (_nativeGate) _nativeTransports.Remove(flow);
+        };
+        lock (_nativeGate)
+        {
+            if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _disposed) != 0 || flow.IsDisposed) return false;
+            _nativeTransports[flow] = 0;
+            return true;
+        }
     }
 
     private async ValueTask<StreamCoreNativeDatagramTransport> OpenNativeAssociationAsync(byte[] open, bool icmp, CancellationToken cancellationToken)
@@ -491,7 +723,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                         HandshakeTimeout = _options.HandshakeTimeout,
                         AdmissionTimeout = _options.AdmissionTimeout,
                         TimeProvider = _options.TimeProvider,
-                        ProtocolConfig = _options.ProtocolConfig,
+                        ProtocolConfig = CreateNativeControlProtocolConfig(),
                         TlsBackend = _options.TlsBackend,
                     };
                     StreamCoreTlsSession created = await StreamCoreTlsSecurity.CreateClientAsync(
@@ -546,6 +778,11 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                             _datagramTelemetry, _options.DatagramReceiveQueueCapacity, _options.DatagramSendQueueCapacity, dropNewest);
                     session = null;
                     dataSocket = null;
+                    if (!RegisterNativeTransport(flow))
+                    {
+                        await DisposeNativeFlowQuietlyAsync(flow).ConfigureAwait(false);
+                        throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The StreamCore session closed before the {what} association was established.");
+                    }
                     Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(address, _endpoint.Port));
                     return flow;
                 }
@@ -634,24 +871,72 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     };
 
     private static string MapProtocolName(bool icmp) => icmp ? "ICMP" : "UDP";
-    /// <summary>Marks the session closed; subsequent flow opens fail closed.</summary>
+    /// <summary>Marks the session closed, fails pending opens and disposes every native UDP/ICMP association it opened.</summary>
     public ValueTask CloseAsync()
     {
-        if (Interlocked.Exchange(ref _closing, 1) != 0) return ValueTask.CompletedTask;
-        Volatile.Write(ref _state, (int)ClientRuntimeState.Closed);
-        try { _lifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
-        return ValueTask.CompletedTask;
+        if (Interlocked.Exchange(ref _closing, 1) == 0)
+        {
+            Volatile.Write(ref _state, (int)ClientRuntimeState.Closed);
+            try { _lifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        return new ValueTask(EnsureShutdownAsync());
     }
 
-    /// <summary>Closes the session and releases its lifetime token source. Per-flow sessions are disposed by their flows.</summary>
-    public ValueTask DisposeAsync()
+    /// <summary>Closes the session, closes all native associations and releases its lifetime token source. Per-flow TCP sessions are disposed by their flows.</summary>
+    public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return ValueTask.CompletedTask;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            await EnsureShutdownAsync().ConfigureAwait(false);
+            return;
+        }
         Interlocked.Exchange(ref _closing, 1);
         Volatile.Write(ref _state, (int)ClientRuntimeState.Closed);
         try { _lifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
+        await EnsureShutdownAsync().ConfigureAwait(false);
         try { _lifetimeCts.Dispose(); } catch (Exception) { }
-        return ValueTask.CompletedTask;
+    }
+
+    private Task EnsureShutdownAsync()
+    {
+        lock (_shutdownGate)
+        {
+            _shutdownTask ??= ShutdownCoreAsync();
+            return _shutdownTask;
+        }
+    }
+
+    private async Task ShutdownCoreAsync()
+    {
+        Timer? scavenger;
+        Task[] opens;
+        lock (_icmpPoolGate)
+        {
+            scavenger = _icmpScavenger;
+            _icmpScavenger = null;
+            opens = [.. _icmpOpens.Values];
+            _icmpOpens.Clear();
+            if (_icmpPool.Count > 0)
+            {
+                foreach (IcmpPoolEntry entry in new List<IcmpPoolEntry>(_icmpPool.Values)) entry.Removed = true;
+                _icmpPool.Clear();
+            }
+        }
+        scavenger?.Dispose();
+        // Pending opens have no caller cancellation; lifetime cancellation ends them before transports are drained.
+        foreach (Task open in opens)
+        {
+            try { await open.ConfigureAwait(false); } catch (Exception) { }
+        }
+        // Each opened transport is tracked until its disposal finishes; concurrent disposals await the same task.
+        while (true)
+        {
+            StreamCoreNativeDatagramTransport[] transports;
+            lock (_nativeGate) transports = [.. _nativeTransports.Keys];
+            if (transports.Length == 0) return;
+            foreach (StreamCoreNativeDatagramTransport transport in transports)
+                await DisposeNativeFlowQuietlyAsync(transport).ConfigureAwait(false);
+        }
     }
 
     private static async ValueTask<IPAddress[]> ResolveAddressesAsync(Uri endpoint, CancellationToken cancellationToken)
@@ -706,6 +991,49 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     internal void UnregisterFlow(StreamCoreTcpFlow flow)
     {
         _activeFlows.TryRemove(flow, out _);
+    }
+
+    private sealed class IcmpPoolEntry
+    {
+        internal IcmpPoolEntry(IPAddress destination, StreamCoreNativeIcmpFlow flow)
+        {
+            Destination = destination;
+            Flow = flow;
+            LastUsed = Stopwatch.GetTimestamp();
+        }
+
+        internal IPAddress Destination { get; }
+        internal StreamCoreNativeIcmpFlow Flow { get; }
+        internal int Leases;
+        internal long LastUsed;
+        internal bool Retired;
+        internal bool Removed;
+    }
+
+    /// <summary>One caller-owned lease on a cached ICMP association; disposing the lease returns it to the cache.</summary>
+    private sealed class PooledIcmpFlow : IEntryIcmpFlow
+    {
+        private readonly StreamCoreExitSession _owner;
+        private readonly IcmpPoolEntry _entry;
+        private int _disposed;
+
+        internal PooledIcmpFlow(StreamCoreExitSession owner, IcmpPoolEntry entry)
+        {
+            _owner = owner;
+            _entry = entry;
+        }
+
+        public ValueTask<ReadOnlyMemory<byte>?> EchoAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return _entry.Flow.EchoAsync(payload, cancellationToken);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            await _owner.ReleaseIcmpLeaseAsync(_entry).ConfigureAwait(false);
+        }
     }
 
     private void StateSet(ClientRuntimeState state)

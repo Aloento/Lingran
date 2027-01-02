@@ -28,6 +28,8 @@ internal abstract class StreamCoreNativeDatagramTransport : IAsyncDisposable
     private int _outboundQueued;
     private int _completed;
     private int _disposed;
+    private readonly object _disposeGate = new();
+    private Task? _disposeTask;
     private Task? _writerTask;
     private Task? _receiveTask;
     private Task? _controlTask;
@@ -73,7 +75,9 @@ internal abstract class StreamCoreNativeDatagramTransport : IAsyncDisposable
 
     protected StreamCoreDatagramTelemetry Telemetry { get; }
     protected CancellationToken LifetimeToken { get; }
-    protected bool IsCompleted => Volatile.Read(ref _completed) != 0;
+    internal bool IsCompleted => Volatile.Read(ref _completed) != 0;
+    internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+    internal Action? DisposedCallback { get; set; }
 
     protected void Start()
     {
@@ -347,7 +351,18 @@ internal abstract class StreamCoreNativeDatagramTransport : IAsyncDisposable
         }
     }
 
-    public virtual async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
+    {
+        Task disposeTask;
+        lock (_disposeGate)
+        {
+            _disposeTask ??= DisposeAsyncCore();
+            disposeTask = _disposeTask;
+        }
+        return new ValueTask(disposeTask);
+    }
+
+    private async Task DisposeAsyncCore()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         Complete();
@@ -362,6 +377,7 @@ internal abstract class StreamCoreNativeDatagramTransport : IAsyncDisposable
         _lifetimeCts.Dispose();
         Telemetry.AssociationClosed();
         OnDisposed();
+        try { DisposedCallback?.Invoke(); } catch (Exception) { }
     }
 
     protected virtual void OnDisposed()
