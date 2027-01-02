@@ -371,6 +371,8 @@ internal static class RawTunWeakNetExperiment
         Directory.CreateDirectory(runDir);
         string suffix = Guid.NewGuid().ToString("N")[..6];
         if (string.IsNullOrEmpty(prefix)) prefix = "t2raw-" + suffix;
+        if (!File.Exists("/dev/net/tun")) { Console.Error.WriteLine("raw-tun-matrix: /dev/net/tun is missing; nothing was changed."); return 1; }
+        Console.WriteLine("RAW_TUN_MATRIX_START runDir=" + runDir + " nsClient=" + prefix + "-c nsServer=" + prefix + "-s cells=" + cells + " reps=" + reps);
         string nsClient = prefix + "-c", nsServer = prefix + "-s";
         string vethClient = "vc" + suffix, vethServer = "vs" + suffix;
         string? host = Environment.ProcessPath;
@@ -378,6 +380,7 @@ internal static class RawTunWeakNetExperiment
         if (string.IsNullOrEmpty(host)) throw new InvalidOperationException("Environment.ProcessPath is unavailable.");
         string hostAssembly = typeof(RawTunWeakNetExperiment).Assembly.Location;
         bool anyInvalid = false;
+        bool stop = false;
         try
         {
             foreach (string cell in cells.Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -386,33 +389,31 @@ internal static class RawTunWeakNetExperiment
                 if (parts.Length != 2 || !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double lossPct) ||
                     !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double rttMs))
                     throw new ArgumentException("cell must look like lossPct/rttMs: " + cell);
+                if (stop) break;
                 for (int rep = 1; rep <= reps; rep++)
                 {
+                    if (stop) break;
                     string label = "raw-loss" + lossPct.ToString(CultureInfo.InvariantCulture) + "-rtt" + rttMs.ToString(CultureInfo.InvariantCulture) + "-r" + rep;
                     string cellDir = Path.Combine(runDir, label);
                     Directory.CreateDirectory(cellDir);
-                    if (File.Exists(Path.Combine(runDir, "server-result.json")) || File.Exists(Path.Combine(runDir, "client-result.json")))
-                        throw new InvalidOperationException("role result files collided at runDir root; use a fresh run-dir");
                     string? failure = null;
+                    Process? serverProcess = null, clientProcess = null;
+                    Task<string>? serverOut = null, serverErr = null, clientOut = null, clientErr = null;
                     try
                     {
                         await SetupTopologyAsync(nsClient, nsServer, vethClient, vethServer, rttMs, lossPct, 0.0, linkMbps, queueKib).ConfigureAwait(false);
                         List<string> baseArgs = new() { "--interface", TunName, "--port", "18443", "--bytes-mib", totalMib.ToString(CultureInfo.InvariantCulture), "--warmup-mib", warmupMib.ToString(CultureInfo.InvariantCulture), "--flow-window-bytes", flowWindowBytes.ToString(CultureInfo.InvariantCulture), "--rate-mbps", rateMbps.ToString(CultureInfo.InvariantCulture), "--seed", seed.ToString(CultureInfo.InvariantCulture), "--timeout-seconds", timeoutSeconds.ToString(CultureInfo.InvariantCulture) };
-                        (Process serverProcess, Task<string> serverOut, Task<string> serverErr) = StartRole(host, hostIsDotnet, hostAssembly, nsServer, runDir, "server", baseArgs);
-                        await WaitReadyOrExitAsync(Path.Combine(runDir, "ready.json"), serverProcess, 25, serverOut, serverErr).ConfigureAwait(false);
-                        (Process clientProcess, Task<string> clientOut, Task<string> clientErr) = StartRole(host, hostIsDotnet, hostAssembly, nsClient, runDir, "client", baseArgs);
+                        (serverProcess, serverOut, serverErr) = StartRole(host, hostIsDotnet, hostAssembly, nsServer, cellDir, "server", baseArgs);
+                        await WaitReadyOrExitAsync(Path.Combine(cellDir, "ready.json"), serverProcess, 25, serverOut, serverErr).ConfigureAwait(false);
+                        (clientProcess, clientOut, clientErr) = StartRole(host, hostIsDotnet, hostAssembly, nsClient, cellDir, "client", baseArgs);
                         bool serverOk = await WaitExitAsync(serverProcess, timeoutSeconds + 20).ConfigureAwait(false);
                         bool clientOk = await WaitExitAsync(clientProcess, timeoutSeconds + 20).ConfigureAwait(false);
-                        await File.WriteAllTextAsync(Path.Combine(cellDir, "server.out"), await serverOut.ConfigureAwait(false));
-                        await File.WriteAllTextAsync(Path.Combine(cellDir, "server.err"), await serverErr.ConfigureAwait(false));
-                        await File.WriteAllTextAsync(Path.Combine(cellDir, "client.out"), await clientOut.ConfigureAwait(false));
-                        await File.WriteAllTextAsync(Path.Combine(cellDir, "client.err"), await clientErr.ConfigureAwait(false));
                         if (!serverOk || !clientOk) failure = "role process timeout or exit failure: serverOk=" + serverOk + " clientOk=" + clientOk;
                         else if (serverProcess.ExitCode != 0 || clientProcess.ExitCode != 0) failure = "role exit codes server=" + serverProcess.ExitCode + " client=" + clientProcess.ExitCode;
                         if (failure is null)
                         {
-                            string serverResultPath = Path.Combine(runDir, "server-result.json");
-                            string clientResultPath = Path.Combine(runDir, "client-result.json");
+                            string serverResultPath = Path.Combine(cellDir, "server-result.json");
+                            string clientResultPath = Path.Combine(cellDir, "client-result.json");
                             if (!File.Exists(serverResultPath) || !File.Exists(clientResultPath)) failure = "missing role result JSON files";
                             else
                             {
@@ -437,10 +438,22 @@ internal static class RawTunWeakNetExperiment
                     }
                     finally
                     {
-                        foreach (string leftover in new[] { "ready.json", "admitted", "server-result.json", "client-result.json" })
+                        foreach (Process? p in new[] { serverProcess, clientProcess })
                         {
-                            try { string source = Path.Combine(runDir, leftover); if (File.Exists(source)) File.Move(source, Path.Combine(cellDir, leftover), overwrite: true); } catch (Exception) { }
+                            if (p is null) continue;
+                            try
+                            {
+                                if (!p.HasExited) p.Kill(entireProcessTree: true);
+                                await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                            }
+                            catch (Exception) { }
                         }
+                        await DumpRoleLogAsync(cellDir, "server.out", serverOut).ConfigureAwait(false);
+                        await DumpRoleLogAsync(cellDir, "server.err", serverErr).ConfigureAwait(false);
+                        await DumpRoleLogAsync(cellDir, "client.out", clientOut).ConfigureAwait(false);
+                        await DumpRoleLogAsync(cellDir, "client.err", clientErr).ConfigureAwait(false);
+                        try { serverProcess?.Dispose(); } catch (Exception) { }
+                        try { clientProcess?.Dispose(); } catch (Exception) { }
                         try { await RunCheckedAsync("ip", new[] { "netns", "del", nsClient }, ignoreFailure: true).ConfigureAwait(false); } catch (Exception) { }
                         try { await RunCheckedAsync("ip", new[] { "netns", "del", nsServer }, ignoreFailure: true).ConfigureAwait(false); } catch (Exception) { }
                     }
@@ -459,6 +472,7 @@ internal static class RawTunWeakNetExperiment
                             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
                             File.AppendAllText(outPath, errorLine + Environment.NewLine);
                         }
+                        stop = true;
                     }
                 }
             }
@@ -469,6 +483,20 @@ internal static class RawTunWeakNetExperiment
             try { await RunCheckedAsync("ip", new[] { "netns", "del", nsServer }, ignoreFailure: true).ConfigureAwait(false); } catch (Exception) { }
         }
         return anyInvalid ? 1 : 0;
+    }
+
+    private static async Task DumpRoleLogAsync(string cellDir, string fileName, Task<string>? content)
+    {
+        if (content is null) return;
+        try
+        {
+            string text = await content.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            await File.WriteAllTextAsync(Path.Combine(cellDir, fileName), text).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            try { await File.WriteAllTextAsync(Path.Combine(cellDir, fileName), "log capture failed: " + exception.Message + Environment.NewLine).ConfigureAwait(false); } catch (Exception) { }
+        }
     }
 
     private static async Task SetupTopologyAsync(string nsClient, string nsServer, string vethClient, string vethServer,
