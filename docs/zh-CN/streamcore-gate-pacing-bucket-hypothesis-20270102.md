@@ -1,5 +1,7 @@
 # StreamCoreV1 发送端机制假设：按 pacing quantum 限制令牌桶积压突发（2027-01-02）
 
+> 结论：**NO-GO，候选已回退移除**；实测 D official 83.000→20.314 Mbps、F 75.570→13.052 Mbps，p95/drain 大幅回退。结果与原始数据见 `streamcore-gate-pacing-bucket-20270102.md`。本文保留为事前假设记录。
+
 ## 问题与观察
 
 - D/F local/A1 的 official 与 warmupDrain/p95 仍落后 HY；`PGO=false` 已解决 CPU，Fate 优于 BBR，Entry 缓冲/读批、端点拓扑和全局 flow-window factor 已分别被否决或证明回退（见 `streamcore-gate-audit-2027-01-02.md`、`streamcore-gate-followup-local-2027-01-02.md`）。
