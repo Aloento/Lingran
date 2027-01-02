@@ -281,3 +281,11 @@ $DOT <ROOT>/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape ud
 - 本窗只跑 Xray routed，没有同窗 T1/Tsubasa 对照；T1/Tsubasa 的 120ms 对照见 W3b 独立窗口，不得与本窗混作同窗结果。逐行数据见 `docs/zh-CN/streamcore-gate-w3c-2027-01-02.md`。
 - 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W3c-20270102-results.tar.gz`，62629 bytes，SHA-256 `5db66a282c080b834c392d17dee58bfbe8d334d0f16fd001ef66427fdabcf5e6`。
 - 清理：watchdog 13:43:37Z 触发，13:43:39Z 归档并删除自有 root；控制端 13:44:01Z 下载并复核归档 SHA、删除远端结果 tar/watchdog 标记，终验 `root_gone=yes`、`res_gone=yes`、`mark_gone=yes`、`ip_forward=1`、netns 空、无 lfair/lfh/lfn、无自有 NAT/进程/临时文件；GO+8m25s 完成，硬窗口 13:44:36Z 前 35s；**CLEANUP_OK**。
+
+## 16. D/F 启动排空本地修复与下一短窗准备（2027-01-02，未登录 A1）
+
+- W1 的 D/F 差距主要落在 warmup 起点与 drain：StreamCore 启动前约 200 ms pacing 低，warmup 起点更晚；post steady-state 已接近 HY。已定位 Fate 的 application-limited 提示粘滞：旧代码忽略 `OnApplicationLimited(false)`，握手/启动空队列后两个 round 继续清历史并抑制 delivery 样本，低 RTT 冷启动 boost 被推迟。
+- 提交 `3fd95bc2950e48f8728bc078b834b8aec06f1ee1` 最小修复：Fate 收到 false 时立即清除 application-limited 时间戳；`StreamSender` 仅对真正 app-limited 或发送了数据且非限流的 batch 发送提示，零包 pacing wait 保持中立。BBR 语义不变；新增 2 个回归测试，RateControlTests 53/53、完整 StreamCore.Tests 182/182 通过。
+- 本地 6 配对 seed（Windows）：D drain 中位 552.6→453.8 ms、official 77.09→78.67 Mbps、post 94.95→96.49；F post 93.82→96.31、tail 94.82→96.80、p95 902.8→884.9 ms，但 F official 仅 74.91→75.16、drain 未改善（579.96 vs 541.87 ms，含 1 个慢 seed）。host 噪声大，**不构成硬门结论**。
+- 证据基线选择：W2a candidate42 vs cab62 四项均略低（L15/L20 official 74.937/72.862 vs 78.757/76.650），W3a 四项也略低；candidate42 的 32 KiB accept-buffer 默认未证明收益，因此后续无修复基线采用 cab62。候选包在 cab62 源码上只加本提交两文件补丁：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-df-local-20270102/streamcore-gate-df-cab62fix-3fd95bc2-linux-arm64.tar.gz`，222360667 bytes，SHA-256 `71a114f7d129e687d577f5c9fac56bb4b40a5e61fd15fb5a5b89b477a6b2f167`，MANIFEST 1700 条（不含 HY/Xray/Tsubasa 二进制）。
+- 下一短窗（等待 lead GO，未执行）：20ms D(1%)/F(5%) × fix/cab62/hy_multi/hy_single × 3 reps = 24 formal + 1 smoke；同窗核对 valid/exact/SHA、official/post/tail、drain、p95、CPU、wire/app、实际 endpoints，清理回报 `CLEANUP_OK`。详细根因、WeakNet 诊断、原始本地数字、包/runner SHA 与命令模板见 `docs/zh-CN/streamcore-gate-df-2027-01-02.md`；W2/W3 六个子窗与逐行归档索引见该文 §5。
