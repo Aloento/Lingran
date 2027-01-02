@@ -23,7 +23,7 @@ namespace Lingran.FastTcp.Experiment;
 /// </summary>
 internal static class FastTcpWeakNetBench
 {
-    private const int ChunkBytes = 64 * 1024;
+    internal const int ChunkBytes = 64 * 1024;
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -33,6 +33,7 @@ internal static class FastTcpWeakNetBench
         double linkMbps = 100.0;
         double rateMbps = 50.0;
         double tailSkipPercent = 25.0;
+        string layer = "full";
         int totalMib = 16;
         int warmupMib = 4;
         int queueKib = 1024;
@@ -60,6 +61,7 @@ internal static class FastTcpWeakNetBench
                 case "--symbol-bytes": symbolBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--record-look": recordLook = ParseBool(Value(), "--record-look"); break;
                 case "--tail-skip-percent": tailSkipPercent = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--layer": layer = Value().ToLowerInvariant(); break;
                 case "--seed": seed = ulong.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--label": label = Value(); break;
                 case "--out": outPath = Value(); break;
@@ -72,13 +74,14 @@ internal static class FastTcpWeakNetBench
         if (rttMs <= 0 || linkMbps <= 0 || rateMbps <= 0) throw new ArgumentException("rtt/link/rate must be positive.");
         if (queueKib < 1 || flowWindowBytes < 512 || symbolBytes is < 64 or > StreamCoreWire.WireMaxSymbolBytes) throw new ArgumentException("queue/window/symbol setting out of range.");
         if (tailSkipPercent is < 0 or >= 100) throw new ArgumentException("--tail-skip-percent must be in [0,100).");
+        if (layer is not ("full" or "tls")) throw new ArgumentException("--layer must be full or tls.");
 
         string line;
         int exitCode = 0;
         try
         {
             line = await RunOnceAsync(lossPct, reverseLossPct, rttMs, linkMbps, rateMbps, totalMib, warmupMib,
-                (long)queueKib << 10, flowWindowBytes, symbolBytes, recordLook, seed, label, tailSkipPercent).ConfigureAwait(false);
+                (long)queueKib << 10, flowWindowBytes, symbolBytes, recordLook, seed, label, tailSkipPercent, layer).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -86,6 +89,7 @@ internal static class FastTcpWeakNetBench
             line = JsonSerializer.Serialize(new Dictionary<string, object?>
             {
                 ["kind"] = "fasttcp-weaknet",
+                ["layer"] = layer,
                 ["label"] = label,
                 ["valid"] = false,
                 ["error"] = exception.ToString(),
@@ -111,7 +115,7 @@ internal static class FastTcpWeakNetBench
 
     private static long chunkTotal(int mib) => (long)mib * 1024 * 1024;
 
-    private static ProtocolConfig CreateProtocol(double rateMbps, int symbolBytes, bool recordLook)
+    internal static ProtocolConfig CreateProtocol(double rateMbps, int symbolBytes, bool recordLook)
     {
         // Mirrors the StreamCore WeakNetBench adaptive-BBR profile, with the TLS-record-look geometry symbol size.
         var config = new ProtocolConfig
@@ -174,7 +178,7 @@ internal static class FastTcpWeakNetBench
         _ => throw new ArgumentException(name + " must be on or off."),
     };
 
-    private static void FillChunk(byte[] buffer, int chunkIndex, ulong seed)
+    internal static void FillChunk(byte[] buffer, int chunkIndex, ulong seed)
     {
         ulong chunkSalt = unchecked((ulong)(uint)chunkIndex << 32);
         for (int j = 0; j < buffer.Length; j += 8)
@@ -184,7 +188,7 @@ internal static class FastTcpWeakNetBench
         }
     }
 
-    private static byte[] ExpectedHash(int chunkCount, ulong seed)
+    internal static byte[] ExpectedHash(int chunkCount, ulong seed)
     {
         byte[] buffer = new byte[ChunkBytes];
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -204,7 +208,7 @@ internal static class FastTcpWeakNetBench
 
     private static async Task<string> RunOnceAsync(double lossPct, double reverseLossPct, double rttMs, double linkMbps, double rateMbps,
         int totalMib, int warmupMib, long queueBytes, int flowWindowBytes, int symbolBytes, bool recordLook, ulong seed,
-        string label, double tailSkipPercent)
+        string label, double tailSkipPercent, string layer)
     {
         long totalBytes = chunkTotal(totalMib);
         long warmupBytes = chunkTotal(warmupMib);
@@ -273,7 +277,7 @@ internal static class FastTcpWeakNetBench
                 SynRetryMs = 200, MaxSynAttempts = 20,
             }, shaper.ClientSink);
             appClientRef = appClient;
-            tunnelServer = new TunnelSessionServer(new TunnelEstablishedServerOptions
+            tunnelServer = layer == "full" ? new TunnelSessionServer(new TunnelEstablishedServerOptions
             {
                 Authorizer = new AllowAllExitAuthorizer(),
                 Connector = new SocketTcpExitConnector(),
@@ -282,8 +286,8 @@ internal static class FastTcpWeakNetBench
                 MaxConcurrentFlows = 8,
                 RelayBufferSize = 64 * 1024,
                 ConnectTimeout = TimeSpan.FromSeconds(10),
-            });
-            TunnelSessionServer admittedServer = tunnelServer;
+            }) : null;
+            TunnelSessionServer? admittedServer = tunnelServer;
             var serverReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Task serverTask = Task.Run(async () =>
             {
@@ -292,7 +296,7 @@ internal static class FastTcpWeakNetBench
                     FakeTcpStreamCoreAcceptedSession accepted = await streamServer.AcceptAsync(timeout.Token).ConfigureAwait(false);
                     serverTransport = accepted.Transport;
                     serverTls = await StreamCoreTlsSecurity.CreateServerAsync(accepted.Transport, accepted.Context, serverTlsOptions, timeout.Token).ConfigureAwait(false);
-                    if (!admittedServer.TryStartAdmittedSession(serverTls)) throw new IOException("TunnelSessionServer refused admitted TLS session.");
+                    if (layer == "full" && !admittedServer!.TryStartAdmittedSession(serverTls)) throw new IOException("TunnelSessionServer refused admitted TLS session.");
                     serverReady.TrySetResult();
                 }
                 catch (Exception exception)
@@ -302,11 +306,14 @@ internal static class FastTcpWeakNetBench
             }, timeout.Token);
             FakeTcpAppearanceSessionTransport clientTransport = await appClient.ConnectAsync(0, timeout.Token).ConfigureAwait(false);
             clientTls = await StreamCoreTlsSecurity.CreateClientAsync(clientTransport, clientTlsOptions, timeout.Token).ConfigureAwait(false);
-            tunnelClient = TunnelClientSession.CreateAdmitted(clientTls, muxOptions);
+            tunnelClient = layer == "full" ? TunnelClientSession.CreateAdmitted(clientTls, muxOptions) : null;
             await serverReady.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
             await serverTask.ConfigureAwait(false);
-            byte[] openPayload = TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, backendPort));
-            flow = await tunnelClient.OpenFlowAsync(openPayload, timeout.Token).ConfigureAwait(false);
+            if (layer == "full")
+            {
+                byte[] openPayload = TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, backendPort));
+                flow = await tunnelClient!.OpenFlowAsync(openPayload, timeout.Token).ConfigureAwait(false);
+            }
 
             long[] submitTicks = new long[chunkCount];
             long[] completionTicks = new long[chunkCount];
@@ -318,19 +325,16 @@ internal static class FastTcpWeakNetBench
             long bytesReceived = 0;
             long[]? computedCompletionTicks = null;
 
-            backendTask = Task.Run(async () =>
+            async Task ReadDataAsync(Func<Memory<byte>, CancellationToken, ValueTask<int>> read)
             {
-                using TcpClient backendClient = await backend.AcceptTcpClientAsync(timeout.Token).ConfigureAwait(false);
-                backendAccepted.TrySetResult();
-                NetworkStream stream = backendClient.GetStream();
                 byte[] readBuffer = new byte[ChunkBytes];
                 using IncrementalHash actual = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 long received = 0;
                 int boundary = 0;
                 while (received < totalBytes)
                 {
-                    int n = await stream.ReadAsync(readBuffer.AsMemory(), timeout.Token).ConfigureAwait(false);
-                    if (n == 0) throw new EndOfStreamException("TcpExit backend ended after " + received + " bytes.");
+                    int n = await read(readBuffer.AsMemory(), timeout.Token).ConfigureAwait(false);
+                    if (n == 0) throw new EndOfStreamException((layer == "full" ? "TcpExit backend" : "TLS stream") + " ended after " + received + " bytes.");
                     actual.AppendData(readBuffer, 0, n);
                     received += n;
                     long now = Stopwatch.GetTimestamp();
@@ -355,20 +359,46 @@ internal static class FastTcpWeakNetBench
                 bytesReceived = received;
                 actualHash = actual.GetHashAndReset();
                 computedCompletionTicks = completionTicks;
-            }, timeout.Token);
+            }
 
-            await backendAccepted.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
-            writerTask = Task.Run(async () =>
+            if (layer == "full")
             {
-                byte[] chunk = new byte[ChunkBytes];
-                for (int i = 0; i < chunkCount; i++)
+                backendTask = Task.Run(async () =>
                 {
-                    FillChunk(chunk, i, seed);
-                    submitTicks[i] = Stopwatch.GetTimestamp();
-                    await flow.WriteAsync(chunk, timeout.Token).ConfigureAwait(false);
-                }
-                await flow.CompleteWritesAsync(timeout.Token).ConfigureAwait(false);
-            }, timeout.Token);
+                    using TcpClient backendClient = await backend.AcceptTcpClientAsync(timeout.Token).ConfigureAwait(false);
+                    backendAccepted.TrySetResult();
+                    NetworkStream stream = backendClient.GetStream();
+                    await ReadDataAsync((buffer, token) => stream.ReadAsync(buffer, token)).ConfigureAwait(false);
+                }, timeout.Token);
+                await backendAccepted.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+                writerTask = Task.Run(async () =>
+                {
+                    byte[] chunk = new byte[ChunkBytes];
+                    for (int i = 0; i < chunkCount; i++)
+                    {
+                        FillChunk(chunk, i, seed);
+                        submitTicks[i] = Stopwatch.GetTimestamp();
+                        await flow!.WriteAsync(chunk, timeout.Token).ConfigureAwait(false);
+                    }
+                    await flow!.CompleteWritesAsync(timeout.Token).ConfigureAwait(false);
+                }, timeout.Token);
+            }
+            else
+            {
+                StreamCoreTlsSession serverSession = serverTls ?? throw new InvalidOperationException("server TLS session was not established.");
+                backendTask = Task.Run(() => ReadDataAsync((buffer, token) => serverSession.ReadAsync(buffer, token)), timeout.Token);
+                writerTask = Task.Run(async () =>
+                {
+                    byte[] chunk = new byte[ChunkBytes];
+                    for (int i = 0; i < chunkCount; i++)
+                    {
+                        FillChunk(chunk, i, seed);
+                        submitTicks[i] = Stopwatch.GetTimestamp();
+                        await clientTls!.WriteAsync(chunk, timeout.Token).ConfigureAwait(false);
+                    }
+                    await clientTls!.FlushAsync(timeout.Token).ConfigureAwait(false);
+                }, timeout.Token);
+            }
 
             await Task.WhenAll(backendTask, writerTask).WaitAsync(timeout.Token).ConfigureAwait(false);
             shaper.ThrowIfFaulted();
@@ -402,13 +432,14 @@ internal static class FastTcpWeakNetBench
             long wireDeliveredPackets = forward.PacketsOut + reverse.PacketsOut;
             FakeTcpAppearanceTransportStats appearanceStats = serverTransport!.GetStats();
             StreamCoreSessionStats? streamStats = serverTls?.GetStreamCoreStats();
-            TunnelServerSessionStats tunnelStats = tunnelServer.GetStats();
+            object? tunnelStats = tunnelServer?.GetStats();
             bool exact = bytesReceived == totalBytes && completionTicks[chunkCount - 1] > 0;
             bool shaMatch = CryptographicOperations.FixedTimeEquals(expectedHash, actualHash);
             bool valid = exact && shaMatch;
             var result = new Dictionary<string, object?>
             {
                 ["kind"] = "fasttcp-weaknet",
+                ["layer"] = layer,
                 ["label"] = label,
                 ["valid"] = valid,
                 ["mode"] = "bbr",
@@ -478,9 +509,10 @@ internal static class FastTcpWeakNetBench
                     ["maxParityRows"] = 20,
                     ["tailFlushMs"] = 1,
                     ["flowWindowRttFactor"] = 1.25,
+                    ["layer"] = layer,
                     ["protocolPacketWireBytes"] = config.PacketWireBytes,
                 },
-                ["notes"] = "In-process synthetic link shim (not WAN/gate): TunnelFlow client write -> shared StreamCore/TLS1.3/TS1Q session -> appearance (record-look geometry) -> synthetic shaper -> server -> TcpExit loopback backend read; forward loss is client->server payload; wire counters are shaper offered/delivered IP packets including handshake.",
+                ["notes"] = layer == "full" ? "In-process synthetic link shim (not WAN/gate): TunnelFlow client write -> shared StreamCore/TLS1.3/TS1Q session -> appearance (record-look geometry) -> synthetic shaper -> server -> TcpExit loopback backend read; forward loss is client->server payload; wire counters are shaper offered/delivered IP packets including handshake." : "In-process synthetic link shim (not WAN/gate): TLS session write -> StreamCore/TLS1.3/TS1Q -> appearance (record-look geometry) -> synthetic shaper -> server TLS read; NO TunnelCore/TcpExit; forward loss is client->server payload; wire counters are shaper offered/delivered IP packets including handshake.",
                 ["stats"] = new Dictionary<string, object?>
                 {
                     ["appearance"] = appearanceStats,

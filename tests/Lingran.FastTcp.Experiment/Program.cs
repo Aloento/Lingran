@@ -27,6 +27,8 @@ public static class Program
                 "layer-bench" => await LayerBenchmarkExperiment.RunAsync(rest).ConfigureAwait(false),
                 "endpoint-bench" => await EndpointBenchmarkExperiment.RunAsync(rest).ConfigureAwait(false),
                 "weaknet-fasttcp" => await FastTcpWeakNetBench.RunAsync(rest).ConfigureAwait(false),
+                "raw-weaknet" => await RawTunWeakNetExperiment.RunRoleAsync(rest).ConfigureAwait(false),
+                "raw-tun-matrix" => await RawTunWeakNetExperiment.RunMatrixAsync(rest).ConfigureAwait(false),
                 "help" or "--help" or "-h" => Help(),
                 _ => Unknown(command),
             };
@@ -77,8 +79,11 @@ public static class Program
         Console.WriteLine("      datagrams and report per-endpoint CPU plus cross-process per-chunk p95. Not a WAN benchmark.");
         Console.WriteLine("  weaknet-fasttcp [--loss-pct n] [--reverse-loss-pct n] [--rtt-ms n] [--link-mbps n] [--rate-mbps n]");
         Console.WriteLine("      [--bytes-mib n] [--warmup-mib n] [--queue-kib n] [--flow-window-bytes n] [--symbol-bytes n] [--record-look on|off]");
-        Console.WriteLine("      [--tail-skip-percent n] [--seed n] [--label text] [--out path] — local-only synthetic shim for FastTCP full-stack");
+        Console.WriteLine("      [--tail-skip-percent n] [--seed n] [--label text] [--out path] [--layer full|tls] — local-only synthetic shim for FastTCP full-stack");
         Console.WriteLine("      weak-network directional validation (not WAN/hard gate); forward loss applies client->server payload.");
+        Console.WriteLine("  raw-weaknet --role server|client --run-dir dir --interface name ... — Linux root TUN raw-carrier server/client role.");
+        Console.WriteLine("  raw-tun-matrix --run-dir newdir [--cells '1/20;1/120;5/20;5/120'] [--reps n] [--out path] — root Linux");
+        Console.WriteLine("      orchestrator: two own netns with TUN each + veth + tc-netem; real raw-packet/TUN lab (not WAN/hard gate).");
         return 0;
     }
 

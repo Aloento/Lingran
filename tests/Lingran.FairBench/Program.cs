@@ -36,6 +36,7 @@ internal static class Program
                 "probe" => Probe.RunProbe(rest),
                 "streamcore-server" => StreamCorePeer.RunServer(rest).GetAwaiter().GetResult(),
                 "streamcore-client" => StreamCorePeer.RunClient(rest).GetAwaiter().GetResult(),
+                "fasttcp-weaknet" => FastTcpWeakNetAdapter.Run(rest),
                 "run" => IsUdpRelayRun(rest) ? UdpRelayCommand.Run(rest) : RunCommand.Run(rest),
                 _ => Unknown(args[0]),
             };
@@ -76,6 +77,8 @@ internal static class Program
         writer.WriteLine("  probe             Sequential RTT/loss ping probe and optional flood goodput probe.");
         writer.WriteLine("  streamcore-server Raw StreamCore engine receiver process (no TLS 1.3/TS1Q layer).");
         writer.WriteLine("  streamcore-client Raw StreamCore engine generator/sender process.");
+        writer.WriteLine("  fasttcp-weaknet   Run/normalize the FastTCP synthetic-shim weaknet arm into explicit FairBench-shaped fields");
+        writer.WriteLine("                    (not SOCKS5 proxy/WAN/raw-packet/gate evidence; see FASTTCP_WEAKNET_ADAPTER.md).");
         writer.WriteLine("  run               Orchestrate a fair shaped run (arm=streamcore|proxy|direct|udp-relay).");
         writer.WriteLine("                    udp-relay drives a relay-only UDP client/server packet path with deterministic echoed datagrams.");
         writer.WriteLine();
