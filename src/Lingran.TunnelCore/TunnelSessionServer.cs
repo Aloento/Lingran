@@ -850,10 +850,42 @@ public sealed class TunnelSessionServer : IAsyncDisposable
         }
     }
 
+    // A batch holds up to two maximum-sized UDP replies so a reply always fits after a flush; the linger is only
+    // used while a reply stream is active and stops once one TLS-record-sized batch is ready.
+    private const int UdpWriteBatchBytes = 2 * (TunnelMessageFraming.LengthPrefixBytes + UdpExitProtocol.MaxDataMessageLength);
+    private const int UdpWriteFlushThresholdBytes = 16 * 1024;
+    private static readonly TimeSpan UdpWriteCoalesceDelay = TimeSpan.FromMilliseconds(2);
+    private static readonly TimeSpan UdpRecentTrafficWindow = TimeSpan.FromMilliseconds(25);
+
+    private static UdpExitStatus? ValidateUdpReply(UdpExitReceiveResult result)
+    {
+        if (result.Oversized) return UdpExitStatus.LimitExceeded;
+        if (result.Length < 0 || result.Length > UdpExitProtocol.MaxDatagramPayloadBytes) return UdpExitStatus.SocketFailed;
+        return null;
+    }
+
+    private static bool TryAppendUdpReply(TunnelMessageBatch batch, ReadOnlySpan<byte> payload)
+        => batch.TryAppend(UdpExitProtocol.EncodeData(payload));
+
+    private static async ValueTask<bool> TryFlushUdpRepliesAsync(TunnelFlow flow, TunnelMessageBatch batch, CancellationToken token)
+    {
+        try
+        {
+            await batch.FlushAsync(flow, token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) { return false; }
+        catch (Exception) { return false; }
+    }
+
     private async Task PumpUdpExitToFlowAsync(TunnelFlow flow, IUdpExitConnection connection, CancellationTokenSource relayCts, DatagramActivity activity, DatagramTerminal terminal)
     {
         CancellationToken token = relayCts.Token;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(UdpExitProtocol.MaxDatagramPayloadBytes);
+        using var batch = new TunnelMessageBatch(UdpWriteBatchBytes);
+        Task<UdpExitReceiveResult>? pendingReceive = null;
+        long lastFlushTimestamp = 0;
+        int pendingPayloadBytes = 0;
         try
         {
             while (!token.IsCancellationRequested)
@@ -861,7 +893,10 @@ public sealed class TunnelSessionServer : IAsyncDisposable
                 UdpExitReceiveResult result;
                 try
                 {
-                    result = await connection.ReceiveAsync(buffer.AsMemory(0, UdpExitProtocol.MaxDatagramPayloadBytes), token).ConfigureAwait(false);
+                    Task<UdpExitReceiveResult> receive = pendingReceive
+                        ?? connection.ReceiveAsync(buffer.AsMemory(0, UdpExitProtocol.MaxDatagramPayloadBytes), token).AsTask();
+                    pendingReceive = null;
+                    result = await receive.ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { return; }
                 catch (SocketException exception)
@@ -876,33 +911,107 @@ public sealed class TunnelSessionServer : IAsyncDisposable
                     await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
                     return;
                 }
-                if (result.Oversized)
+                UdpExitStatus? invalid = ValidateUdpReply(result);
+                if (invalid is not null)
                 {
-                    terminal.TrySet(UdpExitStatus.LimitExceeded);
-                    await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
-                    return;
-                }
-                if (result.Length < 0 || result.Length > UdpExitProtocol.MaxDatagramPayloadBytes)
-                {
-                    terminal.TrySet(UdpExitStatus.SocketFailed);
+                    terminal.TrySet(invalid.Value);
                     await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
                     return;
                 }
                 activity.Touch();
-                try
+                if (!TryAppendUdpReply(batch, buffer.AsSpan(0, result.Length)))
                 {
-                    byte[] message = UdpExitProtocol.EncodeData(buffer.AsSpan(0, result.Length));
-                    await TunnelMessageFraming.WriteMessageAsync(flow, message, token).ConfigureAwait(false);
-                    Interlocked.Add(ref _bytesToClient, result.Length);
+                    if (!await TryFlushUdpRepliesAsync(flow, batch, token).ConfigureAwait(false)) return;
+                    Interlocked.Add(ref _bytesToClient, pendingPayloadBytes);
+                    pendingPayloadBytes = 0;
+                    lastFlushTimestamp = Stopwatch.GetTimestamp();
                     activity.Touch();
+                    if (!TryAppendUdpReply(batch, buffer.AsSpan(0, result.Length)))
+                    {
+                        terminal.TrySet(UdpExitStatus.SocketFailed);
+                        await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                        return;
+                    }
                 }
-                catch (OperationCanceledException) { return; }
-                catch (Exception) { return; }
+                pendingPayloadBytes += result.Length;
+                long now = Stopwatch.GetTimestamp();
+                bool recentTraffic = lastFlushTimestamp != 0
+                    && Stopwatch.GetElapsedTime(lastFlushTimestamp, now) < UdpRecentTrafficWindow;
+                if (batch.Length < UdpWriteFlushThresholdBytes && (recentTraffic || batch.Count > 1))
+                {
+                    long deadline = now + (long)(UdpWriteCoalesceDelay.TotalSeconds * Stopwatch.Frequency);
+                    while (batch.Length < UdpWriteFlushThresholdBytes)
+                    {
+                        TimeSpan remaining = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), deadline);
+                        if (remaining <= TimeSpan.Zero) break;
+                        Task<UdpExitReceiveResult> next = connection.ReceiveAsync(buffer.AsMemory(0, UdpExitProtocol.MaxDatagramPayloadBytes), token).AsTask();
+                        Task completed = await Task.WhenAny(next, Task.Delay(remaining, token)).ConfigureAwait(false);
+                        if (!ReferenceEquals(completed, next))
+                        {
+                            token.ThrowIfCancellationRequested();
+                            pendingReceive = next;
+                            break;
+                        }
+                        UdpExitReceiveResult extra;
+                        try { extra = await next.ConfigureAwait(false); }
+                        catch (OperationCanceledException) { return; }
+                        catch (SocketException exception)
+                        {
+                            terminal.TrySet(exception.SocketErrorCode == SocketError.ConnectionRefused ? UdpExitStatus.Unreachable : UdpExitStatus.SocketFailed);
+                            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                            return;
+                        }
+                        catch (Exception)
+                        {
+                            terminal.TrySet(UdpExitStatus.SocketFailed);
+                            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                            return;
+                        }
+                        UdpExitStatus? extraInvalid = ValidateUdpReply(extra);
+                        if (extraInvalid is not null)
+                        {
+                            terminal.TrySet(extraInvalid.Value);
+                            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                            return;
+                        }
+                        activity.Touch();
+                        if (!TryAppendUdpReply(batch, buffer.AsSpan(0, extra.Length)))
+                        {
+                            if (!await TryFlushUdpRepliesAsync(flow, batch, token).ConfigureAwait(false)) return;
+                            Interlocked.Add(ref _bytesToClient, pendingPayloadBytes);
+                            pendingPayloadBytes = 0;
+                            lastFlushTimestamp = Stopwatch.GetTimestamp();
+                            activity.Touch();
+                            if (!TryAppendUdpReply(batch, buffer.AsSpan(0, extra.Length)))
+                            {
+                                terminal.TrySet(UdpExitStatus.SocketFailed);
+                                await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                                return;
+                            }
+                        }
+                        pendingPayloadBytes += extra.Length;
+                    }
+                }
+                if (!await TryFlushUdpRepliesAsync(flow, batch, token).ConfigureAwait(false)) return;
+                Interlocked.Add(ref _bytesToClient, pendingPayloadBytes);
+                pendingPayloadBytes = 0;
+                lastFlushTimestamp = Stopwatch.GetTimestamp();
+                activity.Touch();
             }
         }
+        catch (OperationCanceledException) { }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            // A reply receive left pending by the coalescing window still owns the receive buffer; only return it
+            // once that receive has observed cancellation.
+            bool canReturnBuffer = true;
+            if (pendingReceive is not null)
+            {
+                try { await pendingReceive.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+                catch (Exception) { }
+                canReturnBuffer = pendingReceive.IsCompleted;
+            }
+            if (canReturnBuffer) ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
