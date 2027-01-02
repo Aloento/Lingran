@@ -469,7 +469,49 @@ public sealed class FakeTcpAppearanceRealCoverTests
         byte[] request = Encoding.ASCII.GetBytes($"GET / HTTP/1.1\r\nHost: {RealCoverTlsFixture.Host}\r\nConnection: close\r\n\r\n");
         await stream.WriteAsync(request, cancellationToken);
         await stream.FlushAsync(cancellationToken);
-        return Encoding.UTF8.GetString(await ReadToEndAsync(stream, cancellationToken));
+        // Kestrel completes HTTP/1.1 Connection: close by disposing SslStream without ShutdownAsync, so it does not
+        // emit a TLS close_notify alert. BouncyCastle TLS 1.3 correctly reports transport EOF without close_notify
+        // as TlsNoCloseNotifyException. Read the framed HTTP response by Content-Length instead of waiting for EOF.
+        return Encoding.UTF8.GetString(await ReadHttp11ResponseAsync(stream, cancellationToken));
+    }
+
+    private static async Task<byte[]> ReadHttp11ResponseAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        using var headerBytes = new MemoryStream();
+        byte[] single = new byte[1];
+        while (true)
+        {
+            int read = await stream.ReadAsync(single, cancellationToken);
+            if (read <= 0) throw new IOException("The connection closed before the HTTP/1.1 response headers completed.");
+            headerBytes.WriteByte(single[0]);
+            if (headerBytes.Length > 64 * 1024) throw new IOException("HTTP/1.1 response headers exceeded 64 KiB.");
+            if (single[0] == (byte)'\n' && headerBytes.Length >= 4)
+            {
+                byte[] buffered = headerBytes.GetBuffer();
+                int length = (int)headerBytes.Length;
+                if (buffered[length - 4] == (byte)'\r' && buffered[length - 3] == (byte)'\n'
+                    && buffered[length - 2] == (byte)'\r' && buffered[length - 1] == (byte)'\n') break;
+            }
+        }
+        byte[] headers = headerBytes.ToArray();
+        string headerText = Encoding.ASCII.GetString(headers);
+        int contentLength = -1;
+        foreach (string line in headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+        {
+            int colon = line.IndexOf(':');
+            if (colon <= 0) continue;
+            if (line.AsSpan(0, colon).Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(line.AsSpan(colon + 1).Trim(), out int parsed))
+            {
+                contentLength = parsed;
+            }
+        }
+        if (contentLength < 0) throw new IOException("The HTTP/1.1 response did not declare Content-Length.");
+        byte[] body = contentLength == 0 ? [] : await ReadExactAsync(stream, contentLength, cancellationToken);
+        byte[] response = new byte[headers.Length + body.Length];
+        headers.CopyTo(response, 0);
+        body.CopyTo(response, headers.Length);
+        return response;
     }
 
     private static async Task<(string Status, byte[] HeaderBlock, byte[] Body)> SendMinimalHttp2Async(Stream stream, string authority, CancellationToken cancellationToken)
