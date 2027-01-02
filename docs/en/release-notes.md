@@ -23,7 +23,7 @@
 - StreamCoreV1, T1, HTTP/3 cover and FastTCP raw carry TCP exits only; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3/1 carries IPv4/IPv6 raw IP in a separate explicit mode.
 - TUN and L3 modes do not provide custom DNS, Fake-IP, a local DNS listener, OS-wide kill switch or system proxy integration. TUN capture is IPv4 TCP only.
 - Windows client-to-Windows WinDivert server L3 and macOS full-tunnel routing may require additional driver setup and testing on your topology.
-- Android and iOS packages are configured from app-private files; there is no configuration import UI, Keystore integration, DNS proxy or app-store signing.
+- Android and iOS packages load configuration from app-private files or the iOS App Group and provide in-app import for configuration JSON and trust roots; tokens and private keys are never imported. There is no Keystore integration, DNS proxy or app-store signing.
 - FastTCP raw, `lossyWan`, T1 direct, HTTP/3 cover, Linux GSO/GRO and Windows TUN are explicit opt-ins and are not enabled by default.
 
 ---

@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Lingran.Auth;
 using Lingran.Config;
+using Lingran.Mobile.Core.Import;
 using Lingran.L3.Quic;
 using Lingran.Mobile.Core.Tun;
 
@@ -427,51 +428,15 @@ public static class MobileL3ConfigurationLoader
             return (null, InvalidTrustRoot());
         }
         if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
-        if (!TryCountCertificateBlocks(text.AsSpan(), out int count))
+        if (!MobileTrustRootValidator.TryImport(text, out X509Certificate2[]? certificates))
             return (null, InvalidTrustRoot());
-        var collection = new X509Certificate2Collection();
-        try
-        {
-            collection.ImportFromPem(text.AsSpan());
-            if (collection.Count != count) return (null, InvalidTrustRoot());
-            X509Certificate2[] certificates = collection.Cast<X509Certificate2>().ToArray();
-            collection.Clear();
-            return (certificates, null);
-        }
-        catch (Exception exception) when (exception is CryptographicException or ArgumentException)
-        {
-            return (null, InvalidTrustRoot());
-        }
-        finally
-        {
-            DisposeAll(collection);
-        }
+        return (certificates, null);
     }
 
     private static MobileL3Diagnostic InvalidTrustRoot() => new("mobile.l3.trust_root_invalid", "$",
         "The trust root must be a UTF-8 PEM file containing only 1 to 32 CERTIFICATE blocks with valid certificates.");
 
-    private static bool TryCountCertificateBlocks(ReadOnlySpan<char> text, out int count)
-    {
-        count = 0;
-        while (true)
-        {
-            while (!text.IsEmpty && char.IsWhiteSpace(text[0])) text = text[1..];
-            if (text.IsEmpty) return count is >= 1 and <= MaxTrustRoots;
-            if (!PemEncoding.TryFind(text, out PemFields fields) || fields.Location.Start.Value != 0) return false;
-            if (!text[fields.Label].SequenceEqual("CERTIFICATE".AsSpan())) return false;
-            count++;
-            if (count > MaxTrustRoots) return false;
-            text = text[fields.Location.End.Value..];
-        }
-    }
-
     private static void DisposeAll(X509Certificate2[] certificates)
-    {
-        foreach (X509Certificate2 certificate in certificates) certificate.Dispose();
-    }
-
-    private static void DisposeAll(X509Certificate2Collection certificates)
     {
         foreach (X509Certificate2 certificate in certificates) certificate.Dispose();
     }

@@ -44,7 +44,7 @@ public sealed class MainWindowViewModel : ObservableObject
         Insights = new InsightsPageViewModel(_text);
         Tools = new ToolsPageViewModel(_text, services.DiagnosticStatus, services.DiagnosticMessages, Runtime, services.Dispatcher);
         Settings = new SettingsPageViewModel(
-            _text, services.ConfigValidation, services.ConfigFiles, services.Workspace, Runtime, Appearance);
+            _text, services.ConfigValidation, services.ConfigFiles, services.Workspace, Runtime, Appearance, services.ImportPlatform);
 
         NavigationItems = Sections
             .Select((section, index) => new NavigationItemViewModel(
