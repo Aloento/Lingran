@@ -2,6 +2,7 @@
   "solution": {
     "path": "Lingran.slnx",
     "projects": [
+      "tests/Lingran.UdpLane.Tests/Lingran.UdpLane.Tests.csproj",
       "src/Lingran.Client.Net/Lingran.Client.Net.csproj",
       "src/Lingran.Dns/Lingran.Dns.csproj",
       "src/Lingran.TcpStack/Lingran.TcpStack.csproj",
