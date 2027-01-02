@@ -184,13 +184,13 @@ Options:
                                or full. Defaults to LocalApplicationData/Lingran/tun with a safe temporary
                                fallback. Accepted on Windows, Linux and macOS. Without a configured tun
                                section the run stays a loopback SOCKS5/HTTP CONNECT host.
-  --tun-adapter <name>         (run, Windows only) Optional Wintun adapter name for TUN mode; default
+   --tun-adapter <name>         (run, Windows only) Optional Wintun adapter name for TUN mode; default
                                Lingran. Linux and macOS select the platform TUN device automatically and
                                reject this flag.
-  --tun-create                 (run, Windows only) Create the Wintun adapter (elevated, official Wintun
+   --tun-create                 (run, Windows only) Create the Wintun adapter (elevated, official Wintun
                                driver) instead of opening an existing adapter; uses the default or
                                --tun-adapter name. Rejected on Linux and macOS.
-  --tun-wintun-dll <file>      (run, Windows only) Absolute path to the official wintun.dll; omitted loads
+   --tun-wintun-dll <file>      (run, Windows only) Absolute path to the official wintun.dll; omitted loads
                                only the DLL next to the executable. Rejected on Linux and macOS.
   -h, --help                   Show this help.
 
@@ -231,10 +231,9 @@ transaction back on startup failure or normal/Ctrl+C exit. TCP, UDP (including D
 as ordinary tunneled payload), ICMPv4 echo and, when IPv6 capture is enabled, ICMPv6 echo are
 dispatched through the composed ClientHost carriers (StreamCore, FastTCP, TLS-TCP as configured)
 with policy and fresh health checks and no direct fallback. tun.mode full captures all IPv4
-traffic plus IPv6 when tun.includeIpv6 is true; split captures the configured CIDR routes.
-tun.includeIpv6 enables IPv6 capture on Linux and macOS; the built-in Windows route backend
-currently supports IPv4 only and clearly rejects includeIpv6=true with cli.tun_ipv6_unsupported
-until a dual-stack backend is available. Windows uses the default adapter name Lingran with
+   traffic plus IPv6; split captures the configured CIDR routes. tun.includeIpv6 defaults to true on
+   Windows, Linux and macOS; set it to false for an IPv4-only tunnel. Windows uses dual-stack TUN
+   routing with the default adapter name Lingran and
 optional --tun-adapter, --tun-create and --tun-wintun-dll overrides; Linux and macOS select the
 platform TUN device automatically and reject those Wintun-only flags. --tun-state-dir is optional
 on every platform and defaults to LocalApplicationData/Lingran/tun with a safe temporary fallback.
@@ -1298,7 +1297,7 @@ per-frame ACK/retransmit.
         await using (dnsRuntime)
         {
             (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
-                await ComposeHostAsync(
+                await tunRuntime.ComposeHost(
                     plan, policy, options, trustRoots?.Certificates, cancellationToken, dnsRuntime?.Resolver,
                     loaded.QuicStream).ConfigureAwait(false);
             if (host is null)

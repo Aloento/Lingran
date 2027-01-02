@@ -32,8 +32,9 @@ internal sealed class CliTunRuntime
 
 /// <summary>
 /// CLI-side fail-closed gates for TUN. A configured tun.mode split/full enters the TUN path automatically;
-/// absent or disabled TUN stays on the loopback SOCKS host. Custom DNS, managed system proxy, rule-set
-/// stores, Wintun-only flags on other platforms and invalid routes are rejected before any device or route I/O.
+/// absent or disabled TUN stays on the loopback SOCKS host. IPv6 capture follows tun.includeIpv6 (default true).
+/// Custom DNS, managed system proxy, rule-set stores, Wintun-only flags on other platforms and invalid routes
+/// are rejected before any device or route I/O.
 /// </summary>
 internal sealed record CliTunPreparation(CliTunPlan? Plan, IReadOnlyList<CliDiagnostic> Diagnostics)
 {
@@ -47,7 +48,6 @@ internal static class CliTun
     internal const string SystemProxyUnsupportedCode = "cli.tun_system_proxy_unsupported";
     internal const string DnsUnsupportedCode = "cli.tun_dns_unsupported";
     internal const string RuleSetUnsupportedCode = "cli.tun_rule_set_unsupported";
-    internal const string Ipv6UnsupportedCode = "cli.tun_ipv6_unsupported";
     internal const string RouteInvalidCode = "cli.tun_route_invalid";
     internal const string InvalidOptionsCode = "cli.tun_invalid_options";
     internal const string InvalidStateDirectoryCode = "cli.tun_invalid_state_directory";
@@ -218,11 +218,6 @@ internal static class CliTun
         string code = "cli." + exception.Code.Replace('.', '_');
         string path = "";
         string message = exception.Message;
-        if (exception.Code == "tun.ipv6_unsupported")
-        {
-            path = "$.tun.includeIpv6";
-            message = "IPv6 TUN capture is not available with the current Windows route backend; set tun.includeIpv6=false or run on Linux/macOS. (" + exception.Message + ")";
-        }
         CliOutput.Error(error, code, path, message);
     }
 }

@@ -272,7 +272,7 @@ public sealed class CliDnsTests
         CliHarnessResult check = await CliHarness.RunAsync(["check-config", "--config", path]);
         Assert.Equal(1, check.ExitCode);
         Assert.Equal("", check.StandardOutput);
-        Assert.Contains("error: client_host.unsupported_capability [$.tun]", check.StandardError);
+        Assert.Contains("error: client_host.unsupported_capability [$.lanShare.enabled]", check.StandardError);
         Assert.DoesNotContain("cli.dns_", check.StandardError);
         Assert.DoesNotContain("dns: custom in-process", check.AllOutput);
         Assert.Equal(0, dnsServer.QueryCount);

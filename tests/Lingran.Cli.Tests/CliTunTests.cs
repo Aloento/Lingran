@@ -34,7 +34,9 @@ public sealed class CliTunTests
         Assert.Contains("TCP, UDP (including DNS sent to UDP/53", result.StandardOutput);
         Assert.Contains("ICMPv4 echo", result.StandardOutput);
         Assert.Contains("ICMPv6 echo", result.StandardOutput);
-        Assert.Contains("includeIpv6=true", result.StandardOutput);
+        Assert.Contains("tun.includeIpv6 defaults to true", result.StandardOutput);
+        Assert.Contains("IPv4-only tunnel", result.StandardOutput);
+        Assert.DoesNotContain("currently supports IPv4 only", result.StandardOutput);
         Assert.Contains("Linux and macOS", result.StandardOutput);
         Assert.Contains("no direct fallback", result.StandardOutput);
     }
@@ -155,7 +157,7 @@ public sealed class CliTunTests
         Assert.True(plan.CreateAdapter);
         Assert.Equal(stateDirectory, plan.StateDirectory);
         Assert.Equal(dllPath, plan.WintunDllPath);
-        Assert.False(plan.IncludeIpv6);
+        Assert.True(plan.IncludeIpv6);
         Assert.Equal(TunMode.Split, plan.Mode);
         Assert.Equal(["203.0.113.0/24"], plan.Capture.IncludedRoutes!.Select(static route => route.ToString()).ToArray());
 
@@ -170,6 +172,7 @@ public sealed class CliTunTests
         Assert.True(full.IsValid, Describe(full));
         Assert.Equal(CliTun.DefaultAdapterName, full.Plan!.InterfaceName);
         Assert.Equal(TunMode.Full, full.Plan.Mode);
+        Assert.False(full.Plan.IncludeIpv6);
         Assert.Equal(CliTun.DefaultStateDirectory(), full.Plan.StateDirectory);
         Assert.True(CliTun.IsValidStateDirectory(full.Plan.StateDirectory));
         Assert.Equal("full", full.Plan.Capture.Mode == Lingran.SplitTun.Routing.CaptureMode.FullTunnel ? "full" : "unexpected");
@@ -180,6 +183,7 @@ public sealed class CliTunTests
         Assert.False(unix.Plan.CreateAdapter);
         Assert.Null(unix.Plan.WintunDllPath);
         Assert.Equal(stateDirectory, unix.Plan.StateDirectory);
+        Assert.True(unix.Plan.IncludeIpv6);
         Assert.Equal(["203.0.113.0/24"], unix.Plan.Capture.IncludedRoutes!.Select(static route => route.ToString()).ToArray());
 
         AssertDiagnostic(CliTun.Prepare(options, splitConfig, windows: false), CliTun.UnsupportedPlatformCode);
@@ -248,7 +252,6 @@ public sealed class CliTunTests
         document["tun"] = new JsonObject
         {
             ["mode"] = "split",
-            ["includeIpv6"] = true,
             ["routes"] = new JsonArray("203.0.113.0/24", "fd00::/8"),
         };
         string path = directory.WriteConfig(document);
@@ -331,13 +334,13 @@ public sealed class CliTunTests
             Assert.Equal("", result.StandardError);
             Assert.Contains("run: starting", result.StandardOutput);
             Assert.Contains($"run: listening on 127.0.0.1:{build.Port}", result.StandardOutput);
-            Assert.Contains("carrier: QuicStream", result.StandardOutput);
-            Assert.Contains("exit: edge-a state=Connected carrier=QuicStream", result.StandardOutput);
+            Assert.Contains("carrier: StreamCore", result.StandardOutput);
+            Assert.Contains("exit: edge-a state=Connected carrier=StreamCore", result.StandardOutput);
             string expectedAdapter = OperatingSystem.IsWindows() ? CliTun.DefaultAdapterName : "platform-default";
-            Assert.Contains($"tun: starting adapter={expectedAdapter} mode=split adapter-mode=open-existing IPv6=disabled", result.StandardOutput);
+            Assert.Contains($"tun: starting adapter={expectedAdapter} mode=split adapter-mode=open-existing IPv6=enabled", result.StandardOutput);
             Assert.Contains("tun: ready adapter=ts-tun-test mtu=1500", result.StandardOutput);
-            Assert.Contains("mode=split IPv6=disabled transaction=", result.StandardOutput);
-            Assert.Contains("tun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo inactive; mode=split; IPv6=disabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback", result.StandardOutput);
+            Assert.Contains("mode=split IPv6=enabled transaction=", result.StandardOutput);
+            Assert.Contains("tun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback", result.StandardOutput);
             Assert.Contains("run: stopping", result.StandardOutput);
             Assert.Contains("run: stopped", result.StandardOutput);
 
@@ -353,7 +356,7 @@ public sealed class CliTunTests
             Assert.Null(selected.OpenTcpFlow);
             Assert.Null(selected.OpenUdpFlow);
             Assert.Null(selected.OpenIcmpFlow);
-            Assert.False(selected.EnableIpv6);
+            Assert.True(selected.EnableIpv6);
             Assert.Equal(["198.51.100.10"], selected.RelayEndpoints.Select(static address => address.ToString()).ToArray());
             Assert.Equal(["203.0.113.0/24"], selected.Capture.IncludedRoutes!.Select(static route => route.ToString()).ToArray());
 
@@ -363,6 +366,7 @@ public sealed class CliTunTests
             Assert.Empty(backend.State);
             PlatformTunPlan plan = Assert.Single(backend.Plans);
             Assert.Contains(plan.CaptureRoutes, static route => route.Prefix.ToString() == "203.0.113.0/24");
+            Assert.NotNull(plan.Interface.IPv6Address);
             Assert.Contains(plan.BypassRoutes, static route => route.Prefix.ToString() == "198.51.100.10/32");
             Assert.Equal(Lingran.SplitTun.Protection.ProtectionKind.LocalHost, plan.CapturePlan.Protections.Match(IPAddress.Parse("10.77.0.1"))!.Kind);
             Assert.Contains(plan.BypassRoutes, static route => route.Prefix.ToString() == "10.0.0.0/8");
@@ -486,7 +490,7 @@ public sealed class CliTunTests
             using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
             CliHarnessResult result = await CliHarness.RunAsync(
-                ["run", "--config", path, "--tun-adapter", "ts-tun-test", "--tun-state-dir", stateDirectory],
+                ["run", "--config", path, "--tun-state-dir", stateDirectory],
                 cancellation.Token, tunRuntime: runtime);
 
             Assert.Equal(1, result.ExitCode);
@@ -541,7 +545,7 @@ public sealed class CliTunTests
             using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
             CliHarnessResult result = await CliHarness.RunAsync(
-                ["run", "--config", path, "--tun-adapter", "ts-tun-test", "--tun-state-dir", stateDirectory],
+                ["run", "--config", path, "--tun-state-dir", stateDirectory],
                 cancellation.Token, tunRuntime: runtime);
 
             Assert.Equal(1, result.ExitCode);
@@ -605,61 +609,46 @@ public sealed class CliTunTests
         }
     }
 
-    [Fact]
-    public async Task Builtin_windows_backend_rejects_ipv6_through_cli_with_a_clear_remediation()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Prepare_defaults_ipv6_on_and_honors_explicit_false_on_every_platform(bool windows)
     {
-        if (!OperatingSystem.IsWindows())
-            return;
         using var directory = new CliTempDirectory();
-        HostBuild build = await ClientHostTestData.CreateHostAsync();
-        try
+        string stateDirectory = directory.FilePath("tun-state");
+        JsonObject defaults = CliTestConfig.SingleNode();
+        defaults["tun"] = new JsonObject
         {
-            JsonObject document = CliTestConfig.SingleNode(port: build.Port);
-            document["tun"] = new JsonObject
-            {
-                ["mode"] = "split",
-                ["includeIpv6"] = true,
-                ["routes"] = new JsonArray("203.0.113.0/24", "fd00::/8"),
-            };
-            string path = directory.WriteConfig(document);
-            string stateDirectory = directory.FilePath("tun-ipv6-state");
-            var runtime = new CliTunRuntime
-            {
-                ComposeHost = (_, _, _, _, _, _, _) => Task.FromResult<(Lingran.ClientHost.ClientHost? Host, IReadOnlyList<CliDiagnostic> Diagnostics)>((build.Host, [])),
-            };
-            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            ["mode"] = "split",
+            ["routes"] = new JsonArray("203.0.113.0/24", "fd00::/8"),
+        };
+        CliTunPreparation enabled = CliTun.Prepare(RunOptions(null, stateDirectory), Load(defaults, allowTun: true), windows);
+        Assert.True(enabled.IsValid, Describe(enabled));
+        Assert.True(enabled.Plan!.IncludeIpv6);
+        Assert.Contains(enabled.Plan.Capture.IncludedRoutes!, static route => route.ToString() == "fd00::/8");
 
-            CliHarnessResult result = await CliHarness.RunAsync(
-                ["run", "--config", path, "--tun-state-dir", stateDirectory],
-                cancellation.Token, tunRuntime: runtime);
-
-            Assert.Equal(1, result.ExitCode);
-            Assert.Contains("tun: starting adapter=Lingran mode=split adapter-mode=open-existing IPv6=enabled", result.StandardOutput);
-            Assert.DoesNotContain("tun: ready", result.AllOutput);
-            Assert.Contains("error: cli.tun_ipv6_unsupported [$.tun.includeIpv6]:", result.StandardError);
-            Assert.Contains("set tun.includeIpv6=false or run on Linux/macOS", result.StandardError);
-            Assert.Contains("run: rejected", result.StandardError);
-            Assert.False(Directory.Exists(stateDirectory));
-            ClientHostTestData.AssertLoopbackPortAvailable(build.Port);
-        }
-        finally
+        JsonObject disabled = CliTestConfig.SingleNode();
+        disabled["tun"] = new JsonObject
         {
-            await build.DisposeAsync();
-        }
+            ["mode"] = "split",
+            ["includeIpv6"] = false,
+            ["routes"] = new JsonArray("203.0.113.0/24"),
+        };
+        CliTunPreparation ipv4Only = CliTun.Prepare(RunOptions(null, stateDirectory), Load(disabled, allowTun: true), windows);
+        Assert.True(ipv4Only.IsValid, Describe(ipv4Only));
+        Assert.False(ipv4Only.Plan!.IncludeIpv6);
+        Assert.All(ipv4Only.Plan.Capture.IncludedRoutes!, static route => Assert.True(route.IsIPv4));
     }
 
     [Fact]
-    public void Host_failure_formats_the_windows_ipv6_limit_with_user_remediation()
+    public void Host_failure_formats_the_backend_code_and_message()
     {
         using var error = new StringWriter();
 
-        CliTun.WriteHostFailure(error, new ProxyTunHostException("tun.ipv6_unsupported", "backend detail"));
+        CliTun.WriteHostFailure(error, new ProxyTunHostException("tun.device_open_failed", "backend detail"));
 
         string text = error.ToString();
-        Assert.Contains("error: cli.tun_ipv6_unsupported [$.tun.includeIpv6]:", text);
-        Assert.Contains("tun.includeIpv6=false", text);
-        Assert.Contains("Linux/macOS", text);
-        Assert.Contains("backend detail", text);
+        Assert.Contains("error: cli.tun_device_open_failed []: backend detail", text);
     }
 
     [Fact]
@@ -675,7 +664,7 @@ public sealed class CliTunTests
             ProxyTunHostOptions options = new()
             {
                 InterfaceName = null,
-                EnableIpv6 = false,
+                EnableIpv6 = true,
                 Capture = Lingran.SplitTun.Routing.CaptureConfiguration.Split(
                     IpPrefix.Parse("203.0.113.0/24")),
                 RelayEndpoints = [IPAddress.Parse("198.51.100.10")],
@@ -701,7 +690,7 @@ public sealed class CliTunTests
             Assert.Equal(["203.0.113.0/24"], host.Status.CaptureRoutes.Select(static route => route.ToString()).ToArray());
             PlatformTunPlan plan = Assert.Single(backend.Plans);
             Assert.Equal("ts-tun-factory", plan.Interface.Name);
-            Assert.Null(plan.Interface.IPv6Address);
+            Assert.NotNull(plan.Interface.IPv6Address);
             Assert.Contains(plan.CaptureRoutes, static route => route.Prefix.ToString() == "203.0.113.0/24");
             Assert.Contains(plan.BypassRoutes, static route => route.Prefix.ToString() == "198.51.100.10/32");
 
@@ -745,7 +734,6 @@ public sealed class CliTunTests
         document["tun"] = new JsonObject
         {
             ["mode"] = "split",
-            ["includeIpv6"] = false,
             ["routes"] = new JsonArray("203.0.113.0/24"),
         };
     }
