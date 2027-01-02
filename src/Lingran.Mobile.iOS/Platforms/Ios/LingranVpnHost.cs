@@ -17,9 +17,11 @@ public interface IIosVpnController
 
 /// <summary>
 /// Process-local app-side VPN control point, the iOS counterpart of the Android LingranVpnHost.
-/// The production path is <see cref="IosVpnProviderController"/>: this build has no iOS VPN client,
-/// so StartAsync fails closed before NetworkExtension is asked to start anything, while StopAsync
-/// still stops an existing tunnel. Configure(null) restores the production controller.
+/// The production path is <see cref="IosVpnProviderController"/>: it validates the shared App Group
+/// VPN configuration and starts/stops the packet-tunnel extension through NETunnelProviderManager.
+/// Configure(null) restores that real production controller; it does not enable a fake success path.
+/// Missing or invalid configuration fails closed with a sanitized error status before NetworkExtension
+/// is asked to start anything.
 /// </summary>
 public static class LingranVpnHost
 {

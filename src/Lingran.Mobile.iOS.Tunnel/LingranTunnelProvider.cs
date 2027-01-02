@@ -7,15 +7,19 @@ using Lingran.Mobile.iOS.Core;
 namespace Lingran.Mobile.iOS.Tunnel;
 
 /// <summary>
-/// NEPacketTunnelProvider app extension for Lingran. IosTunnelSession drives the packet-flow
-/// device, applies NEPacketTunnelNetworkSettings and clears settings on stop; no raw TUN fd exists
-/// on iOS. This build installs no tunnel client by default, so StartTunnel fails closed and never
-/// reports success or applies routes. <see cref="ConfigureClientFactory"/> is an optional
-/// process-local test hook; null restores the fail-closed production path. A failed start releases
-/// its session so a later start is not rejected as already active. A runtime Faulted status after a
-/// successful start calls CancelTunnel(NSError), and the retired session is disposed asynchronously.
-/// This type is intended to run inside an Apple-provisioned Network Extension; that device runtime
-/// is not verified by the managed unit tests or a simulator build.
+/// NEPacketTunnelProvider app extension for Lingran. It is the process that owns the packet
+/// tunnel: IosTunnelSession drives the mobile full-tunnel client, which applies
+/// NEPacketTunnelNetworkSettings, binds the PacketTunnelFlowDevice and clears settings on stop. No raw
+/// TUN fd exists on iOS. In production StartTunnel loads the standard client document, trust-root PEM
+/// and credential files from the shared App Group container, then creates the mobile VPN client.
+/// Missing or invalid configuration fails closed: startTunnel completes with an error and never
+/// reports success or applies routes. <see cref="ConfigureClientFactory"/>
+/// is an optional process-local test hook; null restores the production configuration path.
+/// A failed start releases its session so a later start is not rejected as already active. A runtime
+/// Faulted status after a successful start calls NEPacketTunnelProvider.CancelTunnel(NSError) so
+/// NetworkExtension stops the tunnel, and the retired session is disposed asynchronously.
+/// This type is intended to be packaged and run inside an Apple-provisioned Network Extension; that
+/// device runtime is not verified by the managed unit tests or a simulator build.
 /// </summary>
 [Register("LingranTunnelProvider")]
 public sealed class LingranTunnelProvider : NEPacketTunnelProvider
@@ -27,14 +31,16 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
     private long _sessionId;
     private long _nextSessionId;
     private bool _startReported;
+    private IosL3Configuration? _configuration;
     private CancellationTokenSource? _startCts;
     private IosTunnelStatus _status = new(IosTunnelPhase.Stopped, IosTunnelSession.StoppedMessage);
     private Task _pendingDispose = Task.CompletedTask;
 
     /// <summary>
-    /// Optional test hook that overrides the installed tunnel client factory. With no hook installed
-    /// (the default), no client is created and StartTunnel fails closed. Passing null clears the hook.
-    /// This hook is process-local to the extension.
+    /// Optional test hook that overrides the production factory. With no hook installed (the default),
+    /// StartTunnel loads the shared App Group configuration, trust roots and credentials, builds the
+    /// mobile VPN client and the full-tunnel plan. Passing null restores that production path. This
+    /// hook is process-local to the extension.
     /// </summary>
     public static void ConfigureClientFactory(Func<IL3TunClient?>? clientFactory) =>
         Volatile.Write(ref _clientFactory, clientFactory);
@@ -56,9 +62,10 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
         var startCts = new CancellationTokenSource();
         long id = Interlocked.Increment(ref _nextSessionId);
         IosTunnelSession? session = null;
+        IosL3Configuration? configuration = null;
         session = new IosTunnelSession(
             new NetworkExtensionTunnelPlatform(this, status => OnSessionStatus(id, session!, status)),
-            lease => IosTunnelPlan.Create(lease));
+            lease => configuration is null ? IosTunnelPlan.Create(lease) : configuration.CreateTunnelPlan(lease));
         bool alreadyActive;
         lock (_providerGate)
         {
@@ -87,7 +94,28 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
             string? errorMessage = null;
             try
             {
-                Func<IL3TunClient?> clientFactory = Volatile.Read(ref _clientFactory) ?? (static () => null);
+                Func<IL3TunClient?> clientFactory;
+                if (Volatile.Read(ref _clientFactory) is { } customFactory)
+                {
+                    clientFactory = customFactory;
+                }
+                else
+                {
+                    IosL3Configuration loaded = await LoadConfigurationAsync().ConfigureAwait(false);
+                    bool adopted;
+                    lock (_providerGate)
+                    {
+                        adopted = ReferenceEquals(_session, session) && _sessionId == id;
+                        if (adopted) _configuration = loaded;
+                    }
+                    if (!adopted)
+                    {
+                        loaded.Dispose();
+                        throw new OperationCanceledException("Tunnel start was cancelled before configuration was adopted.");
+                    }
+                    configuration = loaded;
+                    clientFactory = loaded.CreateClient;
+                }
                 await session.StartAsync(clientFactory, startCts.Token).ConfigureAwait(false);
                 started = true;
             }
@@ -110,10 +138,12 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
                         _session = null;
                         _sessionId = 0;
                         _startReported = false;
+                        IosL3Configuration? retiredConfiguration = _configuration;
+                        _configuration = null;
                         _status = sessionStatus.Phase is IosTunnelPhase.Faulted or IosTunnelPhase.Stopped
                             ? sessionStatus
                             : new IosTunnelStatus(IosTunnelPhase.Faulted, "iOS tunnel start failed: " + (errorMessage ?? sessionStatus.Message));
-                        retire = RegisterRetiredDisposeLocked(session);
+                        retire = RegisterRetiredDisposeLocked(session, retiredConfiguration);
                     }
                 }
                 if (retire is not null)
@@ -149,8 +179,10 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
                         _session = null;
                         _sessionId = 0;
                         _startReported = false;
+                        IosL3Configuration? retiredConfiguration = _configuration;
+                        _configuration = null;
                         if (sessionStatus.Phase == IosTunnelPhase.Faulted) _status = sessionStatus;
-                        retire = RegisterRetiredDisposeLocked(session);
+                        retire = RegisterRetiredDisposeLocked(session, retiredConfiguration);
                     }
                 }
                 if (retire is not null)
@@ -164,7 +196,7 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
             }
 
             // NetworkExtension expects nil on success. The session only returns after settings
-            // were accepted, the packet-flow device was bound and CONFIRM succeeded.
+            // were accepted and the packet-flow device was bound.
             complete(null!);
             bool cancel = false;
             string cancelMessage = string.Empty;
@@ -180,7 +212,9 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
                         _sessionId = 0;
                         _startReported = false;
                         if (session.Status.Phase == IosTunnelPhase.Faulted) _status = session.Status;
-                        _ = RegisterRetiredDisposeLocked(session);
+                        IosL3Configuration? retiredConfiguration = _configuration;
+                        _configuration = null;
+                        _ = RegisterRetiredDisposeLocked(session, retiredConfiguration);
                         cancel = true;
                     }
                 }
@@ -204,6 +238,7 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
         ArgumentNullException.ThrowIfNull(completionHandler);
         Action complete = completionHandler!;
         IosTunnelSession? session;
+        IosL3Configuration? configuration;
         CancellationTokenSource? startCts;
         Task pendingDispose;
         lock (_providerGate)
@@ -214,6 +249,8 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
             _startReported = false;
             startCts = _startCts;
             _startCts = null;
+            configuration = _configuration;
+            _configuration = null;
             pendingDispose = _pendingDispose;
             if (session is not null)
             {
@@ -236,6 +273,7 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
                     await session.StopAsync("Provider stopped: " + reason, CancellationToken.None).ConfigureAwait(false);
                     await session.DisposeAsync().ConfigureAwait(false);
                 }
+                configuration?.Dispose();
                 try { await pendingDispose.ConfigureAwait(false); } catch (Exception) { }
                 lock (_providerGate)
                 {
@@ -317,6 +355,15 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
         Reply(reply, "error:unsupported-command");
     }
 
+    private static async Task<IosL3Configuration> LoadConfigurationAsync()
+    {
+        NSUrl? container = NSFileManager.DefaultManager.GetContainerUrl(IosL3AppGroup.Identifier);
+        string? root = container?.Path;
+        if (string.IsNullOrWhiteSpace(root))
+            throw new IosL3ConfigurationException(["App Group container " + IosL3AppGroup.Identifier + " is unavailable; the extension must be signed with the application-groups entitlement and provisioning profile."]);
+        return await IosL3ConfigStore.LoadAsync(IosL3AppGroup.CreatePaths(root)).ConfigureAwait(false);
+    }
+
     private void OnSessionStatus(long id, IosTunnelSession session, IosTunnelStatus status)
     {
         bool cancel = false;
@@ -333,7 +380,9 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
                 _session = null;
                 _sessionId = 0;
                 _startReported = false;
-                _ = RegisterRetiredDisposeLocked(session);
+                IosL3Configuration? retiredConfiguration = _configuration;
+                _configuration = null;
+                _ = RegisterRetiredDisposeLocked(session, retiredConfiguration);
                 cancel = true;
                 message = status.Message;
             }
@@ -347,11 +396,12 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
     }
 
     // Caller must hold _providerGate so a concurrent StopTunnel cannot miss the retired disposal.
-    private Task RegisterRetiredDisposeLocked(IosTunnelSession session)
+    private Task RegisterRetiredDisposeLocked(IosTunnelSession session, IosL3Configuration? configuration = null)
     {
         Task dispose = Task.Run(async () =>
         {
             try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            finally { configuration?.Dispose(); }
         });
         _pendingDispose = Task.WhenAll(_pendingDispose, dispose);
         return dispose;

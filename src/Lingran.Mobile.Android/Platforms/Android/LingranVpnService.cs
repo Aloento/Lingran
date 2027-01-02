@@ -14,16 +14,16 @@ namespace Lingran.Mobile.Android.Platforms.Android;
 /// bookkeeping and cancellation of pending starts live in <see cref="VpnServiceController"/>;
 /// this class supplies the Android platform operations (foreground notification, StopSelf, status
 /// publication and VpnService.Builder TUN establishment) and delegates every callback to it.
-/// Inside the real session's beforeConfirm hook (after OFFER validation, before CONFIRM)
-/// AndroidTunBinder builds the OS tunnel from the L3LeaseSnapshot via VpnService.Builder.establish()
-/// and wraps the fd in PosixTunDevice (the shared L3 IL3TunDevice). Starting is fail-closed: while
-/// LingranVpnHost has no configured client the controller stops before establishing a TUN device,
-/// and a failed start or unexpected session termination releases the session/fd, shows Error and
-/// stops capturing. Capture is driven by the installed capture plan: full capture installs
-/// IPv4+IPv6 default routes plus an in-tunnel fail-closed DNS placeholder (192.0.2.53); split
-/// capture installs only configured non-default routes, captures only route families (which may
-/// omit IPv6), and configures no VPN DNS server. The lease family mask must equal the plan's
-/// required families before CONFIRM. The app's own relay sockets are excluded from the VPN.
+/// When the mobile VPN client requests its tunnel interface, AndroidTunBinder builds the OS tunnel
+/// from the fixed full-tunnel interface description via VpnService.Builder.establish() and wraps
+/// the fd in PosixTunDevice (an IL3TunDevice). Starting is fail-closed: while LingranVpnHost has
+/// no configured client the controller stops before establishing a TUN device, and a failed start
+/// or unexpected session termination releases the session/fd, shows Error and stops capturing.
+/// Capture is driven by the installed capture plan: full capture installs IPv4+IPv6 default routes
+/// plus an in-tunnel fail-closed DNS placeholder (192.0.2.53); split capture installs only
+/// configured non-default routes, captures only route families (which may omit IPv6), and
+/// configures no VPN DNS server. The interface family mask must equal the plan's required
+/// families. The app's own transport sockets are excluded from the VPN.
 /// </summary>
 [Service(
     Name = "to.aloen.lingran.LingranVpnService",

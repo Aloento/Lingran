@@ -10,7 +10,7 @@ namespace Lingran.Mobile.Core.L3;
 /// latest start id used by StopSelf, so a later fault, user Stop or ActionStop with a fresh start id
 /// stops the service with the id Android last delivered. Lifecycle callbacks without a delivered id
 /// (OnRevoke/OnDestroy) keep the recorded id and fall back to StopSelf() when none exists. Stop/revoke/
-/// destroy cancel the in-flight start token synchronously before queued cleanup, so a stalled tunnel
+/// destroy cancel the in-flight start token synchronously before queued cleanup, so a stalled L3
 /// handshake cannot delay cancellation. Client calls are serialized on a tail queue; all state and
 /// foreground/start-id bookkeeping transitions happen under a short lock.
 /// </summary>
@@ -19,9 +19,9 @@ public sealed class VpnServiceController
     public const string StartingNotification = "Starting Lingran VPN\u2026";
     public const string RunningNotification = "Lingran VPN is running.";
     public const string ReconnectingNotification = "Reconnecting Lingran VPN\u2026";
-    public const string StartingStatusMessage = "Negotiating the tunnel; TUN is established only before CONFIRM.";
-    public const string RunningStatusMessage = "Tunnel confirmed; the TUN fd is owned by the shared tunnel client.";
-    public const string NotConfiguredMessage = "No shared tunnel client is configured; the Android VPN is fail-closed.";
+    public const string StartingStatusMessage = "Starting the VPN connection.";
+    public const string RunningStatusMessage = "The VPN connection is running.";
+    public const string NotConfiguredMessage = "No VPN configuration is installed; import a client configuration to connect.";
 
     private enum Phase
     {
@@ -210,7 +210,7 @@ public sealed class VpnServiceController
                 _foregroundText = string.Empty;
                 _stopRequested = false;
                 UnsubscribeLocked(client);
-                string message = client is null ? failure.Message : "Tunnel client failed to start: " + failure.Message;
+                string message = client is null ? failure.Message : "The VPN client failed to start: " + failure.Message;
                 _platform.PublishStatus(VpnControllerPhase.Error, message);
                 _platform.Notify("Lingran VPN: " + message);
                 _platform.StopForeground();
@@ -253,7 +253,7 @@ public sealed class VpnServiceController
             _foregroundText = string.Empty;
             _stopRequested = false;
             UnsubscribeLocked(client);
-            string message = "Tunnel terminated: " + runtimeFaultMessage;
+            string message = "L3 tunnel terminated: " + runtimeFaultMessage;
             _platform.PublishStatus(VpnControllerPhase.Error, message);
             _platform.Notify("Lingran VPN: " + message);
             _platform.StopForeground();
@@ -318,7 +318,7 @@ public sealed class VpnServiceController
             _stopRequested = false;
             UnsubscribeLocked(_observedClient);
             if (_phase == Phase.Stopping) _phase = Phase.Stopped;
-            string detail = "Tunnel terminated: " + message;
+            string detail = "L3 tunnel terminated: " + message;
             _platform.PublishStatus(VpnControllerPhase.Error, detail);
             _platform.Notify("Lingran VPN: " + detail);
             _platform.StopForeground();
@@ -384,7 +384,7 @@ public sealed class VpnServiceController
             lock (_gate)
             {
                 if (_phase != Phase.Starting || _stopRequested || runCts.IsCancellationRequested) return;
-                string statusMessage = $"Reconnecting the tunnel after a fault (attempt {attempt}/{attempts}): {initialMessage}";
+                string statusMessage = $"Reconnecting the L3 tunnel after a fault (attempt {attempt}/{attempts}): {initialMessage}";
                 _foregroundText = ReconnectingNotification;
                 _platform.PublishStatus(VpnControllerPhase.Starting, statusMessage);
                 _platform.Notify("Lingran VPN: reconnecting (attempt " + attempt + "/" + attempts + ").");
@@ -455,7 +455,7 @@ public sealed class VpnServiceController
             _stopRequested = false;
             UnsubscribeLocked(_observedClient);
             _phase = Phase.Stopped;
-            string detail = "Tunnel terminated after " + attempts + " reconnect attempt(s): " + lastMessage;
+            string detail = "L3 tunnel terminated after " + attempts + " reconnect attempt(s): " + lastMessage;
             _platform.PublishStatus(VpnControllerPhase.Error, detail);
             _platform.Notify("Lingran VPN: " + detail);
             _platform.StopForeground();

@@ -61,20 +61,20 @@ public sealed record VpnTunnelPlan
     /// <summary>Routes installed into the VPN interface; defaults to IPv4 and IPv6 default routes.</summary>
     public IReadOnlyList<VpnRoute> Routes { get; init; } = FullRoutes;
 
-    /// <summary>Legacy full-capture plan builder: rejects IPv6-only offers and captures IPv6 as a blackhole ULA when it was not offered.</summary>
+    /// <summary>Full-capture plan builder: rejects IPv6-only interfaces and captures IPv6 as a blackhole ULA when it was not provided.</summary>
     public static VpnTunnelPlan Create(L3LeaseSnapshot lease, string sessionName = "Lingran")
     {
         if (!L3AddressFamilies.IsValidMask(lease.FamilyMask))
             throw new ArgumentException("The lease carries an invalid address family mask.", nameof(lease));
         if ((lease.FamilyMask & L3AddressFamilies.IPv4) == 0)
-            throw new ArgumentException("Android VPN requires an IPv4 lease; an IPv6-only offer is rejected before CONFIRM.", nameof(lease));
+            throw new ArgumentException("The Android VPN requires an IPv4 interface address.", nameof(lease));
         if (lease.Mtu is < L3Protocol.MinMtu or > L3Protocol.MaxMtu)
             throw new ArgumentException("The offered MTU must be between 1280 and 1500.", nameof(lease));
         if (!IsUsableUnicast(lease.Ipv4Address, AddressFamily.InterNetwork))
             throw new ArgumentException("The offered IPv4 address must be a unicast address.", nameof(lease));
         bool ipv6Offered = (lease.FamilyMask & L3AddressFamilies.IPv6) != 0;
         if (ipv6Offered && !IsUsableUnicast(lease.Ipv6Address, AddressFamily.InterNetworkV6))
-            throw new ArgumentException("An IPv6 family offer requires a unicast IPv6 address.", nameof(lease));
+            throw new ArgumentException("IPv6 capture requires a unicast IPv6 address.", nameof(lease));
 
         return new VpnTunnelPlan
         {
@@ -87,9 +87,9 @@ public sealed record VpnTunnelPlan
     }
 
     /// <summary>
-    /// Builds a capture-aware plan from a validated real L3 lease snapshot. The lease family mask
-    /// must equal the families required by the capture plan (full = IPv4+IPv6, split = route
-    /// families); a missing or extra family is rejected inside beforeConfirm, so no CONFIRM is sent.
+    /// Builds a capture-aware plan from a validated tunnel interface description. The interface
+    /// family mask must equal the families required by the capture plan (full = IPv4+IPv6, split =
+    /// route families); a missing or extra family is rejected before any OS tunnel is created.
     /// </summary>
     public static VpnTunnelPlan Create(L3LeaseSnapshot lease, VpnCapturePlan capture, string sessionName = "Lingran")
     {
@@ -99,14 +99,14 @@ public sealed record VpnTunnelPlan
             throw new ArgumentException("The lease carries an invalid address family mask.", nameof(lease));
         byte required = capture.RequiredFamilies;
         if (lease.FamilyMask != required)
-            throw new ArgumentException("The lease family mask does not match the configured Android L3 capture families; no CONFIRM is sent.", nameof(lease));
+            throw new ArgumentException("The interface family mask does not match the Android capture families.", nameof(lease));
         if (lease.Mtu is < L3Protocol.MinMtu or > L3Protocol.MaxMtu)
             throw new ArgumentException("The offered MTU must be between 1280 and 1500.", nameof(lease));
         if (!IsUsableUnicast(lease.Ipv4Address, AddressFamily.InterNetwork))
             throw new ArgumentException("The offered IPv4 address must be a unicast address.", nameof(lease));
         bool captureIpv6 = (required & L3AddressFamilies.IPv6) != 0;
         if (captureIpv6 && !IsUsableUnicast(lease.Ipv6Address, AddressFamily.InterNetworkV6))
-            throw new ArgumentException("An IPv6 capture requires a unicast IPv6 lease address.", nameof(lease));
+            throw new ArgumentException("IPv6 capture requires a unicast IPv6 address.", nameof(lease));
         bool full = capture.Mode == VpnCaptureMode.Full;
         return new VpnTunnelPlan
         {

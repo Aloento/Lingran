@@ -8,6 +8,16 @@
   <ItemGroup>
     <ProjectReference Include="../Lingran.Config/Lingran.Config.csproj" />
     <ProjectReference Include="../Lingran.L3/Lingran.L3.csproj" />
+    <ProjectReference Include="../Lingran.ClientHost/Lingran.ClientHost.csproj" />
+    <ProjectReference Include="../Lingran.Client.Net/Lingran.Client.Net.csproj" />
+    <ProjectReference Include="../Lingran.TcpStack/Lingran.TcpStack.csproj" />
+    <ProjectReference Include="../Lingran.StreamCore.Client/Lingran.StreamCore.Client.csproj" />
+    <ProjectReference Include="../Lingran.TlsTcp/Lingran.TlsTcp.csproj" />
+    <ProjectReference Include="../Lingran.TlsTcp.Portable/Lingran.TlsTcp.Portable.csproj" />
+    <ProjectReference Include="../Lingran.Policy/Lingran.Policy.csproj" />
+    <ProjectReference Include="../Lingran.Policy.RuleSets/Lingran.Policy.RuleSets.csproj" />
+    <ProjectReference Include="../Lingran.Entry/Lingran.Entry.csproj" />
+    <ProjectReference Include="../Lingran.Nodes/Lingran.Nodes.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.Mobile.Core.Tests" />

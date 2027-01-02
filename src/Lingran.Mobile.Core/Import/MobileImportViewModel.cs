@@ -10,6 +10,7 @@ public sealed class MobileImportViewModel : INotifyPropertyChanged
     private readonly MobileConfigImportStore? _store;
     private readonly Func<string, string> _getText;
     private readonly Func<string, object?[], string> _format;
+    private readonly Action? _onConfigurationSaved;
     private string _importText = string.Empty;
     private MobileConfigPreview? _configPreview;
     private MobileTrustRootPreview? _trustPreview;
@@ -23,11 +24,13 @@ public sealed class MobileImportViewModel : INotifyPropertyChanged
     public MobileImportViewModel(
         MobileConfigImportStore? store,
         Func<string, string> getText,
-        Func<string, object?[], string> format)
+        Func<string, object?[], string> format,
+        Action? onConfigurationSaved = null)
     {
         _store = store;
         _getText = getText ?? throw new ArgumentNullException(nameof(getText));
         _format = format ?? throw new ArgumentNullException(nameof(format));
+        _onConfigurationSaved = onConfigurationSaved;
     }
 
     /// <inheritdoc />
@@ -108,7 +111,7 @@ public sealed class MobileImportViewModel : INotifyPropertyChanged
     {
         { IsValid: true, Summary: { } summary } => _format("mobile.import.preview.valid", new object?[]
         {
-            summary.NodeCount, summary.PoolCount,
+            summary.NodeCount, summary.PoolCount, summary.PrimaryNodeId, summary.EndpointHost, summary.Port,
         }),
         { } preview => _format("mobile.import.preview.invalid", new object?[] { preview.Diagnostics.Count }),
         _ => string.Empty,
@@ -250,6 +253,7 @@ public sealed class MobileImportViewModel : INotifyPropertyChanged
                 ClearStatus();
                 SetStatus("mobile.import.confirmed", new object?[] { _store.ConfigPath }, isError: false);
                 OnAllPropertiesChanged();
+                NotifyConfigurationSaved();
                 return true;
             }
 
@@ -324,6 +328,22 @@ public sealed class MobileImportViewModel : INotifyPropertyChanged
 
     private string FormatDiagnostic(MobileImportDiagnostic diagnostic) =>
         _format("mobile.import.diagnostic", new object?[] { diagnostic.Code, diagnostic.Path, diagnostic.Message });
+
+    private void NotifyConfigurationSaved()
+    {
+        if (_onConfigurationSaved is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _onConfigurationSaved();
+        }
+        catch (Exception)
+        {
+        }
+    }
 
     private void ClearStatus()
     {

@@ -23,6 +23,8 @@ public sealed class MainActivity : AvaloniaMainActivity
     {
         Current = this;
         base.OnCreate(savedInstanceState);
+        // Load the standard client configuration, credentials and trust roots from app-private storage.
+        AndroidL3ClientRuntime.BeginReload();
     }
 
     protected override void OnDestroy()
@@ -32,9 +34,10 @@ public sealed class MainActivity : AvaloniaMainActivity
     }
 
     /// <summary>
-    /// Starts the VPN flow from the UI when a tunnel client has been installed, then requests system
-    /// VPN consent and starts the foreground service. Without a client the flow stays fail-closed
-    /// with a safe status and never requests consent.
+    /// Starts the VPN flow from the UI: reloads the app-private configuration when no client is
+    /// installed (so a newly imported client.json is picked up without restarting), then requests
+    /// system VPN consent and starts the foreground service. A missing or invalid configuration
+    /// remains fail-closed with a safe status and never requests consent.
     /// </summary>
     internal static void RequestVpnStart()
     {
@@ -42,11 +45,30 @@ public sealed class MainActivity : AvaloniaMainActivity
         if (activity is null) return;
         if (LingranVpnHost.Client is null)
         {
-            LingranVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Error, LingranVpnHost.NotConfiguredMessage));
+            LingranVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Starting, "Loading VPN configuration…"));
+            _ = ReloadAndThenStartAsync(activity);
             return;
         }
 
         RequestVpnStartCore(activity);
+    }
+
+    private static async Task ReloadAndThenStartAsync(MainActivity activity)
+    {
+        try { await AndroidL3ClientRuntime.ReloadAsync().ConfigureAwait(false); }
+        catch (Exception) { /* ReloadAsync publishes safe diagnostics; re-check status below. */ }
+        activity.RunOnUiThread(() =>
+        {
+            if (!ReferenceEquals(Current, activity)) return;
+            if (LingranVpnHost.Client is null)
+            {
+                VpnServiceStatus status = LingranVpnHost.Status;
+                if (status.Phase != VpnPhase.Error)
+                    LingranVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Error, LingranVpnHost.NotConfiguredMessage));
+                return;
+            }
+            RequestVpnStartCore(activity);
+        });
     }
 
     private static void RequestVpnStartCore(MainActivity activity)

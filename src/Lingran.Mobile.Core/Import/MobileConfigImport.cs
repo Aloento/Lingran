@@ -2,14 +2,22 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Lingran.Config;
+using Lingran.Mobile.Core.Configuration;
+using Lingran.Mobile.Core.Tun;
 
 namespace Lingran.Mobile.Core.Import;
 
 /// <summary>A safe, non-secret diagnostic produced while validating or writing an imported document.</summary>
 public sealed record MobileImportDiagnostic(string Code, string Path, string Message);
 
-/// <summary>Non-secret summary of a validated mobile client document.</summary>
-public sealed record MobileConfigSummary(int NodeCount, int PoolCount);
+/// <summary>Non-secret summary of a validated mobile standard client document.</summary>
+public sealed record MobileConfigSummary(
+    int NodeCount,
+    int PoolCount,
+    string PrimaryNodeId,
+    string EndpointHost,
+    int Port,
+    bool HasPolicyRules);
 
 /// <summary>Validation outcome for a candidate client configuration. No secret is read or returned.</summary>
 public sealed record MobileConfigPreview(
@@ -54,11 +62,9 @@ public sealed record MobileImportFileRead(bool IsSuccess, byte[]? Bytes, string?
 /// <summary>Strict, non-secret validation shared by the Android and iOS import UIs and their atomic writers.</summary>
 public static class MobileConfigImporter
 {
-    /// <summary>Maximum accepted trust-root PEM size (1 MiB).</summary>
-    public const int MaxTrustRootBytes = 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    /// <summary>Validates a configuration string as strict UTF-8 within the shared document limit.</summary>
+    /// <summary>Validates a configuration string as strict UTF-8 within the shared document limit and with mobile capabilities.</summary>
     public static MobileConfigPreview PreviewConfig(string document)
     {
         if (string.IsNullOrWhiteSpace(document))
@@ -82,7 +88,7 @@ public static class MobileConfigImporter
         }
     }
 
-    /// <summary>Validates configuration bytes with the shared size limit and strict UTF-8.</summary>
+    /// <summary>Validates configuration bytes with the shared size limit, strict UTF-8 and the mobile requirements.</summary>
     public static MobileConfigPreview PreviewConfig(ReadOnlySpan<byte> utf8)
     {
         if (utf8.Length > ConfigLimits.MaxDocumentBytes)
@@ -140,7 +146,7 @@ public static class MobileConfigImporter
         }
     }
 
-    /// <summary>Validates trust-root PEM text using the same CERTIFICATE-only rules shared by import previews.</summary>
+    /// <summary>Validates trust-root PEM text with the same limits and CERTIFICATE-only rules as the mobile loader.</summary>
     public static MobileTrustRootPreview PreviewTrustRoots(string pemText)
     {
         if (pemText is null)
@@ -151,7 +157,7 @@ public static class MobileConfigImporter
         string text = pemText.Length > 0 && pemText[0] == '\uFEFF' ? pemText[1..] : pemText;
         try
         {
-            if (StrictUtf8.GetByteCount(text) > MobileTrustRootValidator.MaxTrustRootBytes)
+            if (StrictUtf8.GetByteCount(text) > MobileClientFiles.MaxTrustRootBytes)
             {
                 return TooLargeTrustRoot();
             }
@@ -172,7 +178,7 @@ public static class MobileConfigImporter
     /// <summary>Validates trust-root PEM bytes as strict UTF-8 within 1 MiB with 1..32 valid CERTIFICATE blocks.</summary>
     public static MobileTrustRootPreview PreviewTrustRoots(ReadOnlySpan<byte> utf8)
     {
-        if (utf8.Length > MobileTrustRootValidator.MaxTrustRootBytes)
+        if (utf8.Length > MobileClientFiles.MaxTrustRootBytes)
         {
             return TooLargeTrustRoot();
         }
@@ -202,28 +208,36 @@ public static class MobileConfigImporter
 
     private static MobileConfigPreview PreviewConfigCore(byte[] utf8)
     {
-        ConfigResult<ClientConfig> parsed = ConfigCodec.ParseClient(utf8);
-        if (!parsed.IsValid)
+        MobileClientDocumentValidation validation = MobileClientConfigurationLoader.ValidateConfig(utf8);
+        if (!validation.IsValid || validation.Config is null)
         {
-            return MobileConfigPreview.Failure(parsed.Diagnostics.Select(static d => new MobileImportDiagnostic(d.Code, d.Path, d.Message)).ToArray());
+            return MobileConfigPreview.Failure(validation.Diagnostics
+                .Select(static d => new MobileImportDiagnostic(d.Code, d.Path, d.Message))
+                .ToArray());
         }
 
-        ClientConfig config = parsed.GetDocumentOrThrow();
-        IReadOnlyList<ConfigDiagnostic> validation = ConfigValidator.Validate(config);
-        if (validation.Count != 0)
+        ClientConfig config = validation.Config;
+        NodeConfig node = config.Nodes[0];
+        if (!Uri.TryCreate(node.Endpoint, UriKind.Absolute, out Uri? endpoint) || endpoint is null)
         {
-            return MobileConfigPreview.Failure(validation.Select(static d => new MobileImportDiagnostic(d.Code, d.Path, d.Message)).ToArray());
+            return MobileConfigPreview.Failure("mobile.config.node_endpoint_invalid", "$.nodes[0].endpoint",
+                "The primary node endpoint must be an absolute URL.");
         }
 
-        return new MobileConfigPreview(true, new MobileConfigSummary(config.Nodes.Length, config.Pools.Length), []);
+        return new MobileConfigPreview(
+            true,
+            new MobileConfigSummary(
+                config.Nodes.Length, config.Pools.Length, node.Id, endpoint.DnsSafeHost, endpoint.Port,
+                config.Policy.Rules.Length != 0),
+            []);
     }
 
     private static MobileTrustRootPreview InvalidTrustRoot() => MobileTrustRootPreview.Failure(
-        "mobile.l3.trust_root_invalid", "$",
+        "mobile.trust_root_invalid", "$",
         "The trust root must be a UTF-8 PEM file containing only 1 to 32 CERTIFICATE blocks with valid certificates.");
 
     private static MobileTrustRootPreview TooLargeTrustRoot() => MobileTrustRootPreview.Failure(
-        "mobile.l3.trust_root_too_large", "$", "The trust-root file exceeds the 1 MiB limit.");
+        "mobile.trust_root_too_large", "$", "The trust-root file exceeds the 1 MiB limit.");
 }
 
 /// <summary>Atomic writer for the two operator-visible mobile configuration files. Secret files are never written.</summary>
@@ -392,12 +406,9 @@ public static class MobileImportFile
     }
 }
 
-/// <summary>Trust-root PEM validation shared by import previews.</summary>
+/// <summary>Trust-root PEM validation shared with <see cref="MobileClientConfigurationLoader"/> so previews and loads agree.</summary>
 internal static class MobileTrustRootValidator
 {
-    internal const int MaxTrustRootBytes = 1024 * 1024;
-    internal const int MaxTrustRoots = 32;
-
     public static bool TryImport(string pem, out X509Certificate2[]? certificates)
     {
         certificates = null;
@@ -475,7 +486,7 @@ internal static class MobileTrustRootValidator
 
             if (text.IsEmpty)
             {
-                return count is >= 1 and <= MaxTrustRoots;
+                return count is >= 1 and <= MobileClientFiles.MaxTrustRoots;
             }
 
             if (!PemEncoding.TryFind(text, out PemFields fields) || fields.Location.Start.Value != 0)
@@ -489,7 +500,7 @@ internal static class MobileTrustRootValidator
             }
 
             count++;
-            if (count > MaxTrustRoots)
+            if (count > MobileClientFiles.MaxTrustRoots)
             {
                 return false;
             }
