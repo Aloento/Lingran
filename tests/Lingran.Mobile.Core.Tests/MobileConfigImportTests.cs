@@ -109,6 +109,7 @@ public sealed class MobileConfigImportTests
         Assert.False(badUtf8.IsValid);
         Assert.Equal("mobile.import.error.not_utf8", Assert.Single(badUtf8.Diagnostics).Code);
 
+        // privacy-scan: allow-next-line secret.assignment reason="Synthetic negative-test sentinel used only to prove config import rejects unknown fields and never echoes it"
         const string secretValue = "import-secret-value-must-not-echo";
         string withUnknown = MobileConfig(extraTopLevel: "\"authToken\": \"" + secretValue + "\"");
         MobileConfigPreview unknown = MobileConfigImporter.PreviewConfig(withUnknown);

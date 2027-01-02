@@ -154,6 +154,7 @@ public sealed class ConfigImportTests
     [Fact]
     public async Task Rejected_preview_is_non_secret_and_never_replaces_the_editor_or_workspace()
     {
+        // privacy-scan: allow-next-line secret.assignment reason="Synthetic negative-test sentinel used only to prove config import rejects unknown fields and never echoes it"
         const string secretEcho = "preview-secret-token-value-must-not-echo";
         string candidate = "{\"version\":1,\"rawToken\":\"" + secretEcho + "\"}";
         var platform = new FakeConfigImportPlatform

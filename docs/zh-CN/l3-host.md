@@ -1,5 +1,6 @@
 # QUIC-L3/1 宿主（原始 IP）
 
+<!-- privacy-scan: allow-file ip.public reason="文档示例使用公网目的前缀（8.8.8.0/24）说明 allowlist 配置；不联系真实端点" -->
 <!-- privacy-scan: allow-file secret.assignment reason="Configuration example contains the tokenStoreDirectory schema key with a directory path; not a credential" -->
 
 **简体中文** | [English](../en/l3-host.md) · [文档索引](index.md) · [快速开始](quick-start.md)

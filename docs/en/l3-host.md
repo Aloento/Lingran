@@ -1,5 +1,6 @@
 # QUIC-L3/1 host (raw IP)
 
+<!-- privacy-scan: allow-file ip.public reason="Documentation examples use public destination prefixes (8.8.8.0/24) to illustrate allowlist configuration; no real endpoint is contacted" -->
 <!-- privacy-scan: allow-file secret.assignment reason="Configuration example contains the tokenStoreDirectory schema key with a directory path; not a credential" -->
 
 **English** | [简体中文](../zh-CN/l3-host.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
