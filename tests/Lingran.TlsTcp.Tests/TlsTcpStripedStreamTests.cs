@@ -105,4 +105,25 @@ public sealed class TlsTcpStripedStreamTests
         badMagic[0] = (byte)'X';
         Assert.False(TlsTcpBundleProtocol.TryDecodePreamble(badMagic, out _, out _, out _));
     }
+
+    [Fact]
+    public void Raw_single_carrier_preamble_is_version_2_and_rejects_invalid_shapes()
+    {
+        byte[] id = RandomNumberGenerator.GetBytes(16);
+        byte[] raw = TlsTcpBundleProtocol.EncodePreamble(0, 1, id, TlsTcpBundleProtocol.RawSingleCarrierVersion);
+        Assert.True(TlsTcpBundleProtocol.TryDecodePreamble(raw, out int index, out int count, out Guid bundleId, out int version));
+        Assert.Equal(0, index);
+        Assert.Equal(1, count);
+        Assert.Equal(TlsTcpBundleProtocol.RawSingleCarrierVersion, version);
+        Assert.Equal(new Guid(id), bundleId);
+        Assert.Throws<ArgumentOutOfRangeException>(() => TlsTcpBundleProtocol.EncodePreamble(0, 2, id, TlsTcpBundleProtocol.RawSingleCarrierVersion));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TlsTcpBundleProtocol.EncodePreamble(1, 1, id, TlsTcpBundleProtocol.RawSingleCarrierVersion));
+        byte[] bad = TlsTcpBundleProtocol.EncodePreamble(0, 1, id, TlsTcpBundleProtocol.RawSingleCarrierVersion);
+        bad[6] = 2;
+        Assert.False(TlsTcpBundleProtocol.TryDecodePreamble(bad, out _, out _, out _, out _));
+        byte[] legacy = TlsTcpBundleProtocol.EncodePreamble(0, 1, id);
+        Assert.True(TlsTcpBundleProtocol.TryDecodePreamble(legacy, out _, out int legacyCount, out _, out int legacyVersion));
+        Assert.Equal(1, legacyCount);
+        Assert.Equal(TlsTcpBundleProtocol.LegacyStripedVersion, legacyVersion);
+    }
 }

@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -275,8 +276,8 @@ internal static class NativeOpenSsl
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void SSL_set_accept_state(IntPtr ssl);
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_connect(IntPtr ssl);
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_accept(IntPtr ssl);
-    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_read(IntPtr ssl, byte[] buffer, int length);
-    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_write(IntPtr ssl, byte[] buffer, int length);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_read(IntPtr ssl, ref byte buffer, int length);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_write(IntPtr ssl, ref byte buffer, int length);
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_get_error(IntPtr ssl, int result);
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_shutdown(IntPtr ssl);
     [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_version(IntPtr ssl);
@@ -310,6 +311,9 @@ internal sealed class NativeOpenSslTlsStream : Stream
     private int _disposed;
     private int _activeOperations;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly object _cancelGate = new();
+    private CancellationToken _cancelToken;
+    private CancellationTokenRegistration _cancelRegistration;
     private readonly bool _ktls;
     private readonly bool _isServer;
     private int _ktlsTxLogged;
@@ -561,13 +565,13 @@ internal sealed class NativeOpenSslTlsStream : Stream
 
     private int ReadCore(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
     {
-        byte[] scratch = offset == 0 ? buffer : new byte[count];
         while (true)
         {
-            int result = NativeOpenSsl.SSL_read(_ssl, scratch, count);
+            // Pass a reference directly into the caller's array at the requested offset so OpenSSL reads into
+            // the destination without an intermediate scratch array or Buffer.BlockCopy per record.
+            int result = NativeOpenSsl.SSL_read(_ssl, ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buffer), offset), count);
             if (result > 0)
             {
-                if (!ReferenceEquals(scratch, buffer)) Buffer.BlockCopy(scratch, 0, buffer, offset, result);
                 if (_ktls && Interlocked.Exchange(ref _ktlsRxLogged, 1) == 0)
                 {
                     Console.Error.WriteLine("t1-native-tls: ktls_after_read " + NativeOpenSsl.DescribeKtlsState(_socket.Handle));
@@ -583,32 +587,78 @@ internal sealed class NativeOpenSslTlsStream : Stream
         }
     }
 
+    private static void ValidateBuffer(byte[] buffer, int offset, int count)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if (offset + count > buffer.Length) throw new ArgumentException("The buffer range is invalid.");
+    }
+
+    // OpenSSL's socket BIO is blocking. Instead of scheduling a Task.Run and a fresh CancellationTokenRegistration
+    // for every TLS record (tens of thousands of thread-pool dispatches per GiB), the long-lived mux/carrier pump
+    // loops call these methods directly and block on OpenSSL's readiness; one persistent cancellation registration
+    // per stream wakes a blocked read/write by shutting the socket down. This is the dedicated-pump model: the mux
+    // reader and writer tasks (or striped carrier pump tasks) stay on their own loops and never hop through a new
+    // thread-pool work item per I/O. Read/write still execute concurrently on OpenSSL's one-reader/one-writer contract.
+    private void EnsureCancellation(CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.CanBeCanceled) return;
+        lock (_cancelGate)
+        {
+            if (_cancelToken == cancellationToken) return;
+            _cancelRegistration.Dispose();
+            _cancelRegistration = default;
+            _cancelToken = cancellationToken;
+            _cancelRegistration = cancellationToken.Register(static state =>
+            {
+                try { ((NativeOpenSslTlsStream)state!).ShutdownSocket(); } catch (Exception) { }
+            }, this);
+        }
+    }
+
+    private void ShutdownSocket()
+    {
+        try { _socket.Shutdown(SocketShutdown.Both); } catch (Exception) { }
+    }
+
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<int>(cancellationToken);
-        return Task.Run(() =>
+        ValidateBuffer(buffer, offset, count);
+        if (count == 0) return Task.FromResult(0);
+        try
         {
+            EnsureCancellation(cancellationToken);
             if (!TryBeginOperation()) throw new ObjectDisposedException(nameof(NativeOpenSslTlsStream));
-            using CancellationTokenRegistration cancellation = cancellationToken.Register(static state =>
-            {
-                try { ((Socket)state!).Shutdown(SocketShutdown.Both); } catch (Exception) { }
-            }, _socket);
-            try { return ReadCore(buffer, offset, SafeCount(count), cancellationToken); }
+            try { return Task.FromResult(ReadCore(buffer, offset, SafeCount(count), cancellationToken)); }
             finally { EndOperation(); }
-        }, CancellationToken.None);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return Task.FromCanceled<int>(cancellationToken); }
+        catch (Exception exception) { return Task.FromException<int>(exception); }
     }
 
     public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
+        if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<int>(cancellationToken);
         if (!MemoryMarshal.TryGetArray(buffer, out ArraySegment<byte> segment) || segment.Array is null)
-            return ValueTask.FromResult(ReadManagedAsync(buffer, cancellationToken));
-        return new ValueTask<int>(ReadAsync(segment.Array, segment.Offset, segment.Count, cancellationToken));
+            return ReadManagedAsync(buffer, cancellationToken);
+        if (segment.Count == 0) return ValueTask.FromResult(0);
+        try
+        {
+            EnsureCancellation(cancellationToken);
+            if (!TryBeginOperation()) throw new ObjectDisposedException(nameof(NativeOpenSslTlsStream));
+            try { return new ValueTask<int>(ReadCore(segment.Array, segment.Offset, SafeCount(segment.Count), cancellationToken)); }
+            finally { EndOperation(); }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<int>(cancellationToken); }
+        catch (Exception exception) { return ValueTask.FromException<int>(exception); }
     }
 
-    private int ReadManagedAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    private async ValueTask<int> ReadManagedAsync(Memory<byte> buffer, CancellationToken cancellationToken)
     {
         byte[] copy = new byte[buffer.Length];
-        int read = Read(copy, 0, copy.Length);
+        int read = await ReadAsync(copy, 0, copy.Length, cancellationToken).ConfigureAwait(false);
         copy.AsSpan(0, read).CopyTo(buffer.Span);
         return read;
     }
@@ -636,9 +686,9 @@ internal sealed class NativeOpenSslTlsStream : Stream
         while (written < count)
         {
             int chunk = Math.Min(count - written, 1024 * 1024);
-            byte[] scratch = offset + written == 0 && chunk == buffer.Length ? buffer : new byte[chunk];
-            if (!ReferenceEquals(scratch, buffer)) Buffer.BlockCopy(buffer, offset + written, scratch, 0, chunk);
-            int result = NativeOpenSsl.SSL_write(_ssl, scratch, chunk);
+            // Direct reference into the caller's buffer: the reusable mux frame buffer is passed without the
+            // former per-frame new byte[chunk] + copy for every sliced write.
+            int result = NativeOpenSsl.SSL_write(_ssl, ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buffer), offset + written), chunk);
             if (result > 0)
             {
                 written += result;
@@ -659,21 +709,23 @@ internal sealed class NativeOpenSslTlsStream : Stream
     public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
-        return Task.Run(async () =>
+        ValidateBuffer(buffer, offset, count);
+        if (count == 0) return Task.CompletedTask;
+        try
         {
-            await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            EnsureCancellation(cancellationToken);
+            _writeLock.Wait(cancellationToken);
             try
             {
                 if (!TryBeginOperation()) throw new ObjectDisposedException(nameof(NativeOpenSslTlsStream));
-                using CancellationTokenRegistration cancellation = cancellationToken.Register(static state =>
-                {
-                    try { ((Socket)state!).Shutdown(SocketShutdown.Both); } catch (Exception) { }
-                }, _socket);
                 try { WriteCore(buffer, offset, SafeCount(count), cancellationToken); }
                 finally { EndOperation(); }
             }
             finally { _writeLock.Release(); }
-        }, CancellationToken.None);
+            return Task.CompletedTask;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return Task.FromCanceled(cancellationToken); }
+        catch (Exception exception) { return Task.FromException(exception); }
     }
 
     public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
@@ -691,6 +743,12 @@ internal sealed class NativeOpenSslTlsStream : Stream
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         if (disposing)
         {
+            lock (_cancelGate)
+            {
+                _cancelRegistration.Dispose();
+                _cancelRegistration = default;
+                _cancelToken = default;
+            }
             try { _socket.Shutdown(SocketShutdown.Both); } catch (Exception) { }
             try { _transport.Dispose(); } catch (Exception) { }
             long deadline = Environment.TickCount64 + 2000;

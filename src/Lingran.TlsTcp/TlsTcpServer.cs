@@ -250,9 +250,11 @@ public sealed class TlsTcpServer : IAsyncDisposable
         byte[] preamble = new byte[TlsTcpBundleProtocol.PreambleLength];
         magic.CopyTo(preamble, 0);
         tail.CopyTo(preamble, 4);
-        if (!TlsTcpBundleProtocol.TryDecodePreamble(preamble, out int index, out int count, out Guid bundleId))
+        if (!TlsTcpBundleProtocol.TryDecodePreamble(preamble, out int index, out int count, out Guid bundleId, out int version))
             throw new IOException("The T1 bundle preamble is invalid.");
         Console.Error.WriteLine("t1-bundle: count=" + count.ToString(CultureInfo.InvariantCulture) + " index=" + index.ToString(CultureInfo.InvariantCulture));
+        if (version == TlsTcpBundleProtocol.RawSingleCarrierVersion)
+            return tls;
         if (count == 1)
             return new TlsTcpStripedStream([(tls, (Action?)(() => client.Dispose()))]);
 

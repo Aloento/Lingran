@@ -238,12 +238,18 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
                     throw;
                 }
             }
+            byte version = established.Count == 1
+                ? TlsTcpBundleProtocol.RawSingleCarrierVersion
+                : TlsTcpBundleProtocol.LegacyStripedVersion;
             for (int i = 0; i < established.Count; i++)
             {
-                byte[] preamble = TlsTcpBundleProtocol.EncodePreamble(i, established.Count, bundleId);
+                byte[] preamble = TlsTcpBundleProtocol.EncodePreamble(i, established.Count, bundleId, version);
                 await established[i].Tls.WriteAsync(preamble, handshakeToken).ConfigureAwait(false);
                 await established[i].Tls.FlushAsync(handshakeToken).ConfigureAwait(false);
             }
+            // Single-carrier fast path: the mux writes directly into TLS records. No striped chunk framing,
+            // bounded carrier Channel, per-chunk allocation or TaskCompletionSource hop is needed for N=1.
+            if (established.Count == 1) return established[0].Tls;
             return new TlsTcpStripedStream(established);
         }
         catch

@@ -41,15 +41,22 @@ internal static class TlsTcpCarrierTuning
 internal static class TlsTcpBundleProtocol
 {
     public const int PreambleLength = 24;
+    public const byte LegacyStripedVersion = 1;
+    public const byte RawSingleCarrierVersion = 2;
     public static ReadOnlySpan<byte> Magic => "LTB1"u8;
 
-    public static byte[] EncodePreamble(int index, int count, ReadOnlySpan<byte> bundleId)
+    public static byte[] EncodePreamble(int index, int count, ReadOnlySpan<byte> bundleId, byte version = LegacyStripedVersion)
     {
         if ((uint)index >= (uint)count || count < 1 || count > TlsTcpCarrierTuning.MaxCarriers || bundleId.Length != 16)
             throw new ArgumentOutOfRangeException(nameof(count));
+        if (version != LegacyStripedVersion && version != RawSingleCarrierVersion)
+            throw new ArgumentOutOfRangeException(nameof(version));
+        // Version 2 is the raw single-carrier format: no 12-byte chunk header, mux writes go straight to TLS.
+        if (version == RawSingleCarrierVersion && (index != 0 || count != 1))
+            throw new ArgumentOutOfRangeException(nameof(count), "The raw single-carrier preamble requires index 0 and count 1.");
         byte[] preamble = new byte[PreambleLength];
         Magic.CopyTo(preamble);
-        preamble[4] = 1;
+        preamble[4] = version;
         preamble[5] = (byte)index;
         preamble[6] = (byte)count;
         preamble[7] = 0;
@@ -58,12 +65,21 @@ internal static class TlsTcpBundleProtocol
     }
 
     public static bool TryDecodePreamble(ReadOnlySpan<byte> preamble, out int index, out int count, out Guid bundleId)
+        => TryDecodePreamble(preamble, out index, out count, out bundleId, out _);
+
+    public static bool TryDecodePreamble(ReadOnlySpan<byte> preamble, out int index, out int count, out Guid bundleId, out int version)
     {
-        index = 0; count = 0; bundleId = Guid.Empty;
+        index = 0; count = 0; bundleId = Guid.Empty; version = 0;
         if (preamble.Length != PreambleLength || !preamble[..4].SequenceEqual(Magic)) return false;
-        if (preamble[4] != 1 || preamble[7] != 0) return false;
+        version = preamble[4];
+        if ((version != LegacyStripedVersion && version != RawSingleCarrierVersion) || preamble[7] != 0) return false;
         index = preamble[5]; count = preamble[6];
         if (count < 1 || count > TlsTcpCarrierTuning.MaxCarriers || index >= count) return false;
+        if (version == RawSingleCarrierVersion && (index != 0 || count != 1))
+        {
+            index = 0; count = 0; version = 0;
+            return false;
+        }
         bundleId = new Guid(preamble.Slice(8, 16));
         return true;
     }
