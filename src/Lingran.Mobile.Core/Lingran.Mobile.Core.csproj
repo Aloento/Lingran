@@ -8,7 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="../Lingran.Config/Lingran.Config.csproj" />
     <ProjectReference Include="../Lingran.L3/Lingran.L3.csproj" />
-    <ProjectReference Include="../Lingran.L3.Quic/Lingran.L3.Quic.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.Mobile.Core.Tests" />

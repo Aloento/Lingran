@@ -54,7 +54,6 @@ public sealed class CarrierSettingsDocumentTests
         CarrierDocumentState defaults = Assert.IsType<CarrierDocumentState>(state);
         Assert.Equal(QuicStreamProfile.StreamCore, defaults.Profile);
         Assert.Equal(QuicStreamTlsBackend.Auto, defaults.TlsBackend);
-        Assert.Equal(QuicStreamLookProfile.Default, defaults.LookProfile);
         Assert.Null(defaults.TcpFallback);
         Assert.True(defaults.TcpFallbackEnabled);
         Assert.Equal(TcpFallbackChoice.Default, defaults.TcpFallbackChoice);
@@ -204,7 +203,6 @@ public sealed class CarrierPresentationTests
     [InlineData("streamcore", "StreamCore · TLS 1.3")]
     [InlineData("tls-tcp", "TLS-TCP · TLS 1.3")]
     [InlineData("fasttcp-raw", "FastTCP raw · TLS 1.3")]
-    [InlineData("http3-exit", "HTTP/3 exit · TLS 1.3")]
     [InlineData("custom-carrier", "custom-carrier · TLS 1.3")]
     public void FormatActive_FormatsCarriersAndPreservesUnknownNames(string name, string expected)
     {
@@ -224,7 +222,6 @@ public sealed class CarrierPresentationTests
         "streamCoreOnly" => new ClientQuicStreamConfig { TcpFallback = false },
         "threeTier" => new ClientQuicStreamConfig { TcpFallback = true, FastTcpFallback = true, FastTcpRaw = new ClientFastTcpRawConfig() },
         "rawOnly" => new ClientQuicStreamConfig { TcpFallback = false, FastTcpRaw = new ClientFastTcpRawConfig() },
-        "http3" => new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit },
         _ => throw new ArgumentOutOfRangeException(nameof(shape)),
     });
 
@@ -238,7 +235,6 @@ public sealed class CarrierPresentationTests
     [InlineData("rawOnly", "fasttcp-raw", "primary", null)]
     [InlineData("rawOnly", "tls-tcp", "unverified", "TLS-TCP")]
     [InlineData("streamCoreOnly", "tls-tcp", "unverified", "TLS-TCP")]
-    [InlineData("http3", "http3-exit", "primary", null)]
     public void ObservedTier_MapsPrimaryFallbackAndUnexpectedCarrier(string shape, string activeName, string kind, string? display)
     {
         AppLocalizer text = new(AppLanguage.English);
@@ -318,7 +314,7 @@ public sealed class CarrierPresentationTests
     }
 
     [Fact]
-    public void PlanText_KillSwitch_RawOnlyAndHttp3_DescribeProfileSpecificFields()
+    public void PlanText_KillSwitchAndRawOnly_DescribeProfileSpecificFields()
     {
         AppLocalizer text = new(AppLanguage.English);
         var raw = new ClientFastTcpRawConfig
@@ -345,10 +341,6 @@ public sealed class CarrierPresentationTests
         Assert.Contains(text.Format("carrier.plan.tcpFallback", text["carrier.fallback.disabled"]), rawText, StringComparison.Ordinal);
         Assert.DoesNotContain(text.Format("carrier.plan.window", ConfigDefaults.TlsTcpFlowWindowBytes.ToString(CultureInfo.InvariantCulture)), rawText, StringComparison.Ordinal);
 
-        DesktopRuntimeCarrierPlan http3 = PlanFor("http3");
-        string http3Text = CarrierPresentation.PlanText(text, http3);
-        Assert.Contains(text.Format("carrier.plan.lookProfile", text["enum.carrier.lookProfile.default"]), http3Text, StringComparison.Ordinal);
-        Assert.Contains(text.Format("carrier.plan.tcpFallback", text["carrier.fallback.notApplicable"]), http3Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -361,10 +353,6 @@ public sealed class CarrierPresentationTests
         Assert.Equal(
             text["carrier.mode.tlsTcp"],
             CarrierPresentation.Compact(text, DesktopRuntimeCarrierPlan.From(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcp })));
-        Assert.Equal(
-            text.Format("carrier.plan.compactLook", text["carrier.mode.http3Exit"], text["enum.carrier.lookProfile.u2Look"]),
-            CarrierPresentation.Compact(text, DesktopRuntimeCarrierPlan.From(
-                new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look })));
     }
 }
 
@@ -397,9 +385,8 @@ public sealed class CarrierSettingsViewModelTests
         Assert.True(viewModel.ShowCarrierEditorUnavailable);
         Assert.Equal(text["settings.carrier.unavailable.empty"], viewModel.CarrierEditorUnavailableText);
         Assert.Contains(viewModel.CarrierProfileOptions, option => option.Key == "streamCore");
-        Assert.Equal(3, viewModel.CarrierProfileOptions.Count);
+        Assert.Equal(2, viewModel.CarrierProfileOptions.Count);
         Assert.Equal(3, viewModel.CarrierTlsBackendOptions.Count);
-        Assert.Equal(2, viewModel.CarrierLookProfileOptions.Count);
         Assert.Equal(3, viewModel.CarrierTcpFallbackOptions.Count);
         Assert.Equal(3, viewModel.CarrierFastTcpModeOptions.Count);
         Assert.Equal(2, viewModel.CarrierRawProtocolOptions.Count);
@@ -422,7 +409,6 @@ public sealed class CarrierSettingsViewModelTests
         Assert.Equal(string.Empty, viewModel.CarrierEditorUnavailableText);
         Assert.Equal("streamCore", viewModel.SelectedCarrierProfile?.Key);
         Assert.Equal("auto", viewModel.SelectedCarrierTlsBackend?.Key);
-        Assert.Equal("default", viewModel.SelectedCarrierLookProfile?.Key);
         Assert.Equal("default", viewModel.SelectedCarrierTcpFallback?.Key);
         Assert.Null(viewModel.SelectedCarrierFastTcpMode);
         Assert.False(viewModel.IsFastTcpRawConfigured);
@@ -433,7 +419,6 @@ public sealed class CarrierSettingsViewModelTests
         Assert.Equal(text["common.disabled"], viewModel.CarrierRawOffText);
         Assert.Equal(text["settings.carrier.admission.help"], viewModel.CarrierAdmissionHelp);
         Assert.True(viewModel.IsCarrierTlsBackendEnabled);
-        Assert.False(viewModel.IsCarrierLookProfileEnabled);
         Assert.True(viewModel.IsCarrierTcpFallbackEnabled);
         Assert.True(viewModel.IsCarrierWindowEnabled);
         Assert.False(viewModel.IsCarrierFastTcpModeEnabled);
@@ -618,7 +603,6 @@ public sealed class CarrierSettingsViewModelTests
         Assert.Equal("tlsTcp", quic["profile"]!.GetValue<string>());
         Assert.False(quic.ContainsKey("tlsBackend"));
         Assert.False(quic.ContainsKey("tcpFallback"));
-        Assert.False(quic.ContainsKey("lookProfile"));
         Assert.True(viewModel.IsFastTcpRawConfigured);
         Assert.Equal(text["settings.carrier.hint.rawProfile"], viewModel.CarrierValidationHint);
         Assert.False(viewModel.IsCarrierTlsBackendEnabled);
@@ -640,37 +624,14 @@ public sealed class CarrierSettingsViewModelTests
         Assert.True(viewModel.IsCarrierWindowEnabled);
         Assert.False(viewModel.HasCarrierValidationHint);
 
-        viewModel.SelectedCarrierProfile = viewModel.CarrierProfileOptions.Single(option => option.Key == "http3Exit");
-        quic = Quic(viewModel);
-        Assert.Equal("http3Exit", quic["profile"]!.GetValue<string>());
-        Assert.False(quic.ContainsKey("tlsBackend"));
-        Assert.False(quic.ContainsKey("tcpFallback"));
-        Assert.False(quic.ContainsKey("lookProfile"));
-        Assert.False(quic.ContainsKey("tlsTcpFlowWindowBytes"));
-        Assert.True(viewModel.IsCarrierLookProfileEnabled);
-        Assert.False(viewModel.IsCarrierWindowEnabled);
-        Assert.False(viewModel.HasCarrierValidationHint);
-        viewModel.SelectedCarrierLookProfile = viewModel.CarrierLookProfileOptions.Single(option => option.Key == "u2Look");
-        Assert.Equal("u2Look", Quic(viewModel)["lookProfile"]!.GetValue<string>());
-        Assert.False(viewModel.HasCarrierValidationHint);
-
-        viewModel.SelectedCarrierProfile = viewModel.CarrierProfileOptions.Single(option => option.Key == "streamCore");
-        Assert.False(Quic(viewModel).ContainsKey("lookProfile"));
-        Assert.False(viewModel.IsCarrierLookProfileEnabled);
-        Assert.True(viewModel.IsCarrierWindowEnabled);
-        Assert.False(viewModel.HasCarrierValidationHint);
     }
 
     [Theory]
     [InlineData("{\"quicStream\":{\"fastTcpFallback\":true}}", "strayFastTcpFallback")]
     [InlineData("{\"quicStream\":{\"profile\":\"tlsTcp\",\"tlsBackend\":\"portable\"}}", "tlsBackendProfile")]
-    [InlineData("{\"quicStream\":{\"profile\":\"streamCore\",\"lookProfile\":\"u2Look\"}}", "lookProfileProfile")]
-    [InlineData("{\"quicStream\":{\"profile\":\"tlsTcp\",\"lookProfile\":\"u2Look\"}}", "lookProfileProfile")]
-    [InlineData("{\"quicStream\":{\"profile\":\"http3Exit\",\"lookProfile\":\"u2Look\"}}", null)]
     [InlineData("{\"quicStream\":{\"profile\":\"streamCore\",\"tcpFallback\":false,\"tlsTcpFlowWindowBytes\":8192}}", "windowProfile")]
     [InlineData("{\"quicStream\":{\"profile\":\"streamCore\",\"tcpFallback\":true,\"tlsTcpFlowWindowBytes\":8192}}", null)]
     [InlineData("{\"quicStream\":{\"profile\":\"tlsTcp\",\"tlsTcpFlowWindowBytes\":8192}}", null)]
-    [InlineData("{\"quicStream\":{\"profile\":\"http3Exit\",\"tlsTcpFlowWindowBytes\":8192}}", "windowProfile")]
     public void ValidationHints_CoverInvalidCombinationsWithoutBlockingValidCustomWindows(string document, string? expectedKey)
     {
         SettingsPageViewModel viewModel = Create(out AppLocalizer text, out _);

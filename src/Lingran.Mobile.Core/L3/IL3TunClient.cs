@@ -23,19 +23,15 @@ public enum L3TunClientState
 public sealed record L3TunClientStatus(L3TunClientState State, string Message);
 
 /// <summary>
-/// Shared seam between platform VPN services and the QUIC-L3 (standard ALPN h3) QUIC client. The
-/// <see cref="L3QuicTunClient"/> adapter owns the real <c>L3QuicClientSession</c> and calls
-/// <c>establishTun</c> from the session's <c>beforeConfirm</c> hook: after OFFER validation while
-/// the lease is still Reserved and before CONFIRM/ACTIVE. The platform callback builds its OS
-/// tunnel from the real <see cref="L3LeaseSnapshot"/> families/MTU/addresses (Android
-/// VpnService.Builder.establish()), wraps the fd in an <see cref="IL3TunDevice"/> and returns it.
-/// Returning normally lets the session confirm; throwing aborts the handshake without CONFIRM.
-/// Ownership contract: if <c>establishTun</c> throws, the platform owns anything it created and
-/// must release it before throwing; if it returns a device and the start later fails, the client
-/// disposes that device before <see cref="StartAsync"/> throws. After a successful StartAsync the
-/// client owns the device and <see cref="StopAsync"/> releases it (including the underlying fd).
-/// Platform devices must make <see cref="IAsyncDisposable.DisposeAsync"/> idempotent because the
-/// service may defensively dispose the same fd after client cleanup.
+/// Shared seam between platform VPN services and a tunnel client. During StartAsync the client
+/// calls <c>establishTun</c> with the negotiated <see cref="L3LeaseSnapshot"/>; the platform builds
+/// its OS tunnel, wraps it as an <see cref="IL3TunDevice"/> and returns it. Ownership contract: if
+/// <c>establishTun</c> throws, the platform owns anything it created and must release it before
+/// throwing; if it returns a device and the start later fails, the client disposes that device
+/// before <see cref="StartAsync"/> throws. After a successful StartAsync the client owns the device
+/// and <see cref="StopAsync"/> releases it (including the underlying fd). Platform devices must make
+/// <see cref="IAsyncDisposable.DisposeAsync"/> idempotent because the service may defensively
+/// dispose the same fd after client cleanup.
 /// </summary>
 public interface IL3TunClient : IAsyncDisposable
 {

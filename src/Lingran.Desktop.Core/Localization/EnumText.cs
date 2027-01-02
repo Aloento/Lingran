@@ -50,7 +50,6 @@ public static class EnumText
     {
         QuicStreamProfile.StreamCore => text["enum.carrier.profile.streamCore"],
         QuicStreamProfile.TlsTcp => text["enum.carrier.profile.tlsTcp"],
-        QuicStreamProfile.Http3Exit => text["enum.carrier.profile.http3Exit"],
         _ => profile.ToString(),
     };
 
@@ -63,13 +62,6 @@ public static class EnumText
         _ => backend.ToString(),
     };
 
-    /// <summary>Localized HTTP/3 look profile name.</summary>
-    public static string ForLookProfile(AppLocalizer text, QuicStreamLookProfile profile) => profile switch
-    {
-        QuicStreamLookProfile.Default => text["enum.carrier.lookProfile.default"],
-        QuicStreamLookProfile.U2Look => text["enum.carrier.lookProfile.u2Look"],
-        _ => profile.ToString(),
-    };
 
     /// <summary>Localized FastTCP raw protocol profile name.</summary>
     public static string ForFastTcpProtocolProfile(AppLocalizer text, FastTcpRawProtocolProfile profile) => profile switch

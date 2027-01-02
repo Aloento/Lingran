@@ -108,7 +108,7 @@ public sealed class MobileImportViewModel : INotifyPropertyChanged
     {
         { IsValid: true, Summary: { } summary } => _format("mobile.import.preview.valid", new object?[]
         {
-            summary.NodeCount, summary.PoolCount, summary.L3NodeId, summary.EndpointHost, summary.Port,
+            summary.NodeCount, summary.PoolCount,
         }),
         { } preview => _format("mobile.import.preview.invalid", new object?[] { preview.Diagnostics.Count }),
         _ => string.Empty,

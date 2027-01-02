@@ -2,24 +2,14 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Lingran.Config;
-using Lingran.Mobile.Core.L3;
-using Lingran.Mobile.Core.Tun;
 
 namespace Lingran.Mobile.Core.Import;
 
 /// <summary>A safe, non-secret diagnostic produced while validating or writing an imported document.</summary>
 public sealed record MobileImportDiagnostic(string Code, string Path, string Message);
 
-/// <summary>Non-secret summary of a validated mobile L3 client document.</summary>
-public sealed record MobileConfigSummary(
-    int NodeCount,
-    int PoolCount,
-    string L3NodeId,
-    string EndpointHost,
-    int Port,
-    int RequestedMtu,
-    L3ClientCaptureMode CaptureMode,
-    int CaptureRouteCount);
+/// <summary>Non-secret summary of a validated mobile client document.</summary>
+public sealed record MobileConfigSummary(int NodeCount, int PoolCount);
 
 /// <summary>Validation outcome for a candidate client configuration. No secret is read or returned.</summary>
 public sealed record MobileConfigPreview(
@@ -64,9 +54,11 @@ public sealed record MobileImportFileRead(bool IsSuccess, byte[]? Bytes, string?
 /// <summary>Strict, non-secret validation shared by the Android and iOS import UIs and their atomic writers.</summary>
 public static class MobileConfigImporter
 {
+    /// <summary>Maximum accepted trust-root PEM size (1 MiB).</summary>
+    public const int MaxTrustRootBytes = 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    /// <summary>Validates a configuration string as strict UTF-8 within the shared document limit and with a mobile L3 section.</summary>
+    /// <summary>Validates a configuration string as strict UTF-8 within the shared document limit.</summary>
     public static MobileConfigPreview PreviewConfig(string document)
     {
         if (string.IsNullOrWhiteSpace(document))
@@ -90,7 +82,7 @@ public static class MobileConfigImporter
         }
     }
 
-    /// <summary>Validates configuration bytes with the shared size limit, strict UTF-8 and the mobile L3 requirements.</summary>
+    /// <summary>Validates configuration bytes with the shared size limit and strict UTF-8.</summary>
     public static MobileConfigPreview PreviewConfig(ReadOnlySpan<byte> utf8)
     {
         if (utf8.Length > ConfigLimits.MaxDocumentBytes)
@@ -148,7 +140,7 @@ public static class MobileConfigImporter
         }
     }
 
-    /// <summary>Validates trust-root PEM text with the same limits and CERTIFICATE-only rules as the L3 loader.</summary>
+    /// <summary>Validates trust-root PEM text using the same CERTIFICATE-only rules shared by import previews.</summary>
     public static MobileTrustRootPreview PreviewTrustRoots(string pemText)
     {
         if (pemText is null)
@@ -159,7 +151,7 @@ public static class MobileConfigImporter
         string text = pemText.Length > 0 && pemText[0] == '\uFEFF' ? pemText[1..] : pemText;
         try
         {
-            if (StrictUtf8.GetByteCount(text) > MobileL3ConfigurationLoader.MaxTrustRootBytes)
+            if (StrictUtf8.GetByteCount(text) > MobileTrustRootValidator.MaxTrustRootBytes)
             {
                 return TooLargeTrustRoot();
             }
@@ -180,7 +172,7 @@ public static class MobileConfigImporter
     /// <summary>Validates trust-root PEM bytes as strict UTF-8 within 1 MiB with 1..32 valid CERTIFICATE blocks.</summary>
     public static MobileTrustRootPreview PreviewTrustRoots(ReadOnlySpan<byte> utf8)
     {
-        if (utf8.Length > MobileL3ConfigurationLoader.MaxTrustRootBytes)
+        if (utf8.Length > MobileTrustRootValidator.MaxTrustRootBytes)
         {
             return TooLargeTrustRoot();
         }
@@ -217,111 +209,13 @@ public static class MobileConfigImporter
         }
 
         ClientConfig config = parsed.GetDocumentOrThrow();
-        ClientL3Config? l3 = config.L3;
-        if (l3 is null)
+        IReadOnlyList<ConfigDiagnostic> validation = ConfigValidator.Validate(config);
+        if (validation.Count != 0)
         {
-            return MobileConfigPreview.Failure("mobile.l3.not_configured", "$.l3",
-                "The client configuration has no l3 section; the mobile VPN fails closed.");
+            return MobileConfigPreview.Failure(validation.Select(static d => new MobileImportDiagnostic(d.Code, d.Path, d.Message)).ToArray());
         }
 
-        int nodeIndex = -1;
-        for (int index = 0; index < config.Nodes.Length; index++)
-        {
-            if (string.Equals(config.Nodes[index].Id, l3.NodeId, StringComparison.Ordinal))
-            {
-                nodeIndex = index;
-                break;
-            }
-        }
-
-        if (nodeIndex < 0)
-        {
-            return MobileConfigPreview.Failure("mobile.l3.node_missing", "$.l3.nodeId", "The l3.nodeId does not reference a configured node.");
-        }
-
-        NodeConfig node = config.Nodes[nodeIndex];
-        if (!Uri.TryCreate(node.Endpoint, UriKind.Absolute, out Uri? endpoint) || endpoint is null
-            || !string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-        {
-            return MobileConfigPreview.Failure("mobile.l3.node_endpoint_invalid", $"$.nodes[{nodeIndex}].endpoint",
-                "The L3 node endpoint must be an absolute HTTPS URL.");
-        }
-
-        string host = endpoint.DnsSafeHost;
-        if (string.IsNullOrWhiteSpace(host))
-        {
-            return MobileConfigPreview.Failure("mobile.l3.node_endpoint_invalid", $"$.nodes[{nodeIndex}].endpoint",
-                "The L3 node endpoint must include a host.");
-        }
-
-        if (l3.Capture.Mode != L3ClientCaptureMode.Full)
-        {
-            VpnRoute[] routes = new VpnRoute[l3.Capture.Routes.Length];
-            for (int index = 0; index < routes.Length; index++)
-            {
-                try
-                {
-                    routes[index] = VpnRoute.Parse(l3.Capture.Routes[index]);
-                }
-                catch (ArgumentException)
-                {
-                    return MobileConfigPreview.Failure("mobile.l3.capture_invalid", $"$.l3.capture.routes[{index}]",
-                        "A mobile L3 split capture route must be a canonical IPv4 or IPv6 CIDR prefix.");
-                }
-            }
-
-            try
-            {
-                _ = new VpnCapturePlan { Mode = VpnCaptureMode.Split, Routes = routes }.Validate();
-            }
-            catch (ArgumentException exception)
-            {
-                return MobileConfigPreview.Failure("mobile.l3.capture_unsupported", "$.l3.capture", exception.Message);
-            }
-        }
-
-        string credentialPath = $"$.nodes[{nodeIndex}].credential";
-        SecretReference? reference = node.Credential;
-        if (reference is null || !reference.Name.HasValue)
-        {
-            return MobileConfigPreview.Failure("mobile.l3.credential_missing", credentialPath,
-                "The referenced L3 node has no credential reference.");
-        }
-
-        string name;
-        try
-        {
-            name = reference.Name.Reveal();
-        }
-        catch (InvalidOperationException)
-        {
-            name = string.Empty;
-        }
-
-        if (string.IsNullOrEmpty(name))
-        {
-            return MobileConfigPreview.Failure("mobile.l3.credential_missing", credentialPath,
-                "The referenced L3 node has an empty credential reference.");
-        }
-
-        if (reference.Kind == SecretReferenceKind.Store)
-        {
-            return MobileConfigPreview.Failure("mobile.l3.credential_unsupported", credentialPath,
-                "Only environment and file credential references are supported on mobile; the credential store is not implemented.");
-        }
-
-        if (reference.Kind is not (SecretReferenceKind.Environment or SecretReferenceKind.File))
-        {
-            return MobileConfigPreview.Failure("mobile.l3.credential_unsupported", credentialPath,
-                "Only environment and file credential references are supported on mobile.");
-        }
-
-        return new MobileConfigPreview(
-            true,
-            new MobileConfigSummary(
-                config.Nodes.Length, config.Pools.Length, l3.NodeId, host, l3.Port, l3.RequestedMtu,
-                l3.Capture.Mode, l3.Capture.Routes.Length),
-            []);
+        return new MobileConfigPreview(true, new MobileConfigSummary(config.Nodes.Length, config.Pools.Length), []);
     }
 
     private static MobileTrustRootPreview InvalidTrustRoot() => MobileTrustRootPreview.Failure(
@@ -498,9 +392,12 @@ public static class MobileImportFile
     }
 }
 
-/// <summary>Trust-root PEM validation shared with <see cref="MobileL3ConfigurationLoader"/> so previews and loads agree.</summary>
+/// <summary>Trust-root PEM validation shared by import previews.</summary>
 internal static class MobileTrustRootValidator
 {
+    internal const int MaxTrustRootBytes = 1024 * 1024;
+    internal const int MaxTrustRoots = 32;
+
     public static bool TryImport(string pem, out X509Certificate2[]? certificates)
     {
         certificates = null;
@@ -578,7 +475,7 @@ internal static class MobileTrustRootValidator
 
             if (text.IsEmpty)
             {
-                return count is >= 1 and <= MobileL3ConfigurationLoader.MaxTrustRoots;
+                return count is >= 1 and <= MaxTrustRoots;
             }
 
             if (!PemEncoding.TryFind(text, out PemFields fields) || fields.Location.Start.Value != 0)
@@ -592,7 +489,7 @@ internal static class MobileTrustRootValidator
             }
 
             count++;
-            if (count > MobileL3ConfigurationLoader.MaxTrustRoots)
+            if (count > MaxTrustRoots)
             {
                 return false;
             }

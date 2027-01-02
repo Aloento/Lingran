@@ -387,9 +387,6 @@ public sealed class RuntimeVisibilityTests
             Assert.True(second.IsWarning);
             Assert.Equal(text["tools.snapshotDiagnostics.severity.warning"], second.SeverityText);
 
-            RuntimeFeatureRowViewModel http3 = Assert.Single(tools.CapabilityRows, feature => feature.Id == "http3");
-            Assert.True(http3.IsAvailable);
-            Assert.Equal(text["tools.capabilities.available"], http3.AvailabilityText);
             RuntimeFeatureRowViewModel systemProxy = Assert.Single(tools.CapabilityRows, feature => feature.Id == "system-proxy");
             Assert.True(systemProxy.IsUnavailable);
             Assert.Equal(text["tools.capabilities.unavailable"], systemProxy.AvailabilityText);
@@ -581,26 +578,23 @@ public sealed class RuntimeVisibilityTests
     }
 
     [Fact]
-    public void Shell_copy_no_longer_denies_the_explicit_http3_exit_profile()
+    public void Shell_copy_describes_only_the_supported_carriers()
     {
-        DesktopRuntimeFeature http3 = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "http3");
-        Assert.True(http3.Available);
+        Assert.DoesNotContain(DesktopRuntimeCapabilities.All, feature => feature.Id == "http3");
         foreach (AppLanguage language in Enum.GetValues<AppLanguage>())
         {
             AppLocalizer text = new(language);
-            Assert.DoesNotContain("and HTTP/3 are not included", text["app.hostBanner"]);
-            Assert.DoesNotContain("HTTP/3 与局域网共享", text["app.hostBanner"]);
+            Assert.DoesNotContain("HTTP/3", text["app.hostBanner"]);
+            Assert.DoesNotContain("HTTP/3", text["dashboard.required.item1"]);
             if (language == AppLanguage.English)
             {
                 Assert.Contains("Local proxy runtime only", text["app.hostBanner"]);
-                Assert.Contains("HTTP/3 exit profile is an explicit opt-in", text["app.hostBanner"]);
-                Assert.Contains("explicit opt-in", text["dashboard.required.item3"]);
+                Assert.Contains("StreamCore", text["dashboard.required.item1"]);
             }
             else
             {
                 Assert.Contains("仅提供本地代理运行时", text["app.hostBanner"]);
-                Assert.Contains("显式启用", text["app.hostBanner"]);
-                Assert.Contains("显式启用", text["dashboard.required.item3"]);
+                Assert.Contains("StreamCore", text["dashboard.required.item1"]);
             }
         }
     }

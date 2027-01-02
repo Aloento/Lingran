@@ -4,7 +4,6 @@ using System.Text;
 using System.Text.Json;
 using Lingran.Config;
 using Lingran.Mobile.Core.Import;
-using Lingran.Mobile.Core.L3;
 using Xunit;
 
 namespace Lingran.Mobile.Core.Tests;
@@ -27,23 +26,15 @@ public sealed class MobileConfigImportTests
 
     private static string MobileConfig(
         string endpoint = "https://127.0.0.1:4433/lingran",
-        string? serverName = "l3.test",
+        string? serverName = "edge.example",
         string kind = "environment",
-        string name = "MOBILE_L3_TOKEN",
+        string name = "MOBILE_TOKEN",
         bool includeCredential = true,
-        bool includeL3 = true,
-        string captureJson = "{ \"mode\": \"full\" }",
-        string nodeId = "edge-a",
-        int port = 4433,
-        int requestedMtu = 1400,
         string? extraTopLevel = null)
     {
         string serverNameField = serverName is null ? string.Empty : "\"serverName\": " + JsonSerializer.Serialize(serverName) + ", ";
         string credentialField = includeCredential
             ? "\"credential\": { \"kind\": \"" + kind + "\", \"name\": " + JsonSerializer.Serialize(name) + " }, "
-            : string.Empty;
-        string l3Field = includeL3
-            ? ", " + "\"l3\": { \"nodeId\": " + JsonSerializer.Serialize(nodeId) + ", \"port\": " + port + ", \"capture\": " + captureJson + ", \"requestedMtu\": " + requestedMtu + " }"
             : string.Empty;
         string extraField = string.IsNullOrEmpty(extraTopLevel) ? string.Empty : ", " + extraTopLevel;
         return "{\n" +
@@ -56,7 +47,7 @@ public sealed class MobileConfigImportTests
                "  }],\n" +
                "  \"pools\": [{ \"id\": \"primary\", \"members\": [\"edge-a\"], \"selector\": \"auto\" }],\n" +
                "  \"policy\": { \"defaultPool\": \"primary\" }" +
-               l3Field + extraField + "\n" +
+               extraField + "\n" +
                "}";
     }
 
@@ -70,7 +61,7 @@ public sealed class MobileConfigImportTests
         string.Join(" | ", preview.Diagnostics.Select(d => d.Code + "@" + d.Path + ": " + d.Message));
 
     [Fact]
-    public void Valid_mobile_document_previews_non_secret_summary_and_requires_l3()
+    public void Valid_mobile_document_previews_non_secret_summary()
     {
         string json = MobileConfig();
         MobileConfigPreview preview = MobileConfigImporter.PreviewConfig(json);
@@ -80,18 +71,13 @@ public sealed class MobileConfigImportTests
         MobileConfigSummary summary = preview.Summary!;
         Assert.Equal(1, summary.NodeCount);
         Assert.Equal(1, summary.PoolCount);
-        Assert.Equal("edge-a", summary.L3NodeId);
-        Assert.Equal("127.0.0.1", summary.EndpointHost);
-        Assert.Equal(4433, summary.Port);
-        Assert.Equal(1400, summary.RequestedMtu);
-        Assert.Equal(L3ClientCaptureMode.Full, summary.CaptureMode);
-        Assert.Equal(0, summary.CaptureRouteCount);
         Assert.Empty(preview.Diagnostics);
         Assert.True(MobileConfigImporter.PreviewConfig("\uFEFF" + json).IsValid);
 
-        MobileConfigPreview missingL3 = MobileConfigImporter.PreviewConfig(MobileConfig(includeL3: false));
-        Assert.False(missingL3.IsValid);
-        Assert.Equal("mobile.l3.not_configured", Assert.Single(missingL3.Diagnostics).Code);
+        MobileConfigPreview removedL3 = MobileConfigImporter.PreviewConfig(
+            MobileConfig(extraTopLevel: "\"l3\": { \"nodeId\": \"edge-a\" }"));
+        Assert.False(removedL3.IsValid);
+        Assert.Contains(removedL3.Diagnostics, d => d.Code == ConfigErrorCodes.UnknownField);
     }
 
     [Fact]
@@ -119,30 +105,16 @@ public sealed class MobileConfigImportTests
     }
 
     [Fact]
-    public void Preview_rejects_store_and_missing_credentials_and_accepts_valid_split_capture()
+    public void Preview_rejects_invalid_config_and_accepts_optional_credential()
     {
-        MobileConfigPreview store = MobileConfigImporter.PreviewConfig(MobileConfig(kind: "store"));
-        Assert.False(store.IsValid);
-        Assert.Equal("mobile.l3.credential_unsupported", Assert.Single(store.Diagnostics).Code);
+        MobileConfigPreview invalidHost = MobileConfigImporter.PreviewConfig(MobileConfig(serverName: "not a host"));
+        Assert.False(invalidHost.IsValid);
+        Assert.Contains(invalidHost.Diagnostics, d => d.Code == ConfigErrorCodes.InvalidHostname);
 
         MobileConfigPreview missingCredential = MobileConfigImporter.PreviewConfig(MobileConfig(includeCredential: false));
-        Assert.False(missingCredential.IsValid);
-        Assert.Equal("mobile.l3.credential_missing", Assert.Single(missingCredential.Diagnostics).Code);
-
-        MobileConfigPreview badRoute = MobileConfigImporter.PreviewConfig(
-            MobileConfig(captureJson: "{ \"mode\": \"split\", \"routes\": [\"10.0.0.0/33\"] }"));
-        Assert.False(badRoute.IsValid);
-        Assert.Contains(badRoute.Diagnostics, d => d.Code == ConfigErrorCodes.InvalidCidr);
-
-        MobileConfigPreview split = MobileConfigImporter.PreviewConfig(
-            MobileConfig(captureJson: "{ \"mode\": \"split\", \"routes\": [\"10.0.0.0/8\", \"2001:db8::/32\"] }"));
-        Assert.True(split.IsValid, Describe(split));
-        Assert.Equal(L3ClientCaptureMode.Split, split.Summary!.CaptureMode);
-        Assert.Equal(2, split.Summary!.CaptureRouteCount);
-
-        MobileConfigPreview ipv6Only = MobileConfigImporter.PreviewConfig(
-            MobileConfig(captureJson: "{ \"mode\": \"split\", \"routes\": [\"2001:db8::/32\"] }"));
-        Assert.False(ipv6Only.IsValid);
+        Assert.True(missingCredential.IsValid, Describe(missingCredential));
+        Assert.Equal(1, missingCredential.Summary!.NodeCount);
+        Assert.Equal(1, missingCredential.Summary!.PoolCount);
     }
 
     [Fact]
@@ -169,7 +141,7 @@ public sealed class MobileConfigImportTests
         Assert.False(MobileConfigImporter.PreviewTrustRoots(string.Concat(Enumerable.Repeat(pem, 33))).IsValid);
         Assert.False(MobileConfigImporter.PreviewTrustRoots(new byte[] { 0xFF, 0xFE }).IsValid);
 
-        MobileTrustRootPreview tooLarge = MobileConfigImporter.PreviewTrustRoots(new byte[MobileL3ConfigurationLoader.MaxTrustRootBytes + 1]);
+        MobileTrustRootPreview tooLarge = MobileConfigImporter.PreviewTrustRoots(new byte[MobileConfigImporter.MaxTrustRootBytes + 1]);
         Assert.False(tooLarge.IsValid);
         Assert.Equal("mobile.l3.trust_root_too_large", Assert.Single(tooLarge.Diagnostics).Code);
     }
@@ -277,7 +249,7 @@ public sealed class MobileConfigImportTests
         Assert.True(viewModel.HasConfigPreview);
         Assert.True(viewModel.ConfigPreviewValid);
         Assert.True(viewModel.ConfirmEnabled);
-        Assert.StartsWith("F:mobile.import.preview.valid:1,1,edge-a,127.0.0.1,4433", viewModel.ConfigPreviewTitle);
+        Assert.StartsWith("F:mobile.import.preview.valid:1,1", viewModel.ConfigPreviewTitle);
         Assert.Empty(viewModel.ConfigDiagnosticLines);
 
         Assert.True(await viewModel.ConfirmConfigAsync());
