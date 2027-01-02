@@ -940,7 +940,15 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
             }
         }
         if (drainComplete) { RemoveCoverProxyFromTable(proxy); return; }
-        if (abort) { AbortCoverProxy(proxy); return; }
+        if (abort)
+        {
+            // Reassembly bounds are a protocol error on this flow, not an invitation to silently hold
+            // a backend socket. Reset the peer and cancel the proxy task on the same path used for every
+            // other cover failure so a flood cannot pin resources without an observable TCP error.
+            SendCoverProxyReset(proxy);
+            CancelCoverProxy(proxy);
+            return;
+        }
         if (ready is not null)
         {
             foreach (byte[] chunk in ready)
@@ -1166,6 +1174,11 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
             if (proxy.Closed) return;
             proxy.Closed = true;
         }
+        CancelCoverProxy(proxy);
+    }
+
+    private static void CancelCoverProxy(CoverProxySession proxy)
+    {
         proxy.Outbound.Writer.TryComplete();
         try { proxy.Lifetime.Cancel(); } catch (ObjectDisposedException) { }
     }

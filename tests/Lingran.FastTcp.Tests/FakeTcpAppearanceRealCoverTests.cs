@@ -330,7 +330,11 @@ public sealed class FakeTcpAppearanceRealCoverTests
     {
         byte[] key = RandomNumberGenerator.GetBytes(32);
         byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
-        var backend = new RecordingCoverBackend { Response = response };
+        // Model a real HTTP backend: it does not answer until the complete request (including FIN) has arrived.
+        // Without this gate the synthetic backend replies and closes as soon as ConnectAsync runs, which races
+        // the proxy's background start-up against the client's injected segments; a backend EOF then legitimately
+        // puts the proxy into drain before the test's later segments are delivered, and the client data is dropped.
+        var backend = new RecordingCoverBackend { Response = response, ResponseAfterRequestCompleted = true };
         await using var flow = RealCoverFlow.Create(backend, key, maxWriteSegment: 4096);
         await flow.ConnectAsync();
         byte[] request = Encoding.ASCII.GetBytes("GET /probe HTTP/1.1\r\nHost: cover.example\r\n\r\n");
@@ -469,7 +473,49 @@ public sealed class FakeTcpAppearanceRealCoverTests
         byte[] request = Encoding.ASCII.GetBytes($"GET / HTTP/1.1\r\nHost: {RealCoverTlsFixture.Host}\r\nConnection: close\r\n\r\n");
         await stream.WriteAsync(request, cancellationToken);
         await stream.FlushAsync(cancellationToken);
-        return Encoding.UTF8.GetString(await ReadToEndAsync(stream, cancellationToken));
+        // Kestrel completes HTTP/1.1 Connection: close by disposing SslStream without ShutdownAsync, so it does not
+        // emit a TLS close_notify alert. BouncyCastle TLS 1.3 correctly reports transport EOF without close_notify
+        // as TlsNoCloseNotifyException. Read the framed HTTP response by Content-Length instead of waiting for EOF.
+        return Encoding.UTF8.GetString(await ReadHttp11ResponseAsync(stream, cancellationToken));
+    }
+
+    private static async Task<byte[]> ReadHttp11ResponseAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        using var headerBytes = new MemoryStream();
+        byte[] single = new byte[1];
+        while (true)
+        {
+            int read = await stream.ReadAsync(single, cancellationToken);
+            if (read <= 0) throw new IOException("The connection closed before the HTTP/1.1 response headers completed.");
+            headerBytes.WriteByte(single[0]);
+            if (headerBytes.Length > 64 * 1024) throw new IOException("HTTP/1.1 response headers exceeded 64 KiB.");
+            if (single[0] == (byte)'\n' && headerBytes.Length >= 4)
+            {
+                byte[] buffered = headerBytes.GetBuffer();
+                int length = (int)headerBytes.Length;
+                if (buffered[length - 4] == (byte)'\r' && buffered[length - 3] == (byte)'\n'
+                    && buffered[length - 2] == (byte)'\r' && buffered[length - 1] == (byte)'\n') break;
+            }
+        }
+        byte[] headers = headerBytes.ToArray();
+        string headerText = Encoding.ASCII.GetString(headers);
+        int contentLength = -1;
+        foreach (string line in headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+        {
+            int colon = line.IndexOf(':');
+            if (colon <= 0) continue;
+            if (line.AsSpan(0, colon).Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(line.AsSpan(colon + 1).Trim(), out int parsed))
+            {
+                contentLength = parsed;
+            }
+        }
+        if (contentLength < 0) throw new IOException("The HTTP/1.1 response did not declare Content-Length.");
+        byte[] body = contentLength == 0 ? [] : await ReadExactAsync(stream, contentLength, cancellationToken);
+        byte[] response = new byte[headers.Length + body.Length];
+        headers.CopyTo(response, 0);
+        body.CopyTo(response, headers.Length);
+        return response;
     }
 
     private static async Task<(string Status, byte[] HeaderBlock, byte[] Body)> SendMinimalHttp2Async(Stream stream, string authority, CancellationToken cancellationToken)
@@ -587,6 +633,7 @@ internal sealed class RecordingCoverBackend : IFakeTcpCoverBackend
     public TaskCompletionSource<byte[]> RequestCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<string> EofObserved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public byte[] Response { get; set; } = [];
+    public bool ResponseAfterRequestCompleted { get; set; }
 
     public ValueTask<IFakeTcpCoverConnection> ConnectAsync(FakeTcpCoverConnectRequest request, CancellationToken cancellationToken = default)
     {
@@ -605,14 +652,15 @@ internal sealed class RecordingCoverBackend : IFakeTcpCoverBackend
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            if (owner.ResponseAfterRequestCompleted) await owner.RequestCompleted.Task.WaitAsync(cancellationToken);
             byte[] response = owner.Response;
-            if (_responseOffset >= response.Length) return ValueTask.FromResult(0);
+            if (_responseOffset >= response.Length) return 0;
             int count = Math.Min(buffer.Length, response.Length - _responseOffset);
             response.AsSpan(_responseOffset, count).CopyTo(buffer.Span);
             _responseOffset += count;
-            return ValueTask.FromResult(count);
+            return count;
         }
 
         public ValueTask CompleteSendingAsync(CancellationToken cancellationToken = default)

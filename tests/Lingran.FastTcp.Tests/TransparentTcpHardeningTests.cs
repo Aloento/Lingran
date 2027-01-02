@@ -97,6 +97,14 @@ public sealed class TransparentTcpHardeningTests
         Assert.True(parsed6.IsIpv6);
         Assert.Equal(18080, parsed6.SourcePort);
         Assert.Equal(41001, parsed6.DestinationPort);
+        // SendReplyAsync publishes the reply before the pump increments its post-send statistic. Reading both
+        // replies therefore does not order those writes; poll the statistic like TransparentFrontEndTests does
+        // instead of requiring the counter to have advanced before the reader was scheduled again.
+        long injectedDeadline = Environment.TickCount64 + 2000;
+        while (frontEnd.InjectedPackets < 2 && Environment.TickCount64 < injectedDeadline)
+        {
+            await Task.Delay(10);
+        }
         Assert.True(frontEnd.InjectedPackets >= 2);
         Assert.Equal(0, frontEnd.InjectionFailures);
 

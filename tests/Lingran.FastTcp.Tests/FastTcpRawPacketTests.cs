@@ -262,18 +262,25 @@ public sealed class FastTcpRawPacketTests
         var device = new NativePacketProviderFastTcpDevice(provider, receiveBatchSize: 4, pollMilliseconds: 5);
         var destination = new FastTcpRawPacket[4];
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        int count = 0;
-        while (count == 0) count = await device.ReceiveBatchAsync(destination, cts.Token);
-        Assert.Equal(2, count);
-        Assert.Equal(first, destination[0].Data.ToArray());
-        Assert.True(destination[0].Metadata.Loopback);
-        Assert.True(destination[0].Metadata.Outbound);
-        Assert.Equal(9u, destination[0].Metadata.InterfaceIndex);
-        Assert.Equal(first.Length, destination[0].Metadata.OriginalLength);
-        Assert.Equal(987654321L, destination[0].Metadata.ProviderTimestamp);
-        Assert.Equal(0x55u, destination[0].Metadata.ProviderFlags);
-        Assert.False(destination[0].Metadata.Truncated);
-        Assert.Equal(second, destination[1].Data.ToArray());
+        // The adapter forwards each packet to its channel as it is published, so a concurrent consumer
+        // may observe the first packet before the second is written. Accumulate until both arrive.
+        List<FastTcpRawPacket> received = [];
+        while (received.Count < 2)
+        {
+            int count = await device.ReceiveBatchAsync(destination, cts.Token);
+            Assert.True(count > 0, "provider closed before both packets arrived");
+            for (int i = 0; i < count; i++) received.Add(destination[i]);
+        }
+        Assert.Equal(2, received.Count);
+        Assert.Equal(first, received[0].Data.ToArray());
+        Assert.True(received[0].Metadata.Loopback);
+        Assert.True(received[0].Metadata.Outbound);
+        Assert.Equal(9u, received[0].Metadata.InterfaceIndex);
+        Assert.Equal(first.Length, received[0].Metadata.OriginalLength);
+        Assert.Equal(987654321L, received[0].Metadata.ProviderTimestamp);
+        Assert.Equal(0x55u, received[0].Metadata.ProviderFlags);
+        Assert.False(received[0].Metadata.Truncated);
+        Assert.Equal(second, received[1].Data.ToArray());
 
         var outgoingMetadata = new FastTcpRawPacketMetadata(Loopback: true, Outbound: false, IsIpv6: false, Truncated: true,
             InterfaceIndex: 3, OriginalLength: 1200, ProviderTimestamp: 42, ProviderFlags: 7);

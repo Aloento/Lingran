@@ -107,17 +107,25 @@ public sealed class FakeTcpBootstrapTokenTests
         Assert.Equal(StatusCodes.Status200OK, coverRequest.Response.StatusCode);
         Assert.Empty(ReadBody(coverRequest));
 
+        // Product default: missing/invalid Bearer leaves the response untouched and returns false so real cover handles it.
         DefaultHttpContext missing = CreateContext(provider, "POST", FastTcpBootstrapEndpoint.DefaultPath, null);
-        Assert.True(await endpoint.HandleAsync(missing));
-        Assert.Equal(StatusCodes.Status401Unauthorized, missing.Response.StatusCode);
+        Assert.False(await endpoint.HandleAsync(missing));
         Assert.Empty(ReadBody(missing));
-        Assert.Equal("Bearer", missing.Response.Headers.WWWAuthenticate.ToString());
+        Assert.Empty(missing.Response.Headers.WWWAuthenticate.ToString());
 
         DefaultHttpContext wrong = CreateContext(provider, "POST", FastTcpBootstrapEndpoint.DefaultPath, new string('A', 43));
-        Assert.True(await endpoint.HandleAsync(wrong));
-        Assert.Equal(StatusCodes.Status401Unauthorized, wrong.Response.StatusCode);
+        Assert.False(await endpoint.HandleAsync(wrong));
         Assert.Empty(ReadBody(wrong));
-        Assert.Equal(missing.Response.Headers.WWWAuthenticate.ToString(), wrong.Response.Headers.WWWAuthenticate.ToString());
+        Assert.Empty(wrong.Response.Headers.WWWAuthenticate.ToString());
+        Assert.Equal(0, authority.OutstandingTokenCount);
+
+        // Explicit strict mode keeps the standard 401 challenge for callers that want a visible route.
+        FastTcpBootstrapEndpoint strict = FastTcpBootstrapEndpoint.Create(provider, authority, 18443, fallThroughWhenUnauthenticated: false);
+        DefaultHttpContext strictMissing = CreateContext(provider, "POST", FastTcpBootstrapEndpoint.DefaultPath, null);
+        Assert.True(await strict.HandleAsync(strictMissing));
+        Assert.Equal(StatusCodes.Status401Unauthorized, strictMissing.Response.StatusCode);
+        Assert.Empty(ReadBody(strictMissing));
+        Assert.Equal("Bearer", strictMissing.Response.Headers.WWWAuthenticate.ToString());
 
         DefaultHttpContext wrongMethod = CreateContext(provider, "GET", FastTcpBootstrapEndpoint.DefaultPath, bearer);
         Assert.True(await endpoint.HandleAsync(wrongMethod));

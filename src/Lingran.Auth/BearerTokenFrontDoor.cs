@@ -9,26 +9,35 @@ namespace Lingran.Auth;
 /// server. It guards only the exact paths and methods registered in its immutable route table. For a matched
 /// path it requires TLS 1.3 and no Early-Data indication, authenticates the single bearer header using the
 /// standard ASP.NET Core <see cref="BearerTokenDefaults.AuthenticationScheme"/> scheme, challenges with the same
-/// empty 401 on every credential failure, assigns <see cref="HttpContext.User"/>, and invokes the route handler.
-/// Unregistered paths return false without changing the response. The method matches the
+/// empty 401 on every credential failure (or, when configured for hidden routes, leaves the response untouched and
+/// returns false so the caller's cover path handles the request), assigns <see cref="HttpContext.User"/>, and invokes
+/// the route handler. Unregistered paths return false without changing the response. The method matches the
 /// <c>CoverRequestPreprocessor</c> delegate: assign <c>HandleAsync</c> to the preprocessor option.
 /// </summary>
 public sealed class BearerTokenFrontDoor
 {
     private readonly IReadOnlyDictionary<string, Route> _routes;
+    private readonly bool _fallThroughWhenUnauthenticated;
 
-    internal BearerTokenFrontDoor(IReadOnlyDictionary<string, Route> routes) => _routes = routes;
+    internal BearerTokenFrontDoor(IReadOnlyDictionary<string, Route> routes, bool fallThroughWhenUnauthenticated = false)
+    {
+        _routes = routes;
+        _fallThroughWhenUnauthenticated = fallThroughWhenUnauthenticated;
+    }
 
     /// <summary>Creates a front door with an immutable table of protected exact paths.</summary>
     /// <param name="services">Application services containing opaque bearer authentication.</param>
     /// <param name="configure">Registers protected paths; must add at least one route.</param>
-    public static BearerTokenFrontDoor Create(IServiceProvider services, Action<BearerTokenFrontDoorBuilder> configure)
+    /// <param name="fallThroughWhenUnauthenticated">When true, missing/invalid bearer credentials return false without
+    /// writing a 401 challenge, allowing the caller (for example the real cover site) to handle the request unchanged.</param>
+    public static BearerTokenFrontDoor Create(IServiceProvider services, Action<BearerTokenFrontDoorBuilder> configure,
+        bool fallThroughWhenUnauthenticated = false)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configure);
         BearerTokenFrontDoorBuilder builder = new();
         configure(builder);
-        return builder.Build(services);
+        return builder.Build(services, fallThroughWhenUnauthenticated);
     }
 
     /// <summary>Returns true when the exact request path is protected by this front door.</summary>
@@ -63,6 +72,7 @@ public sealed class BearerTokenFrontDoor
         AuthenticateResult result = await context.AuthenticateAsync(BearerTokenDefaults.AuthenticationScheme).ConfigureAwait(false);
         if (!result.Succeeded || result.Principal is null)
         {
+            if (_fallThroughWhenUnauthenticated) return false;
             await context.ChallengeAsync(BearerTokenDefaults.AuthenticationScheme).ConfigureAwait(false);
             return true;
         }
@@ -141,7 +151,7 @@ public sealed class BearerTokenFrontDoorBuilder
     /// <summary>Registers a DELETE handler for an exact path.</summary>
     public BearerTokenFrontDoorBuilder AddDelete(string path, RequestDelegate handler) => Add(HttpMethods.Delete, path, handler);
 
-    internal BearerTokenFrontDoor Build(IServiceProvider services)
+    internal BearerTokenFrontDoor Build(IServiceProvider services, bool fallThroughWhenUnauthenticated = false)
     {
         if (_routes.Count == 0)
         {
@@ -160,6 +170,6 @@ public sealed class BearerTokenFrontDoorBuilder
             routes.Add(path, BearerTokenFrontDoor.CreateRoute(handlers));
         }
 
-        return new BearerTokenFrontDoor(routes);
+        return new BearerTokenFrontDoor(routes, fallThroughWhenUnauthenticated);
     }
 }

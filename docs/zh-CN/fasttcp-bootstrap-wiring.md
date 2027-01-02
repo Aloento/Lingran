@@ -1,6 +1,6 @@
 # FastTCP bootstrap 前门与客户端接线
 
-分支：`v1/agent/anti-detect-wiring`（基于 `v1/agent/t2-integrated`）。本文记录当前已落地的接线、可复现测试与未完成边界；不是“抗检测优于 Tsubasa”的统计结论。
+分支：`v1/agent/anti-detect-p0`（基于 `v1/agent/t2-integrated`）。本文记录当前已落地的接线、可复现测试与未完成边界；不是“抗检测优于 Tsubasa”的统计结论。
 
 ## 已实现
 
@@ -14,6 +14,20 @@
 
 ## 服务端 CLI
 
+### 零配置自动 bootstrap（raw 默认）
+
+开启 raw FastTCP 监听时不再需要手工配置 bootstrap 端口、bootstrap HMAC key 或短时 token：`ServerHostPlanBuilder` 自动在同一个真实 Kestrel Cover TLS 1.3 前门上挂载 `POST /api/fasttcp/bootstrap`，自动把 token 的 targetPort 绑定为 `quicStream.port`，并复用 `quicStream.tokenStoreDirectory` 中已有的长期 Bearer 凭据存储校验 Bearer。操作者只需保留既有的长期 Bearer 凭据文件（与客户端 plan secret 对应）和显式 raw 监听参数；短时 bootstrap token 由客户端通过 HTTPS 自动获取，不写入配置或日志。未显式提供 bootstrap HMAC key 时，服务进程随机生成 256-bit 进程内 authority 密钥；重启或跨实例会使旧短时 token fail closed（落入真实 cover）。
+
+```text
+set LINGRAN_FASTTCP_RAW_KEY=<base64|base64url|hex, >=16 bytes, same on both ends>
+lingran-server check-config --config server.json --fasttcp-raw-linux-tun tun0 --fasttcp-raw-key-env LINGRAN_FASTTCP_RAW_KEY
+lingran-server serve --config server.json --fasttcp-raw-linux-tun tun0 --fasttcp-raw-key-env LINGRAN_FASTTCP_RAW_KEY
+```
+
+自动模式的输出为 `fasttcp-bootstrap: targetPort=<port> path=/api/fasttcp/bootstrap tls=TLS 1.3 bearerStore=configured auto=true`。自动模式要求 `quicStream.tokenStoreDirectory` 已存在（沿用既有 fail-closed 规则，不创建目录）且为共享 `JsonFileBearerTokenStore`；`--tls12-compatibility`、缺少/损坏的 token store 仍会被拒绝。`ServerHostPlanBuilder` 会把归一化后的 options 带回 `ServerHost.Options`，`StreamCoreServerHost` 使用同一份 options 启动 raw 监听。
+
+### 显式 flags（兼容旧用法）
+
 ```text
 # 环境变量放 base64 / base64url / hex，至少 32 字节；可用 hex: 或 base64: 前缀
 set LINGRAN_FASTTCP_BOOTSTRAP_KEY=<redacted>
@@ -22,9 +36,16 @@ lingran-server serve --config server.json --fasttcp-bootstrap-port 18443 --fastt
 ```
 
 - `check-config` 只校验配置和环境变量，不监听端口；输出只显示 `tls=TLS 1.3` 与 `bearerStore=in-memory|shared`，不打印密钥或环境变量名。
-- `--fasttcp-bootstrap-port` 必须与 `--fasttcp-bootstrap-key-env` 成对出现；`--fasttcp-bootstrap-token-store` 可省略（默认内存 Bearer store），也必须有端口和密钥。
+- `--fasttcp-bootstrap-port` 与 `--fasttcp-bootstrap-key-env` 在显式模式下仍必须成对出现；显式模式下 `--fasttcp-bootstrap-token-store` 可省略（默认内存 Bearer store，仅测试/单进程原型；生产请显式给共享 store）。显式 `--fasttcp-bootstrap-port` 用于独立挂载前门时仍须与 raw 的 `quicStream.port` 一致。
 - 前门拒绝与 `--tls12-compatibility` 同时使用。`ServerHostFastTcpBootstrapOptions.AllowTls12CompatibilityForTesting` 仅供嵌入测试在 TLS 1.2 fallback 主机上验证“cover 正常、bootstrap 403/空响应”；bootstrap endpoint 对 TLS 1.2 和 Early-Data 仍 fail closed。
 - 普通 GET / 及其他 cover 路径不经过 bootstrap handler；未注册路径保持原 cover 行为。
+- 精确的 bootstrap 路径在缺少或错误 Bearer 时返回 false 且不写响应头（不再返回可枚举的 401/WWW-Authenticate），由同一真实 cover 站点照常响应；因此匿名主动探测该路径与任意未注册路径不可区分。有效 Bearer + 错误方法仍为 405+Allow+no-store；有效 Bearer + 正确 POST 才返回 200 JSON。TLS 1.3-only 传输策略在认证前拒绝 TLS 1.2/Early-Data；仅在明确开启 TLS 1.2 测试兼容回退时才会看到 403 差异（生产 raw 配置拒绝该回退）。
+
+## 权限与多实例边界
+
+- 自动模式只使用 `quicStream.tokenStoreDirectory` 中已存在的长期 Bearer 凭据存储；目录缺失、不可读写或不是共享 `JsonFileBearerTokenStore` 时启动前失败，不自动创建目录。
+- 未显式提供 bootstrap HMAC key 时，每个服务进程随机生成 authority key：多实例/重启之间短时 token 不通用，旧 token 无效后按未认证流落入真实 cover（fail closed）。需要多实例共享 bootstrap 时必须显式配置同一 key env；Bearer 长期凭据由共享 token store 协调。
+- 短时 token 仅保存在进程内存（最多 4096 条、进程内每秒/每分钟每 IP 限速），不落盘；HTTPS 前门只返回一次明文，服务端只保存 HMAC 摘要。
 
 ## 客户端 API 与 raw carrier
 
@@ -48,25 +69,26 @@ await host.StartAsync();
 - HTTPS 获取 token 失败：抛 `client_host.fasttcp_bootstrap_failed`，不会配置或启动任何 exit。
 - carrier 拒绝配置：抛 `client_host.fasttcp_carrier_configure_failed`，不会启动 exit。
 - 取消：`StartAsync` 按调用方 token 传播 `OperationCanceledException`，不启动 exit。
-- 客户端 raw carrier 已实现为 `FastTcpRawExitSession`（见下节）；CLI/Desktop 尚未解析客户端 raw 出站配置，目前通过 C# API 组合注入 `ClientHostExit`。
+- 客户端 raw carrier 已实现为 `FastTcpRawExitSession`（见下节）；CLI/Desktop 的 `fastTcpRaw` 配置解析与宿主注入见“客户端 CLI / Desktop 配置”。
 
 ## Raw packet opt-in（服务端监听 + 客户端出口）
 
 真实 IP 包路径不是默认传输；须显式开启，且不改变默认 T1/UDP 回落。服务端监听复用 `quicStream.bind/port`，因此必须同时满足：
 
 - `quicStream.profile = "streamCoreV1"` 且 `quicStream.tcpFallback = false`（raw 监听和内核 T1 监听不能共用同一 TCP 端口）。
-- `quicStream.port` 等于 `--fasttcp-bootstrap-port`；不能使用 `UseEphemeralPortsForTesting`（raw 需要具体监听端口）。
+- 显式 `--fasttcp-bootstrap-port` 时它必须等于 `quicStream.port`；零配置自动模式直接绑定 `quicStream.port`。不能使用 `UseEphemeralPortsForTesting`（raw 需要具体监听端口）。
 - 现有 TLS 1.3 证书、TcpExit 目标白名单、Bearer token store 继续生效；`--tls12-compatibility` 与 raw 互斥（测试嵌入仅可用 `AllowTls12CompatibilityForTesting`）。
 - `FastTcpAppearanceServerOptions` 走公共档：真实 Kestrel cover 后端、OS TCP 模板、无自定义 SYN option、record look 开启、symbol 1408（TCP timestamp 时 1396）。未认证、错误认证、重放以及错误端口流逐字节透传到本进程 Cover 的 Kestrel BoundPort，不创建 StreamCore 会话。
 
-服务端选项（C#）：`ServerHostOptions.FastTcpRaw = new ServerHostFastTcpRawOptions { Device = new FastTcpRawDeviceOptions { LinuxTunInterface = "tun0" }, AdmissionKey = key, Authority = bootstrapAuthority }`。`Device.Open()` 只在 `StartAsync` 执行；`check-config` 不打开 native provider，也不访问文件/设备。Linux 走 `/dev/net/tun`（`LinuxTunPacketProvider`，需 root/CAP_NET_ADMIN）；Windows 走 operator-supplied WinDivert 2.2.2（`--fasttcp-raw-windivert-dir` 指定 DLL 目录/文件，`--fasttcp-raw-windivert-filter` 指定过滤表达式；不内嵌、不自动下载）。
+服务端选项（C#）：`ServerHostOptions.FastTcpRaw = new ServerHostFastTcpRawOptions { Device = new FastTcpRawDeviceOptions { LinuxTunInterface = "tun0" }, AdmissionKey = key, Authority = bootstrapAuthority }`。不设置 `FastTcpBootstrap` 时 `ServerHostPlanBuilder` 自动挂载前门（使用 `quicStream.tokenStoreDirectory`）；设置时必须共享同一个 `Authority` 且 `TargetPort == quicStream.port`。`Device.Open()` 只在 `StartAsync` 执行；`check-config` 不打开 native provider，也不访问文件/设备。Linux 走 `/dev/net/tun`（`LinuxTunPacketProvider`，需 root/CAP_NET_ADMIN）；Windows 走 operator-supplied WinDivert 2.2.2（`--fasttcp-raw-windivert-dir` 指定 DLL 目录/文件，`--fasttcp-raw-windivert-filter` 指定过滤表达式；不内嵌、不自动下载）。
 
 ```text
-# 两个 env 均为 base64 / base64url / hex；bootstrap >= 32B，raw AdmissionKey >= 16B（两端一致）
-set LINGRAN_FASTTCP_BOOTSTRAP_KEY=<redacted>
+# 默认零配置 bootstrap：只需 raw AdmissionKey env（base64/base64url/hex, >=16B，两端一致）
 set LINGRAN_FASTTCP_RAW_KEY=<redacted>
-lingran-server check-config --config server.json --fasttcp-bootstrap-port 4443 --fasttcp-bootstrap-key-env LINGRAN_FASTTCP_BOOTSTRAP_KEY --fasttcp-raw-linux-tun tun0 --fasttcp-raw-key-env LINGRAN_FASTTCP_RAW_KEY
-lingran-server serve --config server.json --fasttcp-bootstrap-port 4443 --fasttcp-bootstrap-key-env LINGRAN_FASTTCP_BOOTSTRAP_KEY --fasttcp-raw-linux-tun tun0 --fasttcp-raw-key-env LINGRAN_FASTTCP_RAW_KEY
+lingran-server check-config --config server.json --fasttcp-raw-linux-tun tun0 --fasttcp-raw-key-env LINGRAN_FASTTCP_RAW_KEY
+lingran-server serve --config server.json --fasttcp-raw-linux-tun tun0 --fasttcp-raw-key-env LINGRAN_FASTTCP_RAW_KEY
+# 兼容显式模式（可选）：额外传 --fasttcp-bootstrap-port 4443 --fasttcp-bootstrap-key-env LINGRAN_FASTTCP_BOOTSTRAP_KEY
+# （bootstrap >= 32B）；未传 --fasttcp-bootstrap-token-store 时显式模式使用内存 Bearer store
 # Windows 将 raw 参数换为：
 #   --fasttcp-raw-windivert-dir C:/opt/windivert --fasttcp-raw-windivert-filter "tcp and tcp.DstPort == 4443" --fasttcp-raw-key-env LINGRAN_FASTTCP_RAW_KEY
 ```
@@ -104,13 +126,15 @@ await host.StartAsync();
 ## Raw 回归入口
 
 ```powershell
-dotnet test tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawPacketTests|FullyQualifiedName~FastTcpRawDeviceFactoryTests'
+dotnet test tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawPacketTests|FullyQualifiedName~FastTcpRawDeviceFactoryTests|FullyQualifiedName~FakeTcpAppearanceRedTeamTests|FullyQualifiedName~FakeTcpBootstrapTokenTests'
 dotnet test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawServerHostTests|FullyQualifiedName~FastTcpRawCommandLineTests'
 dotnet test tests/Lingran.ClientHost.Tests/Lingran.ClientHost.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawExitSessionTests'
 ```
 
-- `FastTcpRawServerHostTests` 使用内存 packet device（无需 root）启动真实 ServerHost/Kestrel/authority：TLS1.3+TS1Q+TcpExit echo 9000B，随后重放同 token 流落真实 cover 且 session 计数不增；也验证缺少 bootstrap/同 authority、错误 profile/fallback/端口在绑定前拒绝。
+- `FastTcpRawServerHostTests` 使用内存 packet device（无需 root）启动真实 ServerHost/Kestrel/authority：TLS1.3+TS1Q+TcpExit echo 9000B，随后重放同 token 流落真实 cover 且 session 计数不增；也验证没有显式 bootstrap 选项时自动挂载前门（复用配置的 Bearer store），以及错误 profile/fallback/端口在绑定前拒绝。
 - `FastTcpRawExitSessionTests` 使用真实 Portable TLS1.3/TS1Q 与内存 device：连续两个 flow 分别取到并消费不同 token（Redeemed=2，Accepted=2，cover=0），以及无 configure/坏选项 fail closed。
+- `FakeTcpAppearanceRedTeamTests` 覆盖 64 槽 pending/每 IP 8 槽与半开过期、cover 代理 256 乱序段上限与 512 未确认段上限（超限发 RST 并释放）、畸形 TLS record 长度/类型/明文 TS/错误 bootstrap token 逐字节落真实 cover、静态 HTTP 错误路径与无软件水印/无 option 253 扫描。
+
 ### 客户端 CLI / Desktop 配置
 
 CLI 与 Desktop 使用同一份客户端配置（`Lingran.Config.ClientQuicStreamConfig.FastTcpRaw`）；未填写 `fastTcpRaw` 时完全保持原 UDP/T1 行为。填写后为 raw-only：必须同时写 `profile: streamCoreV1` 与 `tcpFallback: false`，且当前仅支持单节点（多节点在组合期以 `fasttcp.raw.client.single_node_required` fail closed）。
@@ -163,8 +187,8 @@ lingran run --config client.json --trust-root root.pem
 
 ## 权限与多实例边界
 
-- **密钥权限**：服务端权威密钥通过环境变量提供，不写入配置输出或日志；共享 `--fasttcp-bootstrap-token-store` 目录的 Bearer token 持久化沿用 `JsonFileBearerTokenStore` 的私有文件权限检查。
-- **短时 token 不持久化**：`FakeTcpBootstrapTokenAuthority` 的签发/一次性/重放/限速状态在进程内，重启即失效未使用 token（fail closed）。当前 `ServerHostCommandLine` 每次 serve 构造新的内存 authority。
+- **密钥权限**：自动模式下 bootstrap HMAC 密钥为进程内随机生成，不落盘、不输出；显式模式可由环境变量提供（>=32B），不写入配置输出或日志。长期 Bearer 目录（自动模式使用 `quicStream.tokenStoreDirectory`，显式模式可用 `--fasttcp-bootstrap-token-store`）沿用 `JsonFileBearerTokenStore` 的私有文件权限检查。
+- **短时 token 不持久化**：`FakeTcpBootstrapTokenAuthority` 的签发/一次性/重放/限速状态在进程内，重启即失效未使用 token（fail closed）。当前 `ServerHostCommandLine` 每次 serve 构造新的内存 authority（自动模式随机密钥；显式模式由 `--fasttcp-bootstrap-key-env` 派生 HMAC authority，但 token 状态仍只在进程内）。
 - **多实例**：共享 Bearer store 可让多个 ServerHost 实例看到同一批长期 Bearer；短时 bootstrap token 与限速表不共享。若部署多实例/负载均衡，必须按客户端 IP 与目标端口做会话亲和，或在上层实现共享 authority（目前没有）；否则签发与兑换落到不同实例会失败并落 cover，或各实例限速独立生效。
 - **持久化/审计**：尚未实现短时 token 的加密持久化、跨进程撤销或审计日志；只在单实例内支持 TTL、一次性防重放、IP/端口绑定。
 - **安全边界未放宽**：TLS 1.3 only、无 0-RTT、Bearer/TS1Q 认证保留；失败、过期、错误 IP/端口、重放、未携带 token 或非 StreamCore 后续载荷全部透传真实 cover 后端，不创建 StreamCore 会话。
@@ -172,7 +196,7 @@ lingran run --config client.json --trust-root root.pem
 ## 回归入口
 
 ```powershell
-dotnet test tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj --filter 'FullyQualifiedName~FakeTcpAppearance|FullyQualifiedName~FakeTcpBootstrap'
+dotnet test tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj --filter 'FullyQualifiedName~FakeTcpAppearance|FullyQualifiedName~FakeTcpBootstrap'  # 包含 FakeTcpAppearanceRedTeamTests
 dotnet test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj --filter 'FullyQualifiedName~FastTcpBootstrapFrontDoorHostTests'
 dotnet test tests/Lingran.ClientHost.Tests/Lingran.ClientHost.Tests.csproj --filter 'FullyQualifiedName~ClientHostFastTcpBootstrapTests'
 ```
