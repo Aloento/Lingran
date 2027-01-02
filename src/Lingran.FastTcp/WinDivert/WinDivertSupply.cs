@@ -11,9 +11,10 @@ public sealed class WinDivertSupplyException : Exception
 }
 
 /// <summary>
-/// Pinned supply data for the official WinDivert 2.2.2 release (basil00/WinDivert, WinDivert-2.2.2-A.zip).
-/// Binaries are never committed or packaged by this repository; operators supply the official x64 directory, and the
-/// loader re-verifies both SHA-256 digests and the driver's Authenticode signature before loading the DLL.
+/// Pinned supply data for the official WinDivert 2.2.2 release (basil00/WinDivert, WinDivert-2.2.2-A.zip). Windows
+/// x64 archives distribute the unmodified official DLL and driver beside each application; an explicit directory still
+/// overrides the bundled location. The loader re-verifies both SHA-256 digests and the driver's Authenticode signature
+/// before loading the DLL.
 /// </summary>
 public static class WinDivertSupply
 {
@@ -85,7 +86,7 @@ public static class WinDivertSupply
     {
         if (!File.Exists(path))
         {
-            throw new WinDivertSupplyException($"{name} was not found at '{path}'. Supply the official WinDivert {Version} x64 directory outside the repository.");
+            throw new WinDivertSupplyException($"{name} was not found at '{path}'. Reinstall the Windows x64 archive or supply the official WinDivert {Version} x64 directory.");
         }
 
         byte[] hash = SHA256.HashData(File.ReadAllBytes(path));

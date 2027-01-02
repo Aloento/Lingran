@@ -16,14 +16,14 @@
 - `quicStream.profile` defaults to `streamCoreV1`; omitted or null `tcpFallback` means `true`, and the single-node FastTCP raw middle tier defaults to enabled with `protocolProfile: lossyWan` on port `quicStream.port + 1`. Packaged server and client templates state these defaults explicitly and read the admission key from `LINGRAN_FASTTCP_ADMISSION_KEY`.
 - Unknown profile names and removed fields fail validation. Use `streamCoreV1`, `tlsTcpV1` or `http3Exit`.
 - Three-tier FastTCP composition derives a matching raw server port (one above the StreamCore/TLS-TCP port), profile and key variable on both ends. Explicit `fastTcpRaw.serverPort` and server `fastTcpRaw.port` or `--fasttcp-raw-port` override the port and must match. Client `fastTcpFallback: false` takes the ordinary StreamCore/TLS-TCP path; server `fastTcpRaw.enabled: false` disables its raw listener; raw-only remains explicit with `tcpFallback: false` and no `fastTcpFallback`.
-- WinDivert 2.2.2 is not bundled with desktop archives. Linux FastTCP raw auto-detects an existing TUN interface and needs CAP_NET_ADMIN/root; Windows auto-discovers an operator-supplied WinDivert DLL beside the application, or uses `winDivertDllPath`, with elevated privileges. The Windows L3 gateway requires an operator-supplied WinDivert directory and elevated privileges.
+- Windows x64 archives include the unmodified official WinDivert 2.2.2 x64 DLL and driver with license, notice, provenance and checksum files. Linux FastTCP raw auto-detects an existing TUN interface and needs CAP_NET_ADMIN/root; Windows auto-discovers the bundled WinDivert supply or uses `winDivertDllPath`, with elevated privileges. The Windows L3 gateway uses the bundled files or an explicit `winDivertDllDirectory` and requires elevated privileges.
 
 ## Known limitations
 
-- StreamCore, TLS-TCP, HTTP/3 cover and FastTCP raw carry TCP exits only; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3 carries IPv4/IPv6 raw IP in a separate explicit mode.
+- StreamCore carries TCP exits and native UDP datagrams; TLS-TCP, HTTP/3 cover and FastTCP raw carry TCP exits only and fail closed for SOCKS5 UDP ASSOCIATE. QUIC-L3 carries IPv4/IPv6 raw IP in a separate explicit mode. Desktop metrics count TCP payload, active flows and three-second average speed through the local loopback entry only; CLI, TUN, L3 and mobile hosts do not report them.
 - TUN and L3 modes do not provide custom DNS, Fake-IP, a local DNS listener, OS-wide kill switch or system proxy integration. TUN capture is IPv4 TCP only.
 - Windows client-to-Windows WinDivert server L3 and macOS full-tunnel routing may require additional driver setup and testing on your topology.
-- Android and iOS packages are configured from app-private files; there is no configuration import UI, Keystore integration, DNS proxy or app-store signing.
+- Android and iOS packages load configuration from app-private files or the iOS App Group and provide in-app import for configuration JSON and trust roots; tokens and private keys are never imported. There is no Keystore integration, DNS proxy or app-store signing.
 - FastTCP raw and `lossyWan` are part of the default single-node three-tier configuration and are skipped with a clear warning when the admission key or raw device/permission is unavailable. Direct TLS-TCP, HTTP/3 cover, Linux GSO/GRO and Windows TUN remain explicit opt-ins. TLS-TCP high-bandwidth multi-carrier tuning only activates with a valid probe; otherwise single-carrier defaults apply.
 
 ---

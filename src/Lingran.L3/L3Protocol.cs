@@ -3,7 +3,8 @@ namespace Lingran.L3;
 /// <summary>Constants from the QUIC-L3/1 baseline (tmp/v1.0.0-run/decisions/l3-full-design.zh-CN.md).</summary>
 public static class L3Protocol
 {
-    public const string Alpn = "ts1-quic-l3/1";
+    /// <summary>Standard HTTP/3 ALPN token used on the wire; the L3 tunnel itself is not HTTP/3.</summary>
+    public const string Alpn = "h3";
     public const byte Version = 1;
     public const byte DataType = 1;
     public const int DatagramHeaderLength = 16;

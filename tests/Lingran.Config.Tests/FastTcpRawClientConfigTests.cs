@@ -50,6 +50,17 @@ public sealed class FastTcpRawClientConfigTests
         Assert.DoesNotContain("protocolProfile", ConfigCodec.Serialize(client), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Raw_client_config_allows_windows_bundled_windivert_defaults()
+    {
+        ClientConfig client = Parse("\"quicStream\": { \"profile\": \"streamCoreV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"admissionKeyEnv\": \"LR\" } }");
+        Fixtures.AssertValid(client);
+        ClientFastTcpRawConfig raw = Assert.IsType<ClientFastTcpRawConfig>(Assert.IsType<ClientQuicStreamConfig>(client.QuicStream).FastTcpRaw);
+        Assert.Null(raw.LinuxTunInterface);
+        Assert.Null(raw.WinDivertDllPath);
+        Assert.Null(raw.WinDivertFilter);
+    }
+
     [Theory]
     [InlineData("\"quicStream\": { \"profile\": \"streamCoreV1\", \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"bad key\" } }", ConfigErrorCodes.InvalidIdentifier, "$.quicStream.fastTcpRaw.admissionKeyEnv")]
     [InlineData("\"quicStream\": { \"profile\": \"tlsTcpV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }", ConfigErrorCodes.OptionNotAllowed, "$.quicStream.fastTcpRaw")]

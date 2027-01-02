@@ -41,7 +41,7 @@ public static class ServerHostCommandLine
         "  --fasttcp-bootstrap-key-env <name>   Optional bootstrap HMAC key env (base64/base64url/hex, >=32 bytes); raw uses an ephemeral key when omitted\n" +
         "  --fasttcp-bootstrap-token-store <dir> Durable Bearer token directory shared with the token command (optional; explicit mode defaults to in-memory)\n" +
         "  --fasttcp-raw-linux-tun <if>        Use the raw FastTCP listener on an existing Linux TUN interface (root/CAP_NET_ADMIN)\n" +
-        "  --fasttcp-raw-windivert-dir <path>  Use the raw FastTCP listener via WinDivert.dll/directory (Administrator; default searches the application directory)\n" +
+        "  --fasttcp-raw-windivert-dir <path>  Use the raw FastTCP listener via WinDivert.dll/directory (Administrator; Windows default: bundled WinDivert beside the executable)\n" +
         "  --fasttcp-raw-windivert-filter <e>  Explicit WinDivert network-layer filter (default derives the raw listener port filter)\n" +
         "  --fasttcp-raw-key-env <name>        Environment variable with the raw FastTCP admission key (base64/base64url/hex, >=16 bytes; default LINGRAN_FASTTCP_ADMISSION_KEY)\n" +
         "  --fasttcp-raw-port <port>           Dedicated raw FastTCP TCP listen port (default quicStream.port + 1, distinct from quicStream.port)\n" +
@@ -55,22 +55,28 @@ public static class ServerHostCommandLine
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
-        "When the server document contains quicStream, serve and check-config use the default StreamCore\n" +
-        "carrier: one StreamCore+TLS 1.3 session per proxied TCP flow over a shared UDP listener\n" +
-        "(ALPN ts1-streamcore/1, TS1Q inside TLS, existing TcpExit allow-list/connector; no mux, HTTP/3 cover,\n" +
-        "UDP exit, DATAGRAM or QUIC FEC). By default the server also listens for T1/TLS-TCP on the same bind IP\n" +
-        "literal and numeric TCP port, sharing the certificate, bearer store, TCP allow-list and limits; set\n" +
-        "quicStream.tcpFallback=false for UDP-only StreamCore. quicStream.profile=tlsTcpV1 selects T1-only:\n" +
-        "real TCP with TLS 1.3 (ALPN ts1-tls-tcp/1), TS1Q admission inside TLS and a length-framed credit-windowed\n" +
-        "mux of TCP exit flows (T1 cannot carry UDP datagrams). quicStream.profile=http3Exit is the explicit\n" +
+        "When the server document contains quicStream, serve and check-config use the default StreamCoreV1\n" +
+        "carrier: StreamCore+TLS 1.3 sessions over a shared UDP listener: one session per proxied TCP flow\n" +
+        "and one authenticated TLS 1.3 + TS1Q control session per native UDP association (ALPN\n" +
+        "h3, TS1Q inside TLS). TCP exits use the existing TcpExit allow-list and connector; UDP\n" +
+        "associations carry unordered, authenticated native datagrams directly on the shared listener and the\n" +
+        "exit UDP socket is governed by the same numeric allow-list (no exit DNS, no UDP over TCP, no DATAGRAM\n" +
+        "or QUIC FEC). By default the server also listens for T1/TLS-TCP on the same bind IP literal and numeric\n" +
+        "TCP port, sharing the certificate, bearer store, allow-list and limits; set quicStream.tcpFallback=false\n" +
+        "for UDP-only StreamCore. quicStream.profile=tlsTcpV1 selects T1-only: real TCP with TLS 1.3 (ALPN\n" +
+        "h2), TS1Q admission inside TLS and a length-framed credit-windowed mux of TCP exit flows\n" +
+        "(T1 is TCP-only and UDP ASSOCIATE fails closed on the fallback path). quicStream.profile=http3Exit is\n" +
+        "the explicit\n" +
         "opt-in HTTP/3 cover/anti-detection profile and is never the default data plane.\n" +
         "When it contains l3, they validate and use the explicit QUIC-L3 kernel gateway listener\n" +
-        "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
-        "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
-        "Raw FastTCP is enabled by default beside StreamCore on quicStream.port + 1 with the lossy-wan profile; its\n" +
-        "admission key is read from LINGRAN_FASTTCP_ADMISSION_KEY (or fastTcpRaw.admissionKeyEnv). When the key, TUN\n" +
-        "interface or WinDivert supply is unavailable, only the raw listener is skipped with a warning and StreamCore/\n" +
-        "TLS-TCP stay available; set quicStream.fastTcpRaw.enabled=false to disable it explicitly.\n" +
+        "(ALPN h3) beside the cover host on Linux, macOS 14+ or Windows (with l3.winDivertDllDirectory\n" +
+        "pointing at a directory containing the pinned WinDivert 2.2.2 files, or using the bundled files in\n" +
+        "the Windows server directory); unsupported platforms and missing supply fail closed.\n" +
+        "When quicStream.profile=streamCoreV1, the raw FastTCP listener is enabled by default beside StreamCore on\n" +
+        "quicStream.port + 1 with the lossy-wan profile; its admission key is read from LINGRAN_FASTTCP_ADMISSION_KEY\n" +
+        "(or fastTcpRaw.admissionKeyEnv). When the key, TUN interface or WinDivert supply is unavailable, only the\n" +
+        "raw listener is skipped with a warning and StreamCore/TLS-TCP stay available; set\n" +
+        "quicStream.fastTcpRaw.enabled=false to disable it explicitly.\n" +
         "--tls12-compatibility is rejected with quicStream or l3.\n";
 
 
@@ -1302,16 +1308,20 @@ public static class ServerHostCommandLine
             error = "--fasttcp-bootstrap-port requires --fasttcp-bootstrap-key-env <name>.";
             return false;
         }
-        bool hasRawDevice = parsed.FastTcpRawLinuxTun is not null || parsed.FastTcpRawWinDivertDir is not null;
-        bool hasRawOption = hasRawDevice || parsed.FastTcpRawKeyEnv is not null || parsed.FastTcpRawWinDivertFilter is not null || parsed.FastTcpRawProtocolProfile is not null || parsed.FastTcpRawPort is not null;
+        bool hasExplicitRawDevice = parsed.FastTcpRawLinuxTun is not null || parsed.FastTcpRawWinDivertDir is not null;
+        bool hasRawOption = hasExplicitRawDevice || parsed.FastTcpRawKeyEnv is not null || parsed.FastTcpRawWinDivertFilter is not null || parsed.FastTcpRawProtocolProfile is not null || parsed.FastTcpRawPort is not null;
         if (parsed.FastTcpRawLinuxTun is not null && parsed.FastTcpRawWinDivertDir is not null)
         {
             error = "--fasttcp-raw-linux-tun and --fasttcp-raw-windivert-dir are mutually exclusive.";
             return false;
         }
-        if (parsed.FastTcpRawWinDivertFilter is not null && parsed.FastTcpRawWinDivertDir is null)
+        bool implicitBundledWinDivert = OperatingSystem.IsWindows() && !hasExplicitRawDevice && parsed.FastTcpRawKeyEnv is not null;
+        bool hasRawDevice = hasExplicitRawDevice || implicitBundledWinDivert;
+        if (parsed.FastTcpRawWinDivertFilter is not null && parsed.FastTcpRawWinDivertDir is null && !implicitBundledWinDivert)
         {
-            error = "--fasttcp-raw-windivert-filter requires --fasttcp-raw-windivert-dir <path>.";
+            error = OperatingSystem.IsWindows()
+                ? "--fasttcp-raw-windivert-filter requires --fasttcp-raw-key-env <name> when no --fasttcp-raw-windivert-dir <path> is given."
+                : "--fasttcp-raw-windivert-filter requires --fasttcp-raw-windivert-dir <path>.";
             return false;
         }
         if (hasRawOption && !hasRawDevice)

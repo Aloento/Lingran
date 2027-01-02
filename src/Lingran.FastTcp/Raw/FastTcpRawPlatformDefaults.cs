@@ -1,4 +1,5 @@
 using System.Globalization;
+using Lingran.FastTcp.WinDivert;
 
 namespace Lingran.FastTcp.Raw;
 
@@ -8,36 +9,15 @@ public static class FastTcpRawPlatformDefaults
     /// <summary>WinDivert dynamic library file name.</summary>
     public const string WinDivertDllFileName = "WinDivert.dll";
 
-    private static readonly string[] BundledWinDivertDirectories = ["WinDivert", "windivert", "runtime/WinDivert", "runtime/windivert", "runtimes/win-x64/native"];
-
-    /// <summary>Builds the narrow server-side capture filter for one raw listener port.</summary>
-    public static string BuildServerFilter(int rawPort)
-    {
-        ValidatePort(rawPort);
-        return "tcp and tcp.DstPort == " + rawPort.ToString(CultureInfo.InvariantCulture);
-    }
-
-    /// <summary>Builds the narrow client-side capture filter for the raw peer port in both directions.</summary>
-    public static string BuildClientFilter(int rawPort)
-    {
-        ValidatePort(rawPort);
-        string port = rawPort.ToString(CultureInfo.InvariantCulture);
-        return "tcp and (tcp.SrcPort == " + port + " or tcp.DstPort == " + port + ")";
-    }
-
-    /// <summary>Returns the configured WinDivert path or discovers WinDivert.dll beside the application or in its bundled runtime folders.</summary>
+    /// <summary>Returns the configured WinDivert path or discovers the bundled WinDivert 2.2.2 x64 DLL and driver beside the application or in its windivert subdirectory.</summary>
     public static string? TryFindWinDivertSupply(string? configuredPath = null, IEnumerable<string>? searchRoots = null)
     {
         if (!string.IsNullOrWhiteSpace(configuredPath)) return configuredPath;
         foreach (string root in searchRoots ?? DefaultSearchRoots())
         {
             if (string.IsNullOrWhiteSpace(root)) continue;
-            if (File.Exists(Path.Combine(root, WinDivertDllFileName))) return root;
-            foreach (string relative in BundledWinDivertDirectories)
-            {
-                string directory = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
-                if (File.Exists(Path.Combine(directory, WinDivertDllFileName))) return directory;
-            }
+            string? directory = WinDivertBundledSupply.TryFindBundledDirectory(root);
+            if (directory is not null) return directory;
         }
         return null;
     }

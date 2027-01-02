@@ -8,7 +8,7 @@ namespace Lingran.TlsPortable.Tests;
 
 internal static class TestConstants
 {
-    public const string Alpn = "ts1-tls-tcp/1";
+    public const string Alpn = "h2";
     public const string Host = "localhost";
     public const string ServerAuthOid = "1.3.6.1.5.5.7.3.1";
     public const string ClientAuthOid = "1.3.6.1.5.5.7.3.2";

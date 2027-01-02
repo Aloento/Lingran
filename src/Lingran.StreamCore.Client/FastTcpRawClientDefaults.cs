@@ -133,8 +133,6 @@ public static class FastTcpRawClientDefaults
                 winDir = FastTcpRawPlatformDefaults.TryFindWinDivertSupply(winDir, winDivertSearchRoots);
                 if (string.IsNullOrWhiteSpace(winDir))
                     return Skip("fasttcp.raw.client.device_invalid", "WinDivert was not found beside the application or in its bundled runtime directory; set fastTcpRaw.winDivertDllPath. Continuing with StreamCore/TLS-TCP without the raw tier.");
-                if (string.IsNullOrWhiteSpace(winFilter))
-                    winFilter = FastTcpRawPlatformDefaults.BuildClientFilter(rawPort);
                 break;
             default:
                 return Skip("fasttcp.raw.client.device_invalid", "Raw FastTCP native packet I/O is supported only on Linux TUN and Windows WinDivert; continuing with StreamCore/TLS-TCP without the raw tier.");

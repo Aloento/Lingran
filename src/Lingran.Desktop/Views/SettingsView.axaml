@@ -6,6 +6,117 @@
              x:Class="Lingran.Desktop.Views.SettingsView"
              x:DataType="vm:SettingsPageViewModel">
     <StackPanel Spacing="16">
+        <Border Classes="card" AutomationProperties.AutomationId="settings.import.card">
+            <StackPanel Spacing="10">
+                <StackPanel Spacing="3">
+                    <TextBlock Classes="h2" Text="{Binding ImportTitle}" />
+                    <TextBlock Classes="muted" Text="{Binding ImportNote}" TextWrapping="Wrap" />
+                </StackPanel>
+                <WrapPanel Orientation="Horizontal">
+                    <Button Classes="app action" Command="{Binding ImportFromFileCommand}" Margin="0,0,8,8"
+                            AutomationProperties.AutomationId="settings.import.pickFile">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon" Data="{StaticResource IconFolder}" />
+                            <TextBlock Text="{Binding ImportPickFileText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="app action" Command="{Binding ImportFromClipboardCommand}" Margin="0,0,8,8"
+                            AutomationProperties.AutomationId="settings.import.pasteClipboard">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon" Data="{StaticResource IconUpload}" />
+                            <TextBlock Text="{Binding ImportPasteClipboardText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </WrapPanel>
+                <Border Classes="noticeError" IsVisible="{Binding HasImportError}">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                        <Path Classes="icon iconError" Data="{StaticResource IconWarning}" VerticalAlignment="Top" Margin="0,3,0,0" />
+                        <TextBlock Grid.Column="1" Classes="body" Text="{Binding ImportErrorText}" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" />
+                    </Grid>
+                </Border>
+                <Border Classes="noticeSuccess" IsVisible="{Binding HasImportNotice}">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                        <Path Classes="icon iconSuccess" Data="{StaticResource IconCheckCircle}" VerticalAlignment="Top" Margin="0,3,0,0" />
+                        <TextBlock Grid.Column="1" Classes="body" Text="{Binding ImportNoticeText}" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" />
+                    </Grid>
+                </Border>
+                <Border Classes="subcard" Padding="14" IsVisible="{Binding HasImportPreview}"
+                        AutomationProperties.AutomationId="settings.import.preview">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                            <Border Classes="iconBadge iconBadgeSuccess" IsVisible="{Binding ImportPreviewValid}" VerticalAlignment="Top">
+                                <Path Classes="icon iconSuccess" Data="{StaticResource IconCheckCircle}" />
+                            </Border>
+                            <Border Classes="iconBadge iconBadgeError" IsVisible="{Binding ImportPreviewInvalid}" VerticalAlignment="Top">
+                                <Path Classes="icon iconError" Data="{StaticResource IconWarning}" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="3">
+                                <TextBlock Classes="h3" Text="{Binding ImportPreviewTitle}" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite" />
+                                <TextBlock Classes="small" Text="{Binding ImportPreviewSourceText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Grid>
+                        <Border Classes="codeBlock" IsVisible="{Binding ImportPreviewValid}">
+                            <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <SelectableTextBlock Classes="mono" Text="{Binding ImportPreviewSummary}" FontSize="12" LineHeight="19" TextWrapping="Wrap" />
+                            </ScrollViewer>
+                        </Border>
+                        <StackPanel IsVisible="{Binding HasImportDiagnostics}" Spacing="8">
+                            <TextBlock Classes="h4" Text="{Binding DiagnosticsTitle}" />
+                            <Grid ColumnDefinitions="1.4*,1*,2.6*" Margin="12,0,12,0">
+                                <TextBlock Grid.Column="0" Classes="caption" FontWeight="SemiBold" Text="{Binding CodeLabel}" />
+                                <TextBlock Grid.Column="1" Classes="caption" FontWeight="SemiBold" Text="{Binding PathLabel}" />
+                                <TextBlock Grid.Column="2" Classes="caption" FontWeight="SemiBold" Text="{Binding MessageLabel}" />
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding ImportDiagnosticRows}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:SettingsDiagnosticRow">
+                                        <Border Classes="subcard" Padding="10,8" Margin="0,0,0,6">
+                                            <Grid ColumnDefinitions="1.4*,1*,2.6*">
+                                                <TextBlock Grid.Column="0" Classes="caption mono" Text="{Binding Code}"
+                                                           TextWrapping="Wrap" Margin="0,0,10,0" />
+                                                <TextBlock Grid.Column="1" Classes="caption mono" Text="{Binding Path}"
+                                                           TextWrapping="Wrap" Margin="0,0,10,0" />
+                                                <StackPanel Grid.Column="2" Spacing="2">
+                                                    <TextBlock Classes="caption" Text="{Binding Message}" TextWrapping="Wrap" />
+                                                    <TextBlock Classes="small" Text="{Binding CoreDetail}"
+                                                               IsVisible="{Binding HasCoreDetail}" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                        <Border Classes="notice" Padding="12,9">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                <Path Classes="icon iconMuted" Data="{StaticResource IconLock}" VerticalAlignment="Top" Margin="0,3,0,0" />
+                                <TextBlock Grid.Column="1" Classes="small" Text="{Binding ImportSafetyNote}" TextWrapping="Wrap" />
+                            </Grid>
+                        </Border>
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Classes="app primary action" Command="{Binding ConfirmImportCommand}" Margin="0,0,8,8"
+                                    AutomationProperties.AutomationId="settings.import.confirm">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Path Classes="icon iconOnBrand" Data="{StaticResource IconCheck}" />
+                                    <TextBlock Text="{Binding ImportConfirmText}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="app subtle action" Command="{Binding DiscardImportCommand}" Margin="0,0,8,8"
+                                    AutomationProperties.AutomationId="settings.import.discard">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Path Classes="icon iconMuted" Data="{StaticResource IconTrash}" />
+                                    <TextBlock Text="{Binding ImportDiscardText}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+
         <Border Classes="card">
             <StackPanel Spacing="10">
                 <StackPanel Spacing="3">
@@ -27,12 +138,6 @@
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Path Classes="icon iconOnBrand" Data="{StaticResource IconCheck}" />
                             <TextBlock Text="{Binding ValidateText}" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
-                    <Button Classes="app action" Click="OnOpenFileClick" Margin="0,0,8,8">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Path Classes="icon" Data="{StaticResource IconFolder}" />
-                            <TextBlock Text="{Binding OpenFileText}" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
                     <Button Classes="app subtle action" Command="{Binding ClearCommand}" Margin="0,0,8,8">
@@ -387,7 +492,7 @@
                     <TextBlock Classes="h2" Text="{Binding OptionsTitle}" />
                     <TextBlock Classes="muted" Text="{Binding OptionsNote}" TextWrapping="Wrap" />
                 </StackPanel>
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto" Margin="0,4,0,0">
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto,Auto" Margin="0,4,0,0">
                     <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
                         <TextBlock x:Name="TrustRootLabel" Classes="h4" Text="{Binding TrustRootLabel}" />
                         <TextBox Classes="field" Text="{Binding TrustRootPath, Mode=TwoWay}"
@@ -423,6 +528,50 @@
                                  AutomationProperties.LabeledBy="{Binding #RuleSetStoreLabel}"
                                  AutomationProperties.AutomationId="settings.options.ruleSetStore" />
                         <TextBlock Classes="small" Text="{Binding RuleSetStoreHelp}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Spacing="10">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Classes="h3" Text="{Binding SystemDnsLabel}" />
+                                <TextBlock Classes="caption" Text="{Binding SystemDnsHelp}" TextWrapping="Wrap" MaxWidth="760" HorizontalAlignment="Left" />
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding SystemDnsEnabled, Mode=TwoWay}"
+                                          OnContent="{Binding SystemDnsOnText}" OffContent="{Binding SystemDnsOffText}"
+                                          AutomationProperties.AutomationId="settings.options.systemDns"
+                                          AutomationProperties.Name="{Binding SystemDnsLabel}"
+                                          AutomationProperties.HelpText="{Binding SystemDnsHelp}" />
+                        </Grid>
+                        <StackPanel Spacing="10" IsVisible="{Binding SystemDnsEnabled}">
+                            <StackPanel Spacing="4">
+                                <TextBlock x:Name="SystemDnsStateDirectoryLabel" Classes="h4" Text="{Binding SystemDnsStateDirectoryLabel}" />
+                                <TextBox Classes="field" Text="{Binding SystemDnsStateDirectory, Mode=TwoWay}"
+                                         AutomationProperties.Name="{Binding SystemDnsStateDirectoryLabel}"
+                                         AutomationProperties.HelpText="{Binding SystemDnsStateDirectoryHelp}"
+                                         AutomationProperties.LabeledBy="{Binding #SystemDnsStateDirectoryLabel}"
+                                         AutomationProperties.AutomationId="settings.options.systemDnsStateDirectory" />
+                                <TextBlock Classes="small" Text="{Binding SystemDnsStateDirectoryHelp}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="16">
+                                <StackPanel Grid.Column="0" Spacing="4">
+                                    <TextBlock x:Name="SystemDnsInterfaceLabel" Classes="h4" Text="{Binding SystemDnsInterfaceLabel}" />
+                                    <TextBox Classes="field" Text="{Binding SystemDnsInterface, Mode=TwoWay}"
+                                             AutomationProperties.Name="{Binding SystemDnsInterfaceLabel}"
+                                             AutomationProperties.HelpText="{Binding SystemDnsInterfaceHelp}"
+                                             AutomationProperties.LabeledBy="{Binding #SystemDnsInterfaceLabel}"
+                                             AutomationProperties.AutomationId="settings.options.systemDnsInterface" />
+                                    <TextBlock Classes="small" Text="{Binding SystemDnsInterfaceHelp}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="4">
+                                    <TextBlock x:Name="SystemDnsServiceLabel" Classes="h4" Text="{Binding SystemDnsServiceLabel}" />
+                                    <TextBox Classes="field" Text="{Binding SystemDnsService, Mode=TwoWay}"
+                                             AutomationProperties.Name="{Binding SystemDnsServiceLabel}"
+                                             AutomationProperties.HelpText="{Binding SystemDnsServiceHelp}"
+                                             AutomationProperties.LabeledBy="{Binding #SystemDnsServiceLabel}"
+                                             AutomationProperties.AutomationId="settings.options.systemDnsService" />
+                                    <TextBlock Classes="small" Text="{Binding SystemDnsServiceHelp}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
                     </StackPanel>
                 </Grid>
                 <Border Classes="notice" Padding="12,9">

@@ -12,6 +12,7 @@ Lingran 是为高丢包、不稳定网络链路优化的全能 C# L3 代理。�
 | 从零运行服务端与客户端 | [快速开始](quick-start.md) |
 | 配置出口服务器、证书、令牌与服务管理 | [服务器配置](server.md) |
 | 配置本地代理、节点、池、策略、DNS 与调优 | [客户端配置](client.md) |
+| 查看桌面流量统计包含哪些内容 | [桌面流量统计](client.md#桌面流量统计) |
 | 选择 StreamCore + FastTCP raw + TLS-TCP 回退、直接 TLS-TCP、HTTP/3 cover 或 QUIC-L3 | [协议与模式](protocols.md) |
 | 查询命令、参数、默认值与退出码 | [CLI 参考](cli.md) |
 | 配置 QUIC-L3/1 原始 IP 宿主 | [QUIC-L3/1 宿主](l3-host.md) |
@@ -31,7 +32,7 @@ Lingran 是为高丢包、不稳定网络链路优化的全能 C# L3 代理。�
 | **HTTP/3 cover** | 出口需要共享公开的 HTTP/3 cover 端口 | 两端 `quicStream.profile: http3Exit`；服务端 `quicStream` 端口必须匹配某个 cover 监听器。可选客户端 `lookProfile: u2Look`；仅 TCP 出口。[详情](protocols.md#http3-cover-配置) |
 | **FastTCP raw 自定义调优** | 需要显式 raw 端口、bootstrap 地址、协议配置或设备路径，或使用遗留 raw-only 模式 | 两端覆盖 `quicStream.fastTcpRaw`（raw 端口需一致）；`fastTcpFallback: false` 跳过中间层，服务端 `fastTcpRaw.enabled: false` 禁用 raw 监听器，raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback` 则选择 raw-only。默认密钥变量为 `LINGRAN_FASTTCP_ADMISSION_KEY`。[详情](protocols.md#fasttcp-raw-载体) |
 | **QUIC-L3 原始 IP** | 需要带转发、NAT 与 ICMP 的 IPv4/IPv6 TUN 隧道 | 服务端使用 `l3` 配置段替代 `quicStream`；客户端 `l3` 配置段加 `run --l3 --l3-state-dir <dir>` 与 `--trust-root`。[详情](l3-host.md) |
-| **Windows TUN** | 需要在 Windows 前台捕获数值 IPv4 TCP | `tun` 配置段加 `run --tun-adapter ... --tun-state-dir ...`，Wintun 0.14.1 与提升权限。[详情](windows-tun.md) |
+| **Windows TUN** | 需要在 Windows 前台捕获数值 IPv4 TCP | `tun` 配置段加 `run --tun-adapter ... --tun-state-dir ...`，Wintun 0.14.1（Windows x64 归档已随包提供）与提升权限。[详情](windows-tun.md) |
 
 ## 参考与法律信息
 

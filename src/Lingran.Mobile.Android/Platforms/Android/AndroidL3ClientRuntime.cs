@@ -8,14 +8,14 @@ namespace Lingran.Mobile.Android.Platforms.Android;
 /// Loads the Android L3 client configuration from the app-private files directory
 /// (<c>files/l3/client.json</c>, <c>trust-roots.pem</c>, optional <c>secrets/&lt;name&gt;</c>),
 /// verifies the pinned native MsQuic runtime before installing anything, and publishes a real
-/// <see cref="L3QuicTunClient"/> (shared L3QuicClientSession, ALPN ts1-quic-l3/1, strict TLS)
+/// <see cref="L3QuicTunClient"/> (shared L3QuicClientSession, standard ALPN h3, strict TLS)
 /// through <see cref="LingranVpnHost"/>. Every failure keeps the host fail-closed with a safe
 /// non-secret diagnostic; nothing is ever logged with the token or trust material.
 /// </summary>
 public static class AndroidL3ClientRuntime
 {
     public const string ConfigurationDirectoryName = "l3";
-    public const string ConfiguredMessage = "L3 client is configured (ts1-quic-l3/1); VPN is not running.";
+    public const string ConfiguredMessage = "L3 client is configured (ALPN h3); VPN is not running.";
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     /// <summary>App-private directory provisioned with the shared client document and PEM anchors.</summary>

@@ -189,7 +189,7 @@ public sealed class ServerHostL3Tests
         Assert.Equal(string.Empty, error.ToString());
         Assert.Contains("check-config: accepted", output.ToString(), StringComparison.Ordinal);
         Assert.Contains("carrier: QUIC-L3/1", output.ToString(), StringComparison.Ordinal);
-        Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=ts1-quic-l3/1 tls=TLS 1.3 allowRules=3 families=ipv4,ipv6 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=h3 tls=TLS 1.3 allowRules=3 families=ipv4,ipv6 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(created.Store, output.ToString() + error.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, factoryCalls);
     }
@@ -299,7 +299,7 @@ public sealed class ServerHostL3Tests
         Assert.True(exit == 0, "stdout: " + output + " stderr: " + error);
         Assert.Equal(string.Empty, error.ToString());
         Assert.Contains("carrier: QUIC-L3/1", output.ToString(), StringComparison.Ordinal);
-        Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=ts1-quic-l3/1 tls=TLS 1.3 allowRules=2 families=ipv4 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=h3 tls=TLS 1.3 allowRules=2 families=ipv4 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, factoryCalls);
     }
 
@@ -353,7 +353,7 @@ public sealed class ServerHostL3Tests
         Assert.True(exit == 0, "stdout: " + output + " stderr: " + error);
         Assert.Equal(string.Empty, error.ToString());
         Assert.Contains("carrier: QUIC-L3/1", output.ToString(), StringComparison.Ordinal);
-        Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=ts1-quic-l3/1 tls=TLS 1.3 allowRules=3 families=ipv4,ipv6 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=h3 tls=TLS 1.3 allowRules=3 families=ipv4,ipv6 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, factoryCalls);
     }
 
@@ -469,7 +469,7 @@ public sealed class ServerHostL3Tests
             Assert.True(server.Host.GetStatus().Running);
             Assert.Equal(IPAddress.Loopback, server.TunnelEndpoint.Address);
             Assert.True(server.TunnelEndpoint.Port > 0);
-            Assert.Equal("ts1-quic-l3/1", L3Protocol.Alpn);
+            Assert.Equal("h3", L3Protocol.Alpn);
             Assert.NotNull(capturedGateway);
             Assert.Equal("auto", capturedGateway!.TunName);
             Assert.Equal("tsl3gw", capturedGateway.PfAnchorName);
@@ -558,7 +558,7 @@ public sealed class ServerHostL3Tests
             Assert.True(server.Host.GetStatus().Running);
             Assert.Equal(IPAddress.Loopback, server.TunnelEndpoint.Address);
             Assert.True(server.TunnelEndpoint.Port > 0);
-            Assert.Equal("ts1-quic-l3/1", L3Protocol.Alpn);
+            Assert.Equal("h3", L3Protocol.Alpn);
             Assert.NotNull(capturedGateway);
             Assert.Equal(8, capturedGateway!.LeaseOptions.MaxSessions);
             Assert.Equal(1500, capturedGateway.LeaseOptions.Mtu);
@@ -601,7 +601,7 @@ public sealed class ServerHostL3Tests
                 Assert.Equal(lease.Mtu, clientPlatform.AppliedPlan.Interface.Mtu);
                 Assert.Equal(lease.Ipv4Address, clientPlatform.AppliedPlan.Interface.IPv4Address);
                 Assert.Equal(lease.Ipv6Address, clientPlatform.AppliedPlan.Interface.IPv6Address);
-                Assert.Equal("ts1-quic-l3/1", L3Protocol.Alpn);
+                Assert.Equal("h3", L3Protocol.Alpn);
                 Assert.False(client.Completion.IsCompleted);
 
                 // Two concurrent StopAsync callers must both wait for the full close/rollback/dispose, not return

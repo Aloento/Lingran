@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/android-client.md) · [文档索引](index.md)
 
-Android 客户端是 **QUIC-L3/1** 的 L3 VPN 客户端。它从应用私有存储加载共享的客户端 version 1 配置，用与 CLI 相同的解析器与策略引擎校验，并在 Android `VpnService` 内运行真实的 `L3QuicTunClient`（TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q 准入、严格证书校验）。应用以 debug 签名的 APK 分发，不是商店签名发布版本。
+Android 客户端是 **QUIC-L3/1** 的 L3 VPN 客户端。它从应用私有存储加载共享的客户端 version 1 配置，用与 CLI 相同的解析器与策略引擎校验，并在 Android `VpnService` 内运行真实的 `L3QuicTunClient`（TLS 1.3、标准 ALPN `h3`、TS1Q 准入、严格证书校验）。应用以 debug 签名的 APK 分发，不是商店签名发布版本。
 
 ## 要求与构建
 
@@ -34,7 +34,7 @@ files/l3/secrets/<name>       optional credential files for node.credential.kind
 - **凭据：** `node.credential.kind: "environment"` 读取进程环境；`"file"` 读取 `files/l3/secrets/` 下的单个文件名，不得包含分隔符、路径穿越或控制字符。文件必须是常规、非重解析文件，最大 4096 字节，严格 UTF-8，并去除尾部 CR/LF。在存在 Keystore 支持的凭据存储之前，`"store"` 会被拒绝。解析结果必须是规范的 43 字符 bearer 令牌。诊断信息绝不包含令牌或凭据引用名称。
 - **信任根：** `trust-roots.pem` 必须是严格 UTF-8（可带 BOM），最大 1 MiB，只包含 1–32 个可成功导入的 PEM `CERTIFICATE` 块。私钥块、额外文本、无效数据或超量块会失败关闭。
 - **本地运行时预检：** 在安装 L3 客户端之前，加载的运行时必须报告恰好为 MsQuic 2.6.5 OpenSSL。任何失败都会让 VPN 宿主保持失败关闭：不请求同意、不启动服务、不创建 TUN。
-- **准备与重载：** 通过设备工具把文件放入应用私有目录。没有导入界面，也没有 Keystore 存储引用。配置在应用启动时加载；修改 `client.json`、信任根或令牌文件后，请重启应用进程。安装有效客户端后不会热重载。
+- **准备与重载：** 应用的 **导入配置** 区域可接受 `client.json` 文件或粘贴的配置文本，先通过共享解析器校验再写入，只有文档有效时才会原子替换 `files/l3/client.json`；未通过校验的文档不会改动现有文件。同一区域可用相同的整文件写入方式导入 `trust-roots.pem`（1–32 个公开 `CERTIFICATE` 块，最大 1 MiB）。导入只会写入 `client.json` 与 `trust-roots.pem`；不会导入凭据，凭据必须保留在环境变量或 `files/l3/secrets/` 中，也没有 Keystore 存储引用。成功导入后应用会请求重新加载配置，但不会在服务运行时替换已安装的客户端：请停止 VPN 并重启应用进程以加载新文件。其他情况下配置在应用启动时加载；你仍可通过设备工具放置文件。
 
 ## VPN 服务与捕获
 
@@ -46,7 +46,7 @@ files/l3/secrets/<name>       optional credential files for node.credential.kind
 ## 限制
 
 - 这只是 L3 客户端：不提供本地代理监听器或桌面式代理配置；它需要 `l3` 配置与共享的 L3 服务器。
-- 没有配置编辑器、文件导入、二维码引导或 Android Keystore 支持的密钥存储。已声明 `POST_NOTIFICATIONS`，但尚未实现 Android 13+ 的运行时通知权限请求。
+- 没有通用配置编辑器、二维码引导、Android Keystore 支持的密钥存储或内置凭据；配置与信任根可按上文从文件或剪贴板导入。已声明 `POST_NOTIFICATIONS`，但尚未实现 Android 13+ 的运行时通知权限请求。
 - 不提供 DNS 代理：full 捕获使用失败关闭的占位地址，split 捕获继续使用系统 DNS。不支持局域网共享、仅 IPv6 的 OFFER 或系统代理集成。
 - APK 使用 debug 签名，没有 Play 商店发布签名、Play 上传准备或应用内更新器。
 - Windows、Linux 与 macOS 桌面 L3 配置与网关细节见 [QUIC-L3/1 宿主](l3-host.md)指南。

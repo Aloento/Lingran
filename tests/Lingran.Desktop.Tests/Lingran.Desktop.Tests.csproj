@@ -30,6 +30,9 @@
     <Content Include="..\..\src\Lingran.Desktop\Views\SettingsView.axaml.cs"
           Link="UiSource\Views\SettingsView.axaml.cs"
           CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\src\Lingran.Desktop\Services\AvaloniaConfigImportPlatform.cs"
+          Link="UiSource\Services\AvaloniaConfigImportPlatform.cs"
+          CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\src\Lingran.Desktop\Styles\*.axaml"
           Link="UiSource\Styles\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />

@@ -45,7 +45,7 @@ internal sealed record L3ServerConfiguredOptions(
 internal static class L3ServerConfiguration
 {
     internal const string CarrierName = "QUIC-L3/1";
-    internal const string AlpnText = "ts1-quic-l3/1";
+    internal const string AlpnText = L3Protocol.Alpn;
 
     internal static async Task<L3ServerConfiguredOptions> CreateAsync(
         ServerConfig configuration, ServerHostOptions options, CancellationToken cancellationToken = default)
@@ -105,7 +105,7 @@ internal static class L3ServerConfiguration
             if (string.IsNullOrWhiteSpace(dllDirectory) || !Path.IsPathFullyQualified(dllDirectory)
                 || dllDirectory.EndsWith(Path.DirectorySeparatorChar) || dllDirectory.EndsWith(Path.AltDirectorySeparatorChar))
                 return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.winDivertDllDirectory",
-                    "The Windows L3 gateway requires winDivertDllDirectory to be an existing operator-supplied absolute directory without a trailing separator; the pinned WinDivert files are never vendored or downloaded implicitly.");
+                    "The Windows L3 gateway requires winDivertDllDirectory to be an existing absolute directory without a trailing separator containing the pinned WinDivert 2.2.2 files; Windows archives stage WinDivert.dll and WinDivert64.sys in the server directory, which can be used as this value.");
         }
 
         JsonFileBearerTokenStore store;

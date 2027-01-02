@@ -21,6 +21,9 @@ public sealed record DesktopShellServices(
     RuntimeSessionViewModel Runtime,
     IUiDispatcher Dispatcher)
 {
+    /// <summary>Platform file picker and clipboard port used by the settings import card.</summary>
+    public IConfigImportPlatform ImportPlatform { get; init; } = UnavailableConfigImportPlatform.Instance;
+
     /// <summary>Creates the production local wiring for the shell. Construction performs no file or network I/O.</summary>
     public static DesktopShellServices CreateLocal(
         AppLocalizer text,
@@ -28,7 +31,8 @@ public sealed record DesktopShellServices(
         WorkspaceState? workspace = null,
         NavigationService? navigation = null,
         IUiDispatcher? dispatcher = null,
-        IClientRuntimeService? runtime = null)
+        IClientRuntimeService? runtime = null,
+        IConfigImportPlatform? importPlatform = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         runtime ??= new DesktopClientRuntimeService();
@@ -44,6 +48,9 @@ public sealed record DesktopShellServices(
             DiagnosticStatus: new DiagnosticStatusService(DiagnosticRegistry.CreateDefault()),
             DiagnosticMessages: DiagnosticMessageCatalog.CreateDefault(),
             Runtime: new RuntimeSessionViewModel(runtime, text, uiDispatcher),
-            Dispatcher: uiDispatcher);
+            Dispatcher: uiDispatcher)
+        {
+            ImportPlatform = importPlatform ?? UnavailableConfigImportPlatform.Instance,
+        };
     }
 }

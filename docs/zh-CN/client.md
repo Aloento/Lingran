@@ -12,6 +12,15 @@
 - 凭据只使用引用，绝不在文档中写原始令牌。
 - 除非另有说明，校验是静态的。修改配置后重启客户端。
 
+## 在桌面应用中导入配置
+
+设置页在手动 JSON 编辑器之外提供 **导入配置** 区域：
+
+- **选择 JSON 文件…** 通过系统文件选择器选择 `.json` 文件；**从剪贴板粘贴** 读取系统剪贴板中的文本。输入在本地读取，限制为 262,144 字节且要求严格 UTF-8。
+- 更改任何内容之前，现有客户端解析器会校验文档：未知字段、格式错误的 JSON、无效引用及其他架构错误都会在导入预览中显示为诊断信息，未通过的输入绝不会替换编辑器内容。
+- 凭据必须保持为引用；原始令牌与私钥不会被接受写入配置 JSON。导入只会替换编辑器内容，不会写入磁盘。此处不导入信任根，信任根仍由显式运行时选项指定。
+- **用此配置替换编辑器内容** 会用已校验的文本替换编辑器内容并自动再次校验。**丢弃预览** 保持编辑器不变。你仍可手动编辑 JSON，并使用原有控件加载到运行时。
+
 ## 默认客户端配置
 
 省略 `quicStream` 会选择 `streamCoreV1`、`tcpFallback: true`，并启用 `lossyWan` 的 FastTCP raw 中间层。单节点时，端点主机与数值端口用于 StreamCore UDP 与同端口 TLS-TCP 回退；FastTCP raw 自动推导比端点端口大 1 的 raw 端口、由端点 authority 得到 bootstrap URI、由端点主机/IP 得到 raw 服务器地址，并通过到 raw 端口的路径探测选择本地源地址。它从 `LINGRAN_FASTTCP_ADMISSION_KEY` 读取准入密钥，Linux 自动检测已有 TUN 接口，Windows 自动发现操作者提供的 WinDivert DLL。缺少密钥或设备/权限时，客户端会警告并继续使用 StreamCore → TLS-TCP。请把路径与端点调整为你的服务器，并传入显式 PEM 信任根。
@@ -44,7 +53,7 @@
 | `nodes` | 是 | 1–256 个远端出口节点。 |
 | `pools` | 是 | 1–64 个由已有节点 ID 组成的池。 |
 | `policy` | 是 | 默认池与有序路由规则。 |
-| `dns` | 否 | 显式进程内 DNS 设置。默认模式为 `system`。 |
+| `dns` | 否 | 显式 DNS 设置。默认模式为 `system`；系统级接管需要显式参数或桌面开关。 |
 | `tun` | 否 | Windows TUN 捕获设置。需要显式 `run` 参数；见 [Windows TUN](windows-tun.md)。 |
 | `systemProxy` | 否 | 显式操作系统代理集成开关。见 [CLI 参考](cli.md)。 |
 | `lanShare` | 否 | 仅存在于 schema。启用会被拒绝且不受支持。 |
@@ -53,7 +62,19 @@
 
 ## 本地代理
 
-`localProxy.bind` 必须是回环 IP 字面量（默认 `127.0.0.1`）；`localProxy.port` 默认 7890。客户端不是局域网共享代理。应用可把它用作 HTTP 代理（CONNECT）或 SOCKS5 代理。当前仅 TCP 的配置不提供 SOCKS5 UDP ASSOCIATE，并会失败关闭；TCP 不受影响。
+`localProxy.bind` 必须是回环 IP 字面量（默认 `127.0.0.1`）；`localProxy.port` 默认 7890。客户端不是局域网共享代理。应用可把它用作 HTTP 代理（CONNECT）或 SOCKS5 代理。当 StreamCore 是当前活跃载体时，SOCKS5 UDP ASSOCIATE 使用原生、不可靠的 StreamCore 数据报承载。每个关联使用 TLS 1.3 + TS1Q 认证的控制会话与独立的已连接 UDP socket；载荷不保证顺序、不重传、也从不经 TCP 承载。单个数据报最多携带 65468 字节载荷（线上 65507 字节）：不做 IP 分片，超出即丢弃。出口执行已配置的数值允许列表且不做 DNS 查询。域名目标只由客户端配置的自定义 DNS 解析（不使用系统解析器）；SOCKS5 UDP 响应头保留原始域名。当活跃载体为 T1/TLS-TCP、FastTCP raw 或 HTTP/3 时，UDP ASSOCIATE 失败关闭；从 StreamCore 切换走会关闭已有 UDP 关联。TCP 不受影响。
+
+## 桌面流量统计
+
+桌面运行时统计经其回环代理入口转发的 TCP 流。仪表盘与洞察页显示这些计数；CLI、TUN、L3 与移动端宿主不报告这些桌面指标。
+
+- **上行累计**统计写入选中出口的 TCP 载荷字节（客户端 → 出口）；**下行累计**统计从出口读取的 TCP 载荷字节（出口 → 客户端）。计数不包含代理握手、载体分帧、TLS 记录等线路开销，也不包含 UDP。
+- **活跃流**是本地宿主已返回且尚未释放的 TCP 流数量；**累计连接**是本次连接中已建立的流总数。打开失败的流不计入。
+- **实时速度**按最近 3 秒滑动窗口内的字节增量计算，桌面界面约每秒刷新一次；连续 3 秒没有新字节后降为零。断开连接会清空速度、累计字节与节点行，重新连接后从零开始。
+- **节点流量分布**将每条流归属到打开时选中的出口节点。切换节点不会迁移已打开的流，后续健康状态或选择器变化也不会改写此前字节。
+- 计数保存在活动 ClientHost 实例的内存中，仅覆盖桌面运行时自己的回环入口，不包含直接发往其他代理的流量或操作系统级捕获。不测量延迟、按主机或进程归因或载体连接数。
+
+显示使用二进制单位（1 KiB = 1024 B）。零值表示未测得 TCP 载荷，而不是缺少数据。
 
 ## 节点
 
@@ -145,7 +166,7 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 
 ## DNS
 
-`dns.mode` 为 `system`（默认）或 `custom`。CLI 中域名目标需要自定义 DNS；`system` 模式下请使用 IP 字面量。显式自定义 DNS 配置不会回退到操作系统解析器，每个解析出的 A/AAAA 地址都会被策略重新评估。解析在进程内完成，不启动 DNS 监听器。
+`dns.mode` 为 `system`（默认）或 `custom`。CLI 中域名目标需要自定义 DNS；`system` 模式下请使用 IP 字面量。显式自定义 DNS 配置不会回退到操作系统解析器，每个解析出的 A/AAAA 地址都会被策略重新评估。代理策略的域名解析在进程内完成；普通 `run` 不启动 DNS 监听器。只有启用 `--system-dns` 或桌面「系统 DNS」开关时，才按[系统 DNS 接管](#系统-dns-接管)在回环地址启动转发监听器。
 
 `custom` 模式需要 1–16 个 `pools`、一个 `defaultPool`，以及每个池 1–8 个 `upstreams`：
 
@@ -187,11 +208,11 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 | `fastTcpFallback` | 省略（单节点 StreamCore 且 `tcpFallback` 启用时默认启用） | 省略/null 在 `profile` 为 `streamCoreV1` 且 TLS-TCP 回退启用时启用 FastTCP raw 中间层。`false` 跳过 raw 层但保留 StreamCore/TLS-TCP；`true` 要求 `tcpFallback` 启用。raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback` 时选择遗留 raw-only 模式。 |
 | `fastTcpRaw` | 省略（自动推导） | 可选覆盖 `serverPort`、`protocolProfile`、`admissionKeyEnv`、bootstrap URI、地址与设备。默认三级链在密钥或设备不可用时警告并跳过 raw 层。见下文 FastTCP raw 说明。 |
 
-`streamCoreV1` 需要带显式 PEM 锚点的 `--trust-root <file>`、HTTPS 节点端点与有效的 `serverName`（默认是端点主机）。每个 TCP 出口流对选中的服务器地址使用一个 StreamCore + TLS 1.3 + TS1Q 会话（ALPN `ts1-streamcore/1`）。先执行真实的 UDP 就绪探测；UDP 失败或失联时，只把新流以有界退避与熔断器切到同一端点主机和数值端口的 T1，且不重放 Open 失败。StreamCore 速率控制默认 `fate`；`--streamcore-rate-control fate|brutal|bbr` 与 `--streamcore-rate-mbps`（仅 Brutal）只对 `streamCoreV1` 有效。
+`streamCoreV1` 需要带显式 PEM 锚点的 `--trust-root <file>`、HTTPS 节点端点与有效的 `serverName`（默认是端点主机）。每个 TCP 出口流对选中的服务器地址使用一个 StreamCore + TLS 1.3 + TS1Q 会话（标准 ALPN `h3`）。先执行真实的 UDP 就绪探测；UDP 失败或失联时，只把新流以有界退避与熔断器切到同一端点主机和数值端口的 T1，且不重放 Open 失败。StreamCore 速率控制默认 `fate`；`--streamcore-rate-control fate|brutal|bbr` 与 `--streamcore-rate-mbps`（仅 Brutal）只对 `streamCoreV1` 有效。
 
-`tlsTcpV1` 是仅 TCP 出口的直接载体：真实 TCP + TLS 1.3，ALPN `ts1-tls-tcp/1`，TLS 内 TS1Q bearer 准入与长度分帧的信用窗口流多路复用。它需要显式 `--trust-root` 锚点、HTTPS 端点与严格的 `serverName` 校验；Windows 10 使用 C# 便携 TLS 1.3 后端。默认每流 4 MiB 窗口与 64 个并发流；它拒绝 HTTP/3 cover 共绑与 QUIC 专用调优。见[协议与模式](protocols.md)。
+`tlsTcpV1` 是仅 TCP 出口的直接载体：真实 TCP + TLS 1.3，标准 HTTPS ALPN `h2`，TLS 内 TS1Q bearer 准入与长度分帧的信用窗口流多路复用。它需要显式 `--trust-root` 锚点、HTTPS 端点与严格的 `serverName` 校验；Windows 10 使用 C# 便携 TLS 1.3 后端。默认每流 4 MiB 窗口与 64 个并发流；它拒绝 HTTP/3 cover 共绑与 QUIC 专用调优。见[协议与模式](protocols.md)。
 
-**FastTCP raw 中间层（默认）。** 单节点 `streamCoreV1` 配置省略 `quicStream` 或其 raw 字段时，会启用 StreamCore → FastTCP raw → TLS-TCP 三级链。raw 端口默认比节点端点端口大 1（例如 8443 → 8444），bootstrap URI 由端点 authority 推导（`https://<host>:8443/`），raw 服务器地址来自端点主机/IP，本地源地址来自到 raw 端口的路径探测，两端的 `protocolProfile` 都默认 `lossyWan`（BBR、100 Mbps 初始 pacing 与已验证的弱网调优）。准入密钥从 `LINGRAN_FASTTCP_ADMISSION_KEY` 读取（至少 16 字节，支持 base64、base64url 或 hex）；`admissionKeyEnv` 可选择其他环境变量。`serverPort`、`coverBaseUri`、`serverAddress`、`localAddress`、`linuxTunInterface`、`winDivertDllPath`、`winDivertFilter`、`mtuBytes`、`enableTcpTimestamps` 与 `protocolProfile: default` 可覆盖自动默认值。Linux 自动检测已有 TUN 接口并需要 CAP_NET_ADMIN 或 root；Windows 自动在应用旁发现操作者提供的 WinDivert 2.2.2 DLL，也可显式指定路径。WinDivert 不随归档打包。
+**FastTCP raw 中间层（默认）。** 单节点 `streamCoreV1` 配置省略 `quicStream` 或其 raw 字段时，会启用 StreamCore → FastTCP raw → TLS-TCP 三级链。raw 端口默认比节点端点端口大 1（例如 8443 → 8444），bootstrap URI 由端点 authority 推导（`https://<host>:8443/`），raw 服务器地址来自端点主机/IP，本地源地址来自到 raw 端口的路径探测，两端的 `protocolProfile` 都默认 `lossyWan`（BBR、100 Mbps 初始 pacing 与已验证的弱网调优）。准入密钥从 `LINGRAN_FASTTCP_ADMISSION_KEY` 读取（至少 16 字节，支持 base64、base64url 或 hex）；`admissionKeyEnv` 可选择其他环境变量。`serverPort`、`coverBaseUri`、`serverAddress`、`localAddress`、`linuxTunInterface`、`winDivertDllPath`、`winDivertFilter`、`mtuBytes`、`enableTcpTimestamps` 与 `protocolProfile: default` 可覆盖自动默认值。Linux 自动检测已有 TUN 接口并需要 CAP_NET_ADMIN 或 root；Windows 自动在应用旁发现随包的 WinDivert 2.2.2 x64 DLL 与驱动，也可用 `winDivertDllPath` 显式指定路径；Windows x64 归档包含固定版本文件，省略 `winDivertFilter` 时会从 `localAddress`、`serverAddress` 与 `serverPort` 推导窄过滤器。
 
 在默认三级链中，如果准入密钥、raw 设备或权限不可用，客户端会报告 `cli.fasttcp_raw_skipped`（Desktop 为 `desktop_runtime.fasttcp_raw_skipped`）并改用 StreamCore → TLS-TCP；信任根、证书主机名校验与 bearer 准入不变。`fastTcpFallback: false` 跳过 raw 层但保留 StreamCore/TLS-TCP。要使用遗留 raw-only 模式，需配置 `fastTcpRaw` 块、`tcpFallback: false` 并省略 `fastTcpFallback`；raw 不可用时失败关闭。显式 `fastTcpFallback: true` 保持三级语义并要求 `tcpFallback` 启用。服务端默认在 `quicStream.port + 1` 启用匹配的 raw 监听器；修改端口时请同时设置客户端 `serverPort` 与服务端 `fastTcpRaw.port`。
 
@@ -212,7 +233,7 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 
 ## Windows TUN opt-in
 
-schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝（`client_host.unsupported_capability`）。TUN 只在 Windows 上通过显式 `run --tun-adapter <name> --tun-state-dir <dir>` 参数运行，可选 `--tun-create` 与 `--tun-wintun-dll <file>`，需要 `includeIpv6: false` 的数值 IPv4 split 或 full 配置、Wintun 0.14.1 与提升权限。TUN 拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。它只承载数值 IPv4 TCP。见 [Windows TUN](windows-tun.md)。
+schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝（`client_host.unsupported_capability`）。TUN 只在 Windows 上通过显式 `run --tun-adapter <name> --tun-state-dir <dir>` 参数运行，可选 `--tun-create` 与 `--tun-wintun-dll <file>`，需要 `includeIpv6: false` 的数值 IPv4 split 或 full 配置、Wintun 0.14.1（Windows x64 归档已包含；`--tun-wintun-dll` 为可选覆盖）与提升权限。TUN 拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。它只承载数值 IPv4 TCP。见 [Windows TUN](windows-tun.md)。
 
 ```json
 "tun": {
@@ -225,6 +246,20 @@ schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝（`client
 ## 系统代理
 
 设置 `systemProxy.enabled: true` 需要逐次同意参数：`--system-proxy-consent <windows|linux-gnome|macos>` 与 `--system-proxy-app-data <已存在的绝对目录>`，macOS 上再加 `--system-proxy-service <name>`。当 `systemProxy.enabled` 为 false 时传入这些参数会被拒绝。正常退出会恢复之前设置；`system-proxy-restore` 与 `system-proxy-recover` 是显式维护命令。见 [CLI 参考](cli.md)。
+
+## 系统 DNS 接管
+
+系统 DNS 接管默认关闭。CLI 通过 `run --system-dns --system-dns-state-dir <已存在的绝对目录>` 启用，桌面端在设置中打开「系统 DNS」；`check-config` 只校验并报告目标。它要求 `dns.mode: custom`，且只接受使用 IP 字面量端点并由 `--dns-trust-root` 保护的加密 `doh`/`dot` 上游，或位于回环地址的 `udp`/`tcp` 上游。`system` 与 Fake-IP 模式、主机名端点以及远程明文解析器都会被拒绝。`--l3`、`--tun-*` 不能与 `--system-dns` 同时使用。
+
+客户端同时绑定 `127.0.0.1:53` 与 `[::1]:53` 的 UDP 与 TCP，然后把系统解析器指向这些回环地址。两个监听器都绑定成功后才会修改操作系统解析设置。查询通过直连发往配置的上游；**DNS 查询不经过代理隧道**，DNS 上游能看到查询。监听器只绑定回环地址，不是局域网 DNS 服务器。
+
+平台目标与恢复：
+
+- **Windows：** 选择活动的 IPv4 默认路由网卡，或 `--system-dns-interface <名称>` 指定的网卡。通过注册表捕获 IPv4 与 IPv6 的静态或 DHCP 解析器列表，并用 `netsh` 应用/恢复；需要管理员权限。
+- **Linux：** 原子替换 `/etc/resolv.conf`，在日志中保存原普通文件、符号链接或文件不存在三种状态，并精确恢复原形式。需要有效 root 权限。
+- **macOS：** 必须指定 `--system-dns-service <networksetup 服务名>`（桌面端填写服务字段）。通过 `networksetup` 读取、设置并恢复该单个网络服务的 IPv4/IPv6 DNS 服务器；可能需要确认对话框或提升权限。
+
+修改系统前，客户端在状态目录写入带完整性校验的日志；存在未解决的日志时会拒绝覆盖（`cli.system_dns_recovery_required`）。应用步骤失败或被取消时会回滚已完成的改动；若无法验证回滚结果，则保留日志并报告失败。正常退出、连接失败、取消与桌面断开都会恢复原解析设置；即使恢复失败也会停止监听器，此时进程或清理会报错并保留日志。异常退出后，重启会拒绝继续，需用相同状态目录与目标参数（`--system-dns-interface` 或 `--system-dns-service`）显式运行 `lingran system-dns-recover`（或 `system-dns-restore`）；没有崩溃自动恢复或看门狗。桌面端遇到策略、权限或日志问题时以警告提示，代理连接继续，系统 DNS 保持不变或已回滚；断开时若恢复失败，清理报错并保留日志等待显式恢复。只有启用系统 DNS 时才需要管理员权限。
 
 ## 离线模拟策略
 
@@ -246,8 +281,8 @@ schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝（`client
 
 - 局域网共享：拒绝 `lanShare.enabled`。
 - CLI 上的 Fake-IP：schema 字段存在但会被拒绝。
-- 全系统默认 VPN 或透明代理：默认只运行回环代理；TUN、L3 与系统代理模式是显式 opt-in。
-- 未实现中继跳。移动客户端从应用私有文件加载配置；见 [Android 客户端](android-client.md)与 [iOS 客户端](ios-client.md)。
+- 全系统默认 VPN 或透明代理：默认只运行回环代理；系统 DNS 接管、TUN、L3 与系统代理模式都是显式 opt-in。系统 DNS 接管只修改解析器设置，不给 DNS 查询建隧道。
+- 未实现中继跳。移动客户端从应用私有存储或 iOS App Group 加载配置，并可在应用内从 JSON 文件或剪贴板导入；见 [Android 客户端](android-client.md)与 [iOS 客户端](ios-client.md)。
 - Windows/macOS 全隧道 L3 与 Windows 客户端到 Windows L3 存在平台限制；见 [QUIC-L3/1 宿主](l3-host.md)。
 
 ---

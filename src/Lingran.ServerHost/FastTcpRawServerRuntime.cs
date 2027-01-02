@@ -12,7 +12,7 @@ namespace Lingran.ServerHost;
 
 /// <summary>
 /// Owns the explicitly opted-in raw FastTCP listener for a streamCoreV1 host: accepts raw-carried appearance
-/// sessions from FastTcpRawListener, authenticates TLS 1.3 + ALPN ts1-streamcore/1 + TS1Q with the same cover
+/// sessions from FastTcpRawListener, authenticates TLS 1.3 + ALPN h3 + TS1Q with the same cover
 /// certificate and bearer store as the UDP/T1 listeners, then hands the authenticated session to the shared
 /// TcpExit relay (allow-list + connector). No raw provider is opened when this runtime is not constructed.
 /// </summary>

@@ -6,7 +6,7 @@ namespace Lingran.L3.Hosts;
 /// at NETWORK inbound before local delivery and forward-injected toward the TUN; unmatched inbound traffic is
 /// re-injected unchanged for host services. No WinNAT instance is created. Static WFP deny filters are installed at
 /// a lower WFP sublayer weight than WinDivert's fixed UINT16_MAX sublayer so they act as a fail-closed backstop when
-/// the WinDivert engine or process is gone. WinDivert binaries are supplied by the operator directory and verified
+/// the WinDivert engine or process is gone. WinDivert binaries come from the configured (or bundled) directory and are verified
 /// against pinned hashes and the driver Authenticode signature at startup; nothing is vendored.
 /// </summary>
 public sealed class L3WindowsWinDivertGatewayBackend : L3WindowsGatewayBackend

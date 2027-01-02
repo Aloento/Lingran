@@ -9,7 +9,7 @@ public sealed class TlsFlightObserverTests
     public void ClientHello_with_TLS13_and_required_ALPN_is_detected_even_when_split_into_single_bytes()
     {
         var observer = new TlsFlightObserver(observeClientHello: true);
-        byte[] record = TlsRecord(22, Handshake(1, ClientHelloBody(tls13: true, "ts1-streamcore/1")));
+        byte[] record = TlsRecord(22, Handshake(1, ClientHelloBody(tls13: true, "h3")));
         foreach (byte value in record)
             observer.Observe([value]);
         Assert.True(observer.ClientHelloSeen);
@@ -22,7 +22,7 @@ public sealed class TlsFlightObserverTests
     public void ClientHello_missing_TLS13_and_wrong_ALPN_are_classified_separately()
     {
         var tls12Only = new TlsFlightObserver(observeClientHello: true);
-        tls12Only.Observe(TlsRecord(22, Handshake(1, ClientHelloBody(tls13: false, "ts1-streamcore/1"))));
+        tls12Only.Observe(TlsRecord(22, Handshake(1, ClientHelloBody(tls13: false, "h3"))));
         Assert.True(tls12Only.ClientHelloSeen);
         Assert.False(tls12Only.ClientOffersTls13);
         Assert.True(tls12Only.ClientOffersRequiredAlpn);
@@ -85,7 +85,7 @@ public sealed class TlsFlightObserverTests
         Assert.False(oversizedRecord.ServerHelloSeen);
 
         var fragmentedPrefix = new TlsFlightObserver(observeClientHello: true);
-        byte[] record = TlsRecord(22, Handshake(1, ClientHelloBody(tls13: true, "ts1-streamcore/1")));
+        byte[] record = TlsRecord(22, Handshake(1, ClientHelloBody(tls13: true, "h3")));
         fragmentedPrefix.Observe(record.AsSpan(0, 3));
         fragmentedPrefix.Observe(record.AsSpan(3));
         Assert.True(fragmentedPrefix.ClientHelloSeen);

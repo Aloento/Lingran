@@ -12,6 +12,15 @@
 - Credentials use references, never raw tokens in the document.
 - Validation is static unless noted. Restart the client after editing the configuration.
 
+## Importing configuration in the desktop app
+
+The Settings page has an **Import configuration** section in addition to the manual JSON editor:
+
+- **Choose JSON file…** opens the system file picker for a `.json` file; **Paste from clipboard** reads text from the system clipboard. Input is limited to 262,144 bytes of strict UTF-8 and is read locally.
+- The existing client parser validates the document before any change: unknown fields, malformed JSON, invalid references and other schema errors appear as diagnostics in the import preview, and rejected input never replaces the editor content.
+- Credentials must remain references; raw tokens and private keys are not accepted into the configuration JSON. Importing replaces the editor content only and writes nothing to disk. Trust roots are not imported here and remain under the explicit runtime options.
+- **Replace editor with this configuration** replaces the editor content with the validated text and validates it again automatically. **Discard preview** leaves the editor unchanged. You can still edit the JSON manually and load it into the runtime with the usual controls.
+
 ## Default client configuration
 
 Omitting `quicStream` selects `streamCoreV1`, `tcpFallback: true`, and the FastTCP raw middle tier with `lossyWan`. For one node, the endpoint host and numeric port serve StreamCore UDP and same-port TLS-TCP fallback; FastTCP raw derives its raw port one above the endpoint port, its bootstrap URI from the endpoint authority, its server address from the endpoint host/IP, and its local source address from a route probe. It reads the admission key from `LINGRAN_FASTTCP_ADMISSION_KEY`, auto-detects an existing Linux TUN interface, and auto-discovers an operator-supplied WinDivert DLL on Windows. If the key or device/permission is unavailable, the client warns and continues over StreamCore → TLS-TCP. Adjust paths and the endpoint to your server, and pass explicit PEM trust roots.
@@ -44,7 +53,7 @@ Omitting `quicStream` selects `streamCoreV1`, `tcpFallback: true`, and the FastT
 | `nodes` | Yes | 1–256 remote exit nodes. |
 | `pools` | Yes | 1–64 pools of existing node IDs. |
 | `policy` | Yes | Default pool and ordered routing rules. |
-| `dns` | No | Explicit in-process DNS settings. Default mode is `system`. |
+| `dns` | No | Explicit DNS settings. Default mode is `system`; system-wide takeover requires explicit opt-in flags or the desktop toggle. |
 | `tun` | No | Windows TUN capture settings. Requires explicit `run` flags; see [Windows TUN](windows-tun.md). |
 | `systemProxy` | No | Explicit OS proxy integration switch. See the [CLI reference](cli.md). |
 | `lanShare` | No | Present in the schema only. Enabling it is rejected and it is not supported. |
@@ -53,7 +62,19 @@ Omitting `quicStream` selects `streamCoreV1`, `tcpFallback: true`, and the FastT
 
 ## Local proxy
 
-`localProxy.bind` must be a loopback IP literal (default `127.0.0.1`); `localProxy.port` defaults to 7890. The client is not a LAN-sharing proxy. Applications can use it as an HTTP proxy (CONNECT) or SOCKS5 proxy. SOCKS5 UDP ASSOCIATE is unavailable in the current TCP-only profiles and fails closed; TCP is unaffected.
+`localProxy.bind` must be a loopback IP literal (default `127.0.0.1`); `localProxy.port` defaults to 7890. The client is not a LAN-sharing proxy. Applications can use it as an HTTP proxy (CONNECT) or SOCKS5 proxy. SOCKS5 UDP ASSOCIATE is carried as native unreliable StreamCore datagrams while StreamCore is the active carrier. Each association uses a TLS 1.3 + TS1Q authenticated control session and dedicated connected UDP sockets; payloads are unordered, never retransmitted and never carried over TCP. One datagram carries at most 65468 payload bytes (65507 on the wire): there is no IP fragmentation and larger datagrams are dropped. The exit applies the configured numeric allow-list and performs no DNS lookup. Domain targets are resolved only by the client's configured custom DNS (no OS resolver); the SOCKS5 UDP reply header preserves the original domain name. While the active carrier is T1/TLS-TCP, FastTCP raw or HTTP/3, UDP ASSOCIATE fails closed, and switching away from StreamCore closes existing UDP associations. TCP is unaffected.
+
+## Desktop traffic metrics
+
+The desktop runtime measures TCP flows that pass through its loopback proxy entry. Dashboard and Insights show these counters; the CLI, TUN, L3 and mobile hosts do not report them.
+
+- **Uploaded** counts TCP payload bytes written to the selected exit (client → exit). **Downloaded** counts TCP payload bytes read from the exit (exit → client). The counters exclude proxy handshakes, carrier framing, TLS records and other wire overhead, and they do not include UDP.
+- **Active flows** is the number of TCP flows returned by the local host that have not been disposed yet. **Total connections** is the number of flows opened during the current connection. A flow that fails to open is not counted.
+- **Current speed** averages the change in byte counters over a 3-second sliding window. The desktop UI refreshes it about once per second; after 3 seconds without new bytes it drops to zero. Disconnecting clears speed, totals and node rows, and a new connection starts from zero.
+- **Per-node totals** attribute each flow to the exit node selected when that flow opened. Changing nodes does not move an open flow, and later health or selector changes do not rewrite earlier bytes.
+- Counters live in memory for the active ClientHost instance and cover only the desktop runtime's own loopback entry, not traffic sent directly to another proxy or an OS-level capture. Latency, per-host or per-process attribution, and carrier connection counts are not measured.
+
+Values use binary units (1 KiB = 1024 B). Zero means no measured TCP payload, not missing data.
 
 ## Nodes
 
@@ -145,7 +166,7 @@ The embedded catalog is release `v20261227` with 16 sets: `airlane-cn`, `airlane
 
 ## DNS
 
-`dns.mode` is `system` (default) or `custom`. Domain targets require custom DNS in the CLI; with `system` mode, use IP literals. The client never falls back to the OS resolver for an explicit custom DNS setup, and every resolved A/AAAA address is re-evaluated by policy. Resolution is in-process; no DNS listener is started.
+`dns.mode` is `system` (default) or `custom`. Domain targets require custom DNS in the CLI; with `system` mode, use IP literals. The client never falls back to the OS resolver for an explicit custom DNS setup, and every resolved A/AAAA address is re-evaluated by policy. Resolution for proxy policy is in-process; plain `run` starts no DNS listener. A loopback forwarding listener starts only when `--system-dns` or the desktop System DNS toggle is enabled, as described under [System DNS takeover](#system-dns-takeover).
 
 `custom` mode requires 1–16 `pools`, a `defaultPool`, and 1–8 `upstreams` per pool:
 
@@ -187,11 +208,11 @@ Example custom DNS using IP-literal upstreams. Pass a separate PEM trust bundle 
 | `fastTcpFallback` | omitted (enabled for one StreamCore node with `tcpFallback`) | Omitted/null enables the FastTCP raw middle tier when `profile` is `streamCoreV1` and TLS-TCP fallback is enabled. `false` skips the raw tier while retaining StreamCore/TLS-TCP; `true` requires `tcpFallback` enabled. A raw block with `tcpFallback: false` and no `fastTcpFallback` value selects legacy raw-only mode. |
 | `fastTcpRaw` | omitted (derived defaults) | Optional overrides for `serverPort`, `protocolProfile`, `admissionKeyEnv`, bootstrap URI, addresses and device. The default three-tier chain skips the raw tier with a warning when the key or device is unavailable. See the FastTCP raw section below. |
 
-`streamCoreV1` requires `--trust-root <file>` with explicit PEM anchors, an HTTPS node endpoint and a valid `serverName` (defaults to the endpoint host). Each TCP exit flow uses one StreamCore + TLS 1.3 + TS1Q session (ALPN `ts1-streamcore/1`) to the selected server address. A real UDP readiness probe runs first; failure or loss of UDP moves only new flows to T1 on the same endpoint host and numeric port with bounded backoff and a circuit breaker, without replaying an Open failure. StreamCore rate control defaults to `fate`; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) are valid only with `streamCoreV1`.
+`streamCoreV1` requires `--trust-root <file>` with explicit PEM anchors, an HTTPS node endpoint and a valid `serverName` (defaults to the endpoint host). Each TCP exit flow uses one StreamCore + TLS 1.3 + TS1Q session (standard ALPN `h3`) to the selected server address. A real UDP readiness probe runs first; failure or loss of UDP moves only new flows to T1 on the same endpoint host and numeric port with bounded backoff and a circuit breaker, without replaying an Open failure. StreamCore rate control defaults to `fate`; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) are valid only with `streamCoreV1`.
 
-`tlsTcpV1` is the TCP-exit-only direct carrier: real TCP + TLS 1.3 with ALPN `ts1-tls-tcp/1`, TS1Q bearer admission inside TLS, and a length-framed credit-windowed flow mux. It requires explicit `--trust-root` anchors, an HTTPS endpoint and strict `serverName` validation; Windows 10 uses the C# portable TLS 1.3 backend. Defaults are a 4 MiB per-flow window and 64 concurrent flows; it rejects HTTP/3 cover co-binding and QUIC-only tuning. See [Protocols and modes](protocols.md).
+`tlsTcpV1` is the TCP-exit-only direct carrier: real TCP + TLS 1.3 with standard HTTPS ALPN `h2`, TS1Q bearer admission inside TLS, and a length-framed credit-windowed flow mux. It requires explicit `--trust-root` anchors, an HTTPS endpoint and strict `serverName` validation; Windows 10 uses the C# portable TLS 1.3 backend. Defaults are a 4 MiB per-flow window and 64 concurrent flows; it rejects HTTP/3 cover co-binding and QUIC-only tuning. See [Protocols and modes](protocols.md).
 
-**FastTCP raw middle tier (default).** On a single-node `streamCoreV1` configuration, omitting `quicStream` or its raw fields enables the three-tier chain StreamCore → FastTCP raw → TLS-TCP. The raw port defaults to the node endpoint port + 1 (for example 8443 → 8444), the bootstrap URI derives from the endpoint authority (`https://<host>:8443/`), the raw server address comes from the endpoint host/IP, the local source address comes from a route probe to the raw port, and `protocolProfile` defaults to `lossyWan` (BBR with 100 Mbps initial pacing and the validated lossy-WAN tuning) on both peers. The admission key is read from `LINGRAN_FASTTCP_ADMISSION_KEY` (at least 16 bytes, base64, base64url or hex); `admissionKeyEnv` selects another environment variable. `serverPort`, `coverBaseUri`, `serverAddress`, `localAddress`, `linuxTunInterface`, `winDivertDllPath`, `winDivertFilter`, `mtuBytes`, `enableTcpTimestamps` and `protocolProfile: default` override the derived defaults. Linux auto-detects an existing TUN interface and needs CAP_NET_ADMIN or root; Windows auto-discovers an operator-supplied WinDivert 2.2.2 DLL beside the application, or uses an explicit path. WinDivert is not bundled.
+**FastTCP raw middle tier (default).** On a single-node `streamCoreV1` configuration, omitting `quicStream` or its raw fields enables the three-tier chain StreamCore → FastTCP raw → TLS-TCP. The raw port defaults to the node endpoint port + 1 (for example 8443 → 8444), the bootstrap URI derives from the endpoint authority (`https://<host>:8443/`), the raw server address comes from the endpoint host/IP, the local source address comes from a route probe to the raw port, and `protocolProfile` defaults to `lossyWan` (BBR with 100 Mbps initial pacing and the validated lossy-WAN tuning) on both peers. The admission key is read from `LINGRAN_FASTTCP_ADMISSION_KEY` (at least 16 bytes, base64, base64url or hex); `admissionKeyEnv` selects another environment variable. `serverPort`, `coverBaseUri`, `serverAddress`, `localAddress`, `linuxTunInterface`, `winDivertDllPath`, `winDivertFilter`, `mtuBytes`, `enableTcpTimestamps` and `protocolProfile: default` override the derived defaults. Linux auto-detects an existing TUN interface and needs CAP_NET_ADMIN or root; Windows auto-discovers the bundled WinDivert 2.2.2 x64 DLL and driver beside the application (or uses `winDivertDllPath`); Windows x64 archives include the pinned files, and an omitted `winDivertFilter` derives a narrow filter from `localAddress`, `serverAddress` and `serverPort`.
 
 With the default three-tier chain, if the admission key, raw device or permission is unavailable, the client reports `cli.fasttcp_raw_skipped` (Desktop: `desktop_runtime.fasttcp_raw_skipped`) and runs StreamCore → TLS-TCP instead; trust roots, certificate hostname checks and bearer admission are unchanged. `fastTcpFallback: false` skips the raw tier while keeping StreamCore/TLS-TCP. For legacy raw-only operation, set a `fastTcpRaw` block with `tcpFallback: false` and omit `fastTcpFallback`; raw-only fails closed if raw is unavailable. Explicit `fastTcpFallback: true` keeps the three-tier semantics and requires `tcpFallback` enabled. A server enables the matching raw listener by default on `quicStream.port + 1`; set `serverPort` and the server `fastTcpRaw.port` together when changing it.
 
@@ -212,7 +233,7 @@ An `l3` section is a separate raw-IP host path; it does not use the `tun` sectio
 
 ## Windows TUN opt-in
 
-The schema accepts a `tun` section, but plain `run` and `check-config` reject it (`client_host.unsupported_capability`). TUN runs only on Windows with explicit `run --tun-adapter <name> --tun-state-dir <dir>` flags, optional `--tun-create` and `--tun-wintun-dll <file>`, a numeric IPv4 split or full configuration with `includeIpv6: false`, Wintun 0.14.1 and elevation. TUN rejects custom DNS, `systemProxy.enabled` and `--rule-set-store`. It carries numeric IPv4 TCP only. See [Windows TUN](windows-tun.md).
+The schema accepts a `tun` section, but plain `run` and `check-config` reject it (`client_host.unsupported_capability`). TUN runs only on Windows with explicit `run --tun-adapter <name> --tun-state-dir <dir>` flags, optional `--tun-create` and `--tun-wintun-dll <file>`, a numeric IPv4 split or full configuration with `includeIpv6: false`, Wintun 0.14.1 (bundled with Windows x64 archives; `--tun-wintun-dll` is an optional override) and elevation. TUN rejects custom DNS, `systemProxy.enabled` and `--rule-set-store`. It carries numeric IPv4 TCP only. See [Windows TUN](windows-tun.md).
 
 ```json
 "tun": {
@@ -225,6 +246,20 @@ The schema accepts a `tun` section, but plain `run` and `check-config` reject it
 ## System proxy
 
 Setting `systemProxy.enabled: true` requires per-run consent flags: `--system-proxy-consent <windows|linux-gnome|macos>` and `--system-proxy-app-data <existing-absolute-directory>`, plus `--system-proxy-service <name>` on macOS. Supplying the flags while `systemProxy.enabled` is false is rejected. Normal exit restores the previous settings; `system-proxy-restore` and `system-proxy-recover` are explicit maintenance commands. See the [CLI reference](cli.md).
+
+## System DNS takeover
+
+System DNS takeover is off by default. Enable it per run with `--system-dns --system-dns-state-dir <existing-absolute-directory>` on `run`, or switch on **System DNS** in desktop settings; `check-config` only validates and reports the target. It requires `dns.mode: custom` and accepts only encrypted `doh`/`dot` upstreams with IP-literal endpoints protected by `--dns-trust-root`, or `udp`/`tcp` upstreams on loopback addresses. System and Fake-IP modes, hostname endpoints and remote plaintext resolvers are rejected. `--l3` and `--tun-*` cannot be combined with `--system-dns`.
+
+The client binds both `127.0.0.1:53` and `[::1]:53` for UDP and TCP, then points the system resolver at those loopback addresses. Both listeners must bind successfully before any OS resolver setting is changed. Queries are forwarded to the configured upstreams over direct connections; **DNS queries do not travel through the proxy tunnel**, and the DNS upstream sees the query. The listener is loopback-only and is not a LAN DNS server.
+
+Platform targets and restoration:
+
+- **Windows:** selects the active IPv4 default-route adapter, or the adapter named by `--system-dns-interface <name>`. It captures the IPv4 and IPv6 static or DHCP resolver lists through the registry and applies/restores them with `netsh`; elevation is required.
+- **Linux:** atomically replaces `/etc/resolv.conf`, preserving a regular file, symbolic link or missing file in the journal, and restores the exact original form. Effective root permission is required.
+- **macOS:** requires `--system-dns-service <networksetup-service-name>` (desktop: the service field). It reads, sets and restores the IPv4/IPv6 DNS servers of that one network service with `networksetup`; confirmation dialogs or elevation may be required.
+
+Before changing the OS, the client writes an integrity-checked journal under the state directory and refuses to overwrite an unresolved journal (`cli.system_dns_recovery_required`). If applying a step fails or is cancelled, completed changes are rolled back; if rollback cannot be verified, the journal is kept and the failure is reported. Normal exit, connection failure, cancellation and desktop disconnect restore the original resolver settings; the listener stops even if restoration fails, in which case the process or cleanup reports an error and the journal is kept. After a crash, a later start refuses to proceed until you recover explicitly with `lingran system-dns-recover` (or `system-dns-restore`) using the same state directory and target options (`--system-dns-interface` or `--system-dns-service`); there is no automatic crash recovery or watchdog. In the desktop client, a policy, permission or journal failure is reported as a warning while the proxy connection continues and system DNS is left unchanged or restored; if restore fails on disconnect, cleanup fails and the journal remains for explicit recovery. Administrator rights are needed only when system DNS is enabled.
 
 ## Simulating policy offline
 
@@ -246,8 +281,8 @@ The report lists decisions, selector results and rule explanations. It assumes s
 
 - LAN sharing: `lanShare.enabled` is rejected.
 - Fake-IP on the CLI: the schema field exists but is rejected.
-- A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; TUN, L3 and system-proxy modes are explicit opt-ins.
-- Relay hops are not implemented. Mobile clients are configured from app-private files; see [Android client](android-client.md) and [iOS client](ios-client.md).
+- A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; system DNS takeover, TUN, L3 and system-proxy modes are explicit opt-ins. System DNS takeover changes resolver settings but does not tunnel DNS queries.
+- Relay hops are not implemented. Mobile clients load configuration from app-private storage or the iOS App Group and provide in-app import from a JSON file or clipboard; see [Android client](android-client.md) and [iOS client](ios-client.md).
 - Windows/macOS full-tunnel L3 and Windows client-to-Windows L3 have platform limitations; see [QUIC-L3/1 host](l3-host.md).
 
 ---

@@ -52,7 +52,7 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
     /// <summary>The TLS protocol negotiated during authentication; always <see cref="SslProtocols.Tls13"/>.</summary>
     public SslProtocols SslProtocol { get; }
 
-    /// <summary>The ALPN protocol negotiated during authentication; always ts1-streamcore/1.</summary>
+    /// <summary>The ALPN protocol negotiated during authentication; always the standard h3 token.</summary>
     public SslApplicationProtocol NegotiatedApplicationProtocol { get; }
 
     /// <summary>Server-side authenticated bearer identity; null for a client session.</summary>

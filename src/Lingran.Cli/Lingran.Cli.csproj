@@ -19,6 +19,7 @@
     <ProjectReference Include="..\Lingran.Policy.RuleSets\Lingran.Policy.RuleSets.csproj" />
     <ProjectReference Include="..\Lingran.RuleSets.Feed\Lingran.RuleSets.Feed.csproj" />
     <ProjectReference Include="..\Lingran.SystemProxy.Host\Lingran.SystemProxy.Host.csproj" />
+    <ProjectReference Include="..\Lingran.SystemDns.Host\Lingran.SystemDns.Host.csproj" />
     <ProjectReference Include="..\Lingran.SystemTuning\Lingran.SystemTuning.csproj" />
     <ProjectReference Include="..\Lingran.Tun.Host\Lingran.Tun.Host.csproj" />
     <ProjectReference Include="..\Lingran.Tun\Lingran.Tun.csproj" />

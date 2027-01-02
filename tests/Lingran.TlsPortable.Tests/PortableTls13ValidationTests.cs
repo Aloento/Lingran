@@ -179,9 +179,10 @@ public sealed class PortableTls13ValidationTests : IClassFixture<TestPki>
 
     [Theory]
     [InlineData("other/1")]
-    [InlineData("ts1-tls-tcp/10")]
-    [InlineData("ts1-tls-tcp/1-extra")]
-    [InlineData("TS1-TLS-TCP/1")]
+    [InlineData("ts1-tls-tcp/1")]
+    [InlineData("http/1.1")]
+    [InlineData("h20")]
+    [InlineData("H2")]
     public async Task Server_RejectsWrongAlpn_ExactByteMatchIsRequired(string clientAlpn)
     {
         using LoopbackPair pair = await LoopbackPair.CreateAsync();

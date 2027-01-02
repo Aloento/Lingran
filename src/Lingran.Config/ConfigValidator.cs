@@ -447,9 +447,8 @@ public static class ConfigValidator
         string? linux = raw.LinuxTunInterface;
         string? winDir = raw.WinDivertDllPath;
         string? winFilter = raw.WinDivertFilter;
-        bool hasLinux = !string.IsNullOrWhiteSpace(linux);
-        bool hasWinDir = !string.IsNullOrWhiteSpace(winDir);
-        bool hasWinFilter = !string.IsNullOrWhiteSpace(winFilter);
+        // Raw FastTCP configuration is cross-platform: Linux requires an explicit TUN interface at runtime while
+        // Windows can use the bundled WinDivert 2.2.2 supply and derive its narrow filter from the endpoint.
         if (linux is not null)
         {
             if (linux.Length is 0 or > 15 || linux is "." or ".." || linux.IndexOfAny(['/', '\\', ' ', '\t', '\r', '\n']) >= 0)

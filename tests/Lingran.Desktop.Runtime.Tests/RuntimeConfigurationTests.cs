@@ -466,6 +466,11 @@ public sealed class RuntimeConfigurationTests
         Assert.Contains("fastTcpFallback: false", threeTier.Detail, StringComparison.Ordinal);
         Assert.Contains("StreamCore/TLS-TCP", threeTier.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain(DesktopRuntimeCapabilities.All, feature => feature.Id is "entry.socks5-udp-associate" or "system-proxy" or "tun" or "fake-ip" or "lan-share" && feature.Available);
+        DesktopRuntimeFeature udp = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "entry.socks5-udp-associate");
+        Assert.True(udp.Available);
+        Assert.Contains("StreamCore", udp.Detail, StringComparison.Ordinal);
+        Assert.Contains("fail closed", udp.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(DesktopRuntimeCapabilities.All, feature => feature.Id is "system-proxy" or "tun" or "fake-ip" or "lan-share" && feature.Available);
     }
 
     [Theory]

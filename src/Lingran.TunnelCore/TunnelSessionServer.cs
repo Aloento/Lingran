@@ -133,7 +133,7 @@ public sealed class TunnelSessionServer : IAsyncDisposable
 
     /// <summary>
     /// Creates a server engine that only accepts StreamCore TLS sessions already authenticated (TLS 1.3,
-    /// ts1-streamcore/1, TS1Q and REPORT authentication) by the caller's datagram carrier. The raw byte-transport
+    /// ALPN h3, TS1Q and REPORT authentication) by the caller's datagram carrier. The raw byte-transport
     /// entry point is unavailable; flow multiplexing, TcpExit authorization/relay, buffering, limits and all
     /// counters are shared with the raw-transport server path.
     /// </summary>

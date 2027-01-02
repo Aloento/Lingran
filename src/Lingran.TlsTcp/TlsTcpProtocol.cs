@@ -15,14 +15,14 @@ public sealed class TlsTcpOpenRejectedException : Exception
 
 /// <summary>
 /// T1 wire constants. The framing engine itself lives in <see cref="TunnelProtocol"/> and the shared
-/// <see cref="TunnelFlowMuxConnection"/>; T1 binds it to a real TLS 1.3 stream over kernel TCP with ALPN
-/// <see cref="Alpn"/>. Kernel TCP owns reliability and congestion control; T1 only multiplexes flows with
+/// <see cref="TunnelFlowMuxConnection"/>; T1 binds it to a real TLS 1.3 stream over kernel TCP with the
+/// standard HTTPS ALPN <see cref="Alpn"/>. Kernel TCP owns reliability and congestion control; T1 only multiplexes flows with
 /// bounded receiver credit. Values are wire constants shared with T2.
 /// </summary>
 public static class TlsTcpProtocol
 {
-    /// <summary>Exact ALPN identifier for T1.</summary>
-    public const string Alpn = "ts1-tls-tcp/1";
+    /// <summary>Standard HTTPS ALPN identifier for T1.</summary>
+    public const string Alpn = "h2";
 
     /// <summary>Prebuilt ALPN value for <see cref="SslApplicationProtocol"/> options.</summary>
     public static SslApplicationProtocol ApplicationProtocol { get; } = new(Alpn);

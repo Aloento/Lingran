@@ -3,7 +3,7 @@
 **简体中文** | [English](../en/windows-tun.md) · [文档索引](index.md) · [协议](protocols.md)
 
 > [!IMPORTANT]
-> 这是通过 Wintun 捕获数值 IPv4 TCP 的前台显式 opt-in 模式。它不是 Windows 服务、安装器、VPN 客户端或全系统网络宿主。你需要自行提供官方 Wintun DLL 并在提升权限的终端运行；不提供 UDP、DNS、IPv6、防火墙集成或自动崩溃恢复。
+> 这是通过 Wintun 捕获数值 IPv4 TCP 的前台显式 opt-in 模式。它不是 Windows 服务、安装器、VPN 客户端或全系统网络宿主。Windows x64 归档已包含官方 Wintun 0.14.1 `wintun.dll`，仅在需要覆盖时使用 `--tun-wintun-dll`。请在提升权限的终端运行；不提供 UDP、DNS、IPv6、防火墙集成或自动崩溃恢复。
 
 ## 它做什么
 
@@ -17,11 +17,11 @@ IPv4 TCP packet in Wintun
   → selected ClientHost exit (StreamCoreV1 over UDP, or same-port T1 fallback)
 ```
 
-TUN 数据路径**仅支持数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、分片、IPv6 与受保护目标会被丢弃或拒绝。回环代理仍在同一进程中仅支持 TCP 出口；不支持 SOCKS5 UDP ASSOCIATE 与 TUN UDP/DNS。
+TUN 数据路径**仅支持数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、分片、IPv6 与受保护目标会被丢弃或拒绝。回环代理仍在同一进程中运行：它可以承载 TCP 出口，并且仅当 StreamCore 是活跃载体时，可通过其回环 socket 上的 SOCKS5 UDP ASSOCIATE 承载原生 UDP。TUN 捕获本身不承载 UDP/DNS。
 
 ## 要求与用法
 
-1. **Windows**，并在可执行文件旁提供与进程架构匹配的官方 Wintun **0.14.1** `wintun.dll`，或用 `--tun-wintun-dll <file>` 指定其绝对路径。应用不安装驱动。
+1. **Windows**，并在可执行文件旁提供与进程架构匹配的官方 Wintun **0.14.1** `wintun.dll`（Windows x64 归档已包含），或用 `--tun-wintun-dll <file>` 指定另一份官方副本的绝对路径。应用不运行单独的安装器。
 2. 有效的客户端配置（默认 `quicStream.profile: streamCoreV1`、`tcpFallback: true`），包含 StreamCoreV1 节点、凭据、`run` 使用的信任根，以及 `tun` 配置段：
 
    ```json
@@ -38,9 +38,10 @@ TUN 数据路径**仅支持数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、�
 
 ```powershell
 lingran run --config client.json --trust-root ./pki/ca.pem `
-  --tun-adapter ts-tun0 --tun-state-dir C:\ProgramData\Lingran\tun `
-  --tun-create --tun-wintun-dll C:\path\to\wintun.dll
+  --tun-adapter ts-tun0 --tun-state-dir C:\ProgramData\Lingran\tun --tun-create
 ```
+
+默认使用可执行文件旁随归档提供的 `wintun.dll`。仅在需要替换为另一份官方 Wintun 0.14.1 副本时添加 `--tun-wintun-dll C:\path\to\wintun.dll`。
 
 省略 `--tun-create` 可打开指定名称的现有 Wintun 适配器。`--tun-adapter` 与 `--tun-state-dir` 必须一起提供，且只被 `run` 接受。普通 `run` 与 `check-config` 会拒绝包含 `tun` 的配置（`client_host.unsupported_capability`）。
 
@@ -66,6 +67,10 @@ lingran run --config client.json --trust-root ./pki/ca.pem `
 - `TunPipeline` 使用一个读取缓冲区，一次处理一个数据包，并串行化设备写入；不会无界排队数据包。
 - TCP 终结器默认值：至多 256 个并发流、512 个数据包或 2 MiB 的发送队列、每方向 16 KiB 中继缓冲区与 30 秒处理超时。溢出时满即丢弃并计入宿主状态。
 - TUN 派发直接调用 `ClientHost.DispatchTunTcpAsync`，不继承回环监听器的连接限制。TUN 并发受上面终结器边界与客户端策略流限制约束。
+
+## Wintun 与 WinDivert
+
+Windows x64 归档同时包含 Wintun 0.14.1（`wintun.dll`）与 WinDivert 2.2.2（`WinDivert.dll` 与 `WinDivert64.sys`）。Wintun 创建本模式与 Windows L3 客户端使用的 TUN 虚拟网卡；WinDivert 不创建网卡，负责 raw FastTCP 与 Windows L3 网关/NAT 的数据包捕获与重注入。两者数据路径不同，不能互相替代。本 TUN 模式只加载 Wintun；随包 WinDivert 的许可、源码要约与提升权限要求见[安装与运行时要求](install.md)。
 
 ## 限制
 

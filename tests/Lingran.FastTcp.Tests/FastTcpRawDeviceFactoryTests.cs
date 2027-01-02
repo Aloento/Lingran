@@ -31,14 +31,11 @@ public sealed class FastTcpRawDeviceFactoryTests
     }
 
     [Fact]
-    public void WindowsValidation_RequiresOperatorSupplyAndFilter_AndUnsupportedPlatformFailsClosed()
+    public void WindowsValidation_AllowsBundledDefaults_AndUnsupportedPlatformFailsClosed()
     {
-        FastTcpRawDeviceException noSupply = Assert.Throws<FastTcpRawDeviceException>(() =>
-            new FastTcpRawDeviceOptions { WinDivertFilter = "tcp" }.Validate(FastTcpRawPlatform.Windows));
-        Assert.Equal(FastTcpRawDeviceErrorCodes.WinDivertSupplyRequired, noSupply.Code);
-        FastTcpRawDeviceException noFilter = Assert.Throws<FastTcpRawDeviceException>(() =>
-            new FastTcpRawDeviceOptions { WinDivertDllPath = "C:\\windivert" }.Validate(FastTcpRawPlatform.Windows));
-        Assert.Equal(FastTcpRawDeviceErrorCodes.WinDivertFilterRequired, noFilter.Code);
+        // Windows composition may omit both the explicit supply and filter: the bundled WinDivert directory and a
+        // derived filter are resolved at Open time, so validation stays I/O-free and cross-platform configs stay valid.
+        new FastTcpRawDeviceOptions().Validate(FastTcpRawPlatform.Windows);
         new FastTcpRawDeviceOptions { WinDivertDllPath = "C:\\windivert", WinDivertFilter = "tcp and tcp.DstPort == 18443" }
             .Validate(FastTcpRawPlatform.Windows);
         FastTcpRawDeviceException unsupported = Assert.Throws<FastTcpRawDeviceException>(() =>
@@ -47,6 +44,15 @@ public sealed class FastTcpRawDeviceFactoryTests
         FastTcpRawDeviceException providerUnsupported = Assert.Throws<FastTcpRawDeviceException>(() =>
             new FastTcpRawDeviceOptions { NativeProviderFactory = () => throw new PlatformNotSupportedException("no native") }.Open());
         Assert.Equal(FastTcpRawDeviceErrorCodes.PlatformUnsupported, providerUnsupported.Code);
+    }
+
+    [Fact]
+    public void Open_WindowsWithoutFilter_FailsClosedWithFilterRequired()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var options = new FastTcpRawDeviceOptions();
+        FastTcpRawDeviceException error = Assert.Throws<FastTcpRawDeviceException>(() => options.Open());
+        Assert.Equal(FastTcpRawDeviceErrorCodes.WinDivertFilterRequired, error.Code);
     }
 
     [Fact]

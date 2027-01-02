@@ -21,11 +21,12 @@ internal static class CliHarness
         ICliNetworkTuningRuntime? networkTuningRuntime = null,
         Action? onEntryEnvironmentPrepared = null,
         CliTunRuntime? tunRuntime = null,
-        CliL3Runtime? l3Runtime = null)
+        CliL3Runtime? l3Runtime = null,
+        CliSystemDnsRuntime? systemDnsRuntime = null)
     {
         using var output = new StringWriter(CultureInfo.InvariantCulture);
         using var error = new StringWriter(CultureInfo.InvariantCulture);
-        int exitCode = await CliCommandLine.RunAsync(args, output, error, cancellationToken, systemProxyRuntime, ruleSetRuntime, networkTuningRuntime, onEntryEnvironmentPrepared, tunRuntime, l3Runtime).ConfigureAwait(false);
+        int exitCode = await CliCommandLine.RunAsync(args, output, error, cancellationToken, systemProxyRuntime, ruleSetRuntime, networkTuningRuntime, onEntryEnvironmentPrepared, tunRuntime, l3Runtime, systemDnsRuntime).ConfigureAwait(false);
         return new CliHarnessResult(exitCode, output.ToString(), error.ToString());
     }
 }

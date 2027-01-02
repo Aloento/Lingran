@@ -43,6 +43,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     private readonly SemaphoreSlim _attemptGate = new(1, 1);
     private readonly TaskCompletionSource _closeCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<IClientHostDirectTcpExit> _retired = [];
+    private readonly HashSet<TrackedUdpFlow> _udpFlows = [];
     private IClientHostDirectTcpExit? _activeExit;
     private int _activeTier = -1;
     private int _activeCarrier;
@@ -125,7 +126,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     public IPEndPoint? ConnectedRemoteEndPoint =>
         Volatile.Read(ref _activeExit) is IClientHostDirectExitEndpoint endpoint ? endpoint.ConnectedRemoteEndPoint : null;
 
-    /// <summary>UDP datagrams are offered only while the active carrier explicitly supports them.</summary>
+    /// <summary>Native UDP datagrams are offered only while the active carrier explicitly supports them.</summary>
     public bool IsUdpEnabled =>
         Volatile.Read(ref _closing) == 0 && Volatile.Read(ref _activeExit) is IClientHostDirectUdpExit udp && udp.IsUdpEnabled;
 
@@ -439,6 +440,8 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             }
             FinalizeStateLocked();
         }
+        if (lostTier >= 0 || activatedTier >= 0)
+            await CloseTrackedUdpFlowsAsync().ConfigureAwait(false);
         if (lostTier >= 0) Emit(TierName(lostTier) + "_lost", lostKind, TierName(lostTier) + "_lost");
         if (activatedTier >= 0) Emit("activated", _tiers[activatedTier].Exit?.CarrierKind, TierName(activatedTier) + "_active");
 
@@ -472,6 +475,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         try
         {
             TierRuntime tier;
+            bool switchedExisting = false;
             lock (_sync)
             {
                 if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _running) == 0) return false;
@@ -484,6 +488,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                     {
                         ActivateLocked(tier.Exit, index);
                         FinalizeStateLocked();
+                        switchedExisting = true;
                     }
                     else return false;
                 }
@@ -495,6 +500,8 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             }
             if (tier.Exit is { State: ClientRuntimeState.Connected })
             {
+                if (switchedExisting)
+                    await CloseTrackedUdpFlowsAsync().ConfigureAwait(false);
                 Emit("switch_to_" + TierName(index), tier.Exit.CarrierKind, TierName(index) + "_recovered");
                 return true;
             }
@@ -530,6 +537,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                 }
                 FinalizeStateLocked();
             }
+            if (activated) await CloseTrackedUdpFlowsAsync().ConfigureAwait(false);
             if (discard is not null) await SafeDisposeExitAsync(discard).ConfigureAwait(false);
             Emit(activated ? "switch_to_" + TierName(index) : "probe_failed", result.Kind,
                 activated ? TierName(index) + "_recovered" : result.Code);
@@ -583,6 +591,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                 FinalizeStateLocked();
             }
         }
+        if (lostTier >= 0) await CloseTrackedUdpFlowsAsync().ConfigureAwait(false);
         if (report) Emit("failover", expected.CarrierKind, code);
         if (!needAttempts) return;
         for (int index = firstCandidate; index < _tiers.Length; index++)
@@ -642,8 +651,9 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     }
 
     /// <summary>
-    /// UDP datagrams ride only the active carrier. When the composite is using a TCP-only fallback (or
-    /// the active carrier did not negotiate DATAGRAM), this fails closed as Unavailable; they are never tunnelled over TCP.
+    /// Native UDP associations ride only the active carrier. When the active carrier does not support native UDP
+    /// (for example TLS-TCP or FastTCP raw), this fails closed as Unavailable; UDP is never tunnelled over TCP.
+    /// Switching the active carrier closes every UDP association opened through this composite.
     /// </summary>
     public async ValueTask<IEntryUdpFlow> OpenUdpExitAsync(UdpExitRequest request, CancellationToken cancellationToken = default)
     {
@@ -654,10 +664,18 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         int tier = Volatile.Read(ref _activeTier);
         if (active is null || tier < 0 || State != ClientRuntimeState.Connected
             || active is not IClientHostDirectUdpExit udp || !udp.IsUdpEnabled)
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "UDP is not available on the active composite carrier; fallback carriers carry TCP exit flows only.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "UDP is not available on the active composite carrier.");
         try
         {
-            return await udp.OpenUdpExitAsync(request, cancellationToken).ConfigureAwait(false);
+            IEntryUdpFlow opened = await udp.OpenUdpExitAsync(request, cancellationToken).ConfigureAwait(false);
+            if (active.State != ClientRuntimeState.Connected || !ReferenceEquals(Volatile.Read(ref _activeExit), active) || !udp.IsUdpEnabled)
+            {
+                try { await opened.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The active composite carrier changed while opening the UDP association.");
+            }
+            var tracked = new TrackedUdpFlow(this, opened);
+            lock (_sync) _udpFlows.Add(tracked);
+            return tracked;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -700,6 +718,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             {
                 try { await supervisor.ConfigureAwait(false); } catch (Exception) { }
             }
+            await CloseTrackedUdpFlowsAsync().ConfigureAwait(false);
             List<IClientHostDirectTcpExit> toDispose = [];
             lock (_sync)
             {
@@ -731,6 +750,54 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await CloseAsync().ConfigureAwait(false);
         try { _lifetimeCts.Dispose(); } catch (Exception) { }
+    }
+
+    private async ValueTask CloseTrackedUdpFlowsAsync()
+    {
+        List<TrackedUdpFlow> toClose;
+        lock (_sync)
+        {
+            if (_udpFlows.Count == 0) return;
+            toClose = [.. _udpFlows];
+            _udpFlows.Clear();
+        }
+        foreach (TrackedUdpFlow flow in toClose)
+        {
+            try { await flow.CloseInnerAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+    }
+
+    /// <summary>Associates one native UDP flow with the active carrier so a carrier switch closes it.</summary>
+    private sealed class TrackedUdpFlow : IEntryUdpFlow
+    {
+        private readonly ClientHostCompositeExit _owner;
+        private readonly IEntryUdpFlow _inner;
+        private int _closed;
+
+        internal TrackedUdpFlow(ClientHostCompositeExit owner, IEntryUdpFlow inner)
+        {
+            _owner = owner;
+            _inner = inner;
+        }
+
+        public ValueTask SendAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+            => _inner.SendAsync(payload, cancellationToken);
+
+        public ValueTask<EntryDatagram?> ReceiveAsync(CancellationToken cancellationToken = default)
+            => _inner.ReceiveAsync(cancellationToken);
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            lock (_owner._sync) _owner._udpFlows.Remove(this);
+            try { await _inner.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+
+        internal async ValueTask CloseInnerAsync()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            try { await _inner.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
     }
 
     private string TierName(int index) => index == 0 ? "primary" : (index == _tiers.Length - 1 ? "fallback" : "secondary");

@@ -178,6 +178,8 @@ public sealed class PortableTls13HandshakeTests : IClassFixture<TestPki>
         byte[][] alpnProtocols = hello.AlpnProtocols();
         Assert.Single(alpnProtocols);
         Assert.Equal(Encoding.ASCII.GetBytes(TestConstants.Alpn), alpnProtocols[0]);
+        Assert.Equal("h2", TestConstants.Alpn);
+        Assert.DoesNotContain(alpnProtocols, protocol => Encoding.ASCII.GetString(protocol).StartsWith("ts1-", StringComparison.Ordinal));
 
         var serverNames = hello.ServerNames();
         var serverName = Assert.Single(serverNames);

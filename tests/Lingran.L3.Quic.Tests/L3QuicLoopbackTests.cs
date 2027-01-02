@@ -488,4 +488,23 @@ public sealed class L3QuicLoopbackTests
         Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0 && harness.Server.Statistics.ActiveConnections == 0, TimeSpan.FromSeconds(10), timeout.Token));
         Assert.True(offer.LeaseId == 1);
     }
+
+    [L3QuicFact]
+    public async Task Standard_h3_alpn_is_negotiated_while_legacy_ts1_alpn_is_rejected()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
+        Assert.Equal("h3", L3Protocol.Alpn);
+        Assert.DoesNotContain("ts1-", L3Protocol.Alpn, StringComparison.Ordinal);
+        await using (RawL3Client raw = await harness.ConnectRawAsync(cancellationToken: timeout.Token))
+        {
+            Assert.Equal("h3", raw.NegotiatedAlpn);
+            Assert.DoesNotContain("ts1-", raw.NegotiatedAlpn, StringComparison.Ordinal);
+        }
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        attempt.CancelAfter(TimeSpan.FromSeconds(5));
+        Exception? failure = await Record.ExceptionAsync(() => harness.ConnectRawAsync(alpn: "ts1-quic-l3/1", cancellationToken: attempt.Token));
+        Assert.IsType<MsQuicException>(failure);
+        Assert.Equal(0, harness.Server.LeaseCount);
+    }
 }

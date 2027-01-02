@@ -33,11 +33,11 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 
 ## 网络行为与失败关闭
 
-- 本地代理只监听回环 IP 字面量；拒绝局域网共享（`lanShare.enabled`）。支持的入口是 HTTP CONNECT 与 SOCKS5 CONNECT。当前没有任何配置承载 UDP 出口，因此 SOCKS5 UDP ASSOCIATE 失败关闭。
+- 本地代理只监听回环 IP 字面量；拒绝局域网共享（`lanShare.enabled`）。支持的入口是 HTTP CONNECT、SOCKS5 CONNECT 与 SOCKS5 UDP ASSOCIATE。仅当 StreamCore 是活跃载体时，UDP 使用经过认证的原生 StreamCore 数据报；T1/TLS-TCP、FastTCP raw 与 HTTP/3 对 UDP 失败关闭。出口对 UDP 执行数值允许列表，不做 DNS 查询，并且只在认证与授权完成后绑定客户端数据端点。
 - 当选中的出口失败时，被策略允许的流量没有直连回退。受保护、`block` 与 `reject` 决策都不会变成直连绕过。新流会跳过不健康的出口；已有流不会在传输中途改道。
-- 服务器出口不执行 DNS 解析。需要域名解析时，在客户端显式 `dns.mode: custom` 下进程内完成；不存在操作系统解析器回退，也不启动 DNS 监听器。
-- TUN、系统代理集成与 L3 都是带逐次参数或同意的显式 opt-in。系统代理变更会写入日志，必须恢复或还原。Linux `network-tuning` 从不自动执行，需要 root 与 `--consent`，只修改 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 上限（最高 32 MiB），绝不触碰 `net.core.*`。
-- Windows L3 网关使用由操作者提供的 WinDivert 2.2.2 驱动，而不是 WFP 内核 NAT。共享的 `L3QuicServer` 会为超大的下行租约数据包合成有界的、发往发送方的 IPv4 Fragmentation Needed / IPv6 Packet Too Big 错误；WinDivert 转发 ICMP 错误路径只放行这些精确类型/代码的允许目标。见 [QUIC-L3/1 宿主](l3-host.md)。旧版 Windows TUN 使用 Wintun 0.14.1 并需要提升权限。
+- 服务器出口不执行 DNS 解析。策略域名解析在客户端显式 `dns.mode: custom` 下进程内完成，不回退到操作系统解析器；普通 `run` 不启动 DNS 监听器。显式启用系统 DNS 接管时（`run --system-dns` 或桌面「系统 DNS」开关，默认关闭），客户端仅在回环地址绑定 `127.0.0.1:53` 与 `[::1]:53` 的 UDP 与 TCP 监听器，并把查询直接转发到配置的上游。这些 DNS 查询**不经过代理隧道**，DNS 上游可以看到它们。接管只接受使用 IP 字面量端点并由显式 `--dns-trust-root` 信任的加密 DoH/DoT 上游，或仅位于回环地址的明文 UDP/TCP 上游；system 模式、Fake-IP 与主机名端点会被拒绝。
+- 系统 DNS 接管、TUN、系统代理集成与 L3 都是带逐次参数、同意或显式桌面设置的 opt-in。系统 DNS 与系统代理变更会写入日志、失败时回滚，必须恢复或还原；未解决的日志会阻止新的接管。Linux `network-tuning` 从不自动执行，需要 root 与 `--consent`，只修改 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 上限（最高 32 MiB），绝不触碰 `net.core.*`。
+- Windows L3 网关使用随包（或显式配置）的 WinDivert 2.2.2 驱动，而不是 WFP 内核 NAT。共享的 `L3QuicServer` 会为超大的下行租约数据包合成有界的、发往发送方的 IPv4 Fragmentation Needed / IPv6 Packet Too Big 错误；WinDivert 转发 ICMP 错误路径只放行这些精确类型/代码的允许目标。见 [QUIC-L3 宿主](l3-host.md)。Windows TUN 使用 Wintun 0.14.1 并需要提升权限。
 
 ## Cover 流量与隐私
 
@@ -50,12 +50,12 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 - 部署前替换示例域名、端点、允许列表与路径。
 - 使用能满足需求的最小目标 CIDR 与端口范围；TCP 与 UDP 允许列表保持独立；客户端丢失或可疑时轮换令牌。
 - 显式传递 `--trust-root`，需要时传递 `--dns-trust-root`；绝不要关闭证书校验，也不要对 QUIC 使用 `--tls12-compatibility`。
-- 保护 TUN/L3 状态目录，不要删除活动日志，重启前先解决 `l3.rollback_failed` / `l3.recovery_failed`。
+- 保护 TUN/L3/系统代理/系统 DNS 状态目录，不要删除活动日志，重启前先解决回滚或恢复失败的错误。系统 DNS 会话被中断后，用相同状态目录、目标参数与管理员权限运行 `lingran system-dns-recover` 或 `system-dns-restore`。
 - 检查日志中的认证失败、载体回退/就绪失败与配置校验错误；按照[故障排查](troubleshooting.md)处理，而不是放宽允许列表。
 
 ## 限制
 
-Lingran 不提供签名安装器或完整通用操作系统服务管理，也不提供全系统断路开关、系统 DNS 接管或 Fake-IP。Android 与 iOS 客户端从应用私有文件加载配置。各平台权限与限制见 [QUIC-L3/1 宿主](l3-host.md) 与[故障排查](troubleshooting.md)。
+Lingran 不提供签名安装器或完整通用操作系统服务管理，也不提供全系统断路开关或 Fake-IP。可选的系统 DNS 接管只是把系统解析器重定向到本地回环转发器：DNS 上游流量直连而不进隧道，代理不是全系统断路开关，异常终止会留下日志，必须显式恢复。在平台工具、权限或解析器布局无法安全控制的环境中不提供系统 DNS 管理。Android 与 iOS 客户端从应用私有文件加载配置。各平台权限与限制见 [QUIC-L3/1 宿主](l3-host.md) 与[故障排查](troubleshooting.md)。
 
 ---
 

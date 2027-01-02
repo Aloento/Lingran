@@ -7,11 +7,13 @@
 ## 客户端命令
 
 ```text
-lingran check-config --config <file> [--secret-file-root <dir>] [--check-secrets] [--trust-root <file>] [--dns-trust-root <file>] [--l3 --l3-state-dir <dir>] [--rule-set-store <dir>] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]]
+lingran check-config --config <file> [--secret-file-root <dir>] [--check-secrets] [--trust-root <file>] [--dns-trust-root <file>] [--l3 --l3-state-dir <dir>] [--rule-set-store <dir>] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--system-dns --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]]
 lingran simulate-policy --config <file> --facts <file> [--rule-set-store <dir>]
-lingran run --config <file> [--secret-file-root <dir>] [--trust-root <file>] [--dns-trust-root <file>] [--rule-set-store <dir>] [--streamcore-rate-control fate|brutal|bbr] [--streamcore-rate-mbps <n>] [--streamcore-udp-offload] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--tun-adapter <name> --tun-state-dir <dir> [--tun-create] [--tun-wintun-dll <file>]] [--l3 --l3-state-dir <dir>]
+lingran run --config <file> [--secret-file-root <dir>] [--trust-root <file>] [--dns-trust-root <file>] [--rule-set-store <dir>] [--streamcore-rate-control fate|brutal|bbr] [--streamcore-rate-mbps <n>] [--streamcore-udp-offload] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--tun-adapter <name> --tun-state-dir <dir> [--tun-create] [--tun-wintun-dll <file>]] [--l3 --l3-state-dir <dir>] [--system-dns --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]]
 lingran system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]
 lingran system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+lingran system-dns-restore --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]
+lingran system-dns-recover --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]
 lingran rule-sets-bootstrap --store <dir>
 lingran network-tuning status
 lingran network-tuning apply --consent [--persist]
@@ -21,7 +23,7 @@ lingran help
 
 ### check-config
 
-解析并校验 JSON 文档、绝对路径与默认路由策略，不打开 socket。`--check-secrets` 还会解析凭据并校验宿主组合（证书/私钥、监听器与载体配置），需要 `--trust-root`。退出码：`0` 接受，`1` 运行时或策略失败，`2` 用法错误，`3` check-config 拒绝。
+解析并校验 JSON 文档、绝对路径与默认路由策略，不打开 socket。`--check-secrets` 还会解析凭据并校验宿主组合（证书/私钥、监听器与载体配置），需要 `--trust-root`。退出码：`0` 接受，`1` 运行时或策略失败，`2` 用法错误，`3` check-config 拒绝。带 `--system-dns` 时还会校验接管策略与状态目录，并打印选中的目标、监听器与直连上游模式；它不绑定 53 端口、不写日志，也不修改操作系统 DNS 设置。
 
 ### simulate-policy
 
@@ -40,7 +42,7 @@ lingran help
 
 ### run
 
-组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认单节点 `streamCoreV1` 组合三级链：基于 UDP 的 StreamCore → FastTCP raw（`lossyWan`，端口 `quicStream.port + 1`）→ 同端口 TLS-TCP 回退。FastTCP raw 读取共享的 `LINGRAN_FASTTCP_ADMISSION_KEY`，并自动检测已有 Linux TUN 接口或 Windows WinDivert 供应；如果密钥、设备或权限不可用，客户端打印 `cli.fasttcp_raw_skipped` 警告并继续使用 StreamCore → TLS-TCP。`fastTcpFallback: false` 跳过 raw 层；遗留 raw-only 模式（raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback`）失败关闭。`tlsTcpV1` 直接选择 TLS-TCP；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。
+组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认单节点 `streamCoreV1` 组合三级链：基于 UDP 的 StreamCore → FastTCP raw（`lossyWan`，端口 `quicStream.port + 1`）→ 同端口 TLS-TCP 回退。FastTCP raw 读取共享的 `LINGRAN_FASTTCP_ADMISSION_KEY`，并自动检测已有 Linux TUN 接口或 Windows WinDivert 供应；如果密钥、设备或权限不可用，客户端打印 `cli.fasttcp_raw_skipped` 警告并继续使用 StreamCore → TLS-TCP。`fastTcpFallback: false` 跳过 raw 层；遗留 raw-only 模式（raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback`）失败关闭。`tlsTcpV1` 直接选择 TLS-TCP；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。仅当 StreamCore 活跃时，SOCKS5 UDP ASSOCIATE 使用原生 StreamCore 数据报承载（TLS-TCP、FastTCP raw 与 HTTP/3 对 UDP 失败关闭，切换走会关闭已有 UDP 关联）。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
 
 StreamCoreV1 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate`）、`--streamcore-rate-mbps <n>`（仅配合 `brutal`，`0 < n <= 100000`）与 `--streamcore-udp-offload`（Linux GSO/GRO，默认关闭；不支持的内核回退到托管路径）。在非 Linux 或非 StreamCoreV1 profile 上请求 `--streamcore-udp-offload` 会被拒绝。`--tls12-compatibility` 是 ServerHost 选项，对 QUIC 会被拒绝。
 
@@ -49,6 +51,12 @@ FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps �
 ### system-proxy-restore 与 system-proxy-recover
 
 `systemProxy.enabled` 在每次 `check-config` 与 `run` 时都要求 `--system-proxy-consent <windows|linux-gnome|macos>` 与 `--system-proxy-app-data <已存在的绝对目录>`。macOS 上用 `--system-proxy-service <name>` 选择一个 `networksetup` 服务（只能一个值；多个值会被拒绝）。当 `systemProxy.enabled` 为 false 时这些选项无效，两个显式日志命令除外。`system-proxy-restore` 把捕获的值从日志写回后返回；`system-proxy-recover` 从被中断的会话恢复日志。正常退出会在释放监听器之前恢复值；恢复失败会保留日志并返回非零。没有崩溃自动恢复或看门狗。
+
+### system-dns、system-dns-restore 与 system-dns-recover
+
+`--system-dns` 是 `run` 的显式 opt-in（`check-config` 也接受以做校验），必须配合 `--system-dns-state-dir <已存在的绝对非重解析目录>`；目录中若存在 `journal.json` 与 `writer.lock`，它们必须是普通文件。它要求自定义 DNS 使用 IP 字面量端点并由 `--dns-trust-root` 保护的加密 `doh`/`dot` 上游，或位于回环地址的 `udp`/`tcp` 上游；`system` 模式、Fake-IP、远程明文与主机名端点都会被拒绝。Windows 上可用 `--system-dns-interface <名称>` 指定网卡；省略时使用活动的 IPv4 默认路由网卡。macOS 上必须用 `--system-dns-service <名称>` 选择确切的 `networksetup` 服务。Linux 拒绝这两个目标参数。
+
+客户端在 UDP 与 TCP 上同时绑定 `127.0.0.1:53` 与 `[::1]:53`，并把查询直接转发到配置的上游，而不是经代理隧道。绑定或策略失败不会修改系统 DNS。修改前会写入带完整性校验的原始解析器状态日志；步骤失败或被取消时回滚已完成的改动并返回非零；若无法验证回滚结果，则保留日志并需要恢复。正常退出与取消会在监听器停止前恢复已修改的内容。未解决的日志会阻止下一次接管（`cli.system_dns_recovery_required`），直到用相同状态目录、目标参数和足够权限运行 `system-dns-restore`（写回捕获的值）或 `system-dns-recover`（恢复被中断的会话）。恢复失败会保留日志并返回非零。没有崩溃自动恢复或看门狗。`--system-dns` 与 `--l3`、`--tun-*` 冲突。
 
 ### rule-sets-bootstrap
 
@@ -68,6 +76,10 @@ FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps �
 | `--check-secrets` | 仅 `check-config`：解析凭据并校验宿主组合；需要 `--trust-root`。 |
 | `--trust-root <file>` | PEM CERTIFICATE 包（1–64 个锚点），替代平台信任用于 StreamCore、FastTCP raw、TLS-TCP 与 http3Exit；`run` 与 `check-config --check-secrets` 必需。 |
 | `--dns-trust-root <file>` | 用于 DoH/DoT DNS 上游的 PEM CERTIFICATE 包（1–64 个锚点）；自定义 DNS 使用任一加密上游时必需。 |
+| `--system-dns` | 仅 `run` 与 `check-config`：启用带本地回环 DNS 转发器的操作系统解析器接管。需要 `--system-dns-state-dir` 与自定义加密或回环 DNS 策略；`run` 需要管理员权限。与 `--l3`、`--tun-*` 冲突。 |
+| `--system-dns-state-dir <dir>` | 已存在的绝对、非重解析目录，用于接管日志；带 `--system-dns` 以及 `system-dns-restore`/`system-dns-recover` 时必需。 |
+| `--system-dns-interface <name>` | Windows 目标网卡；省略时选择活动的 IPv4 默认路由网卡。可与 `--system-dns` 及两个维护命令一起使用。 |
+| `--system-dns-service <name>` | macOS `networksetup` 服务名；在 macOS 上必需。可与 `--system-dns` 及两个维护命令一起使用。 |
 | `--rule-set-store <dir>` | 使用已初始化本地更新存储的活动 bundle 替代内嵌规则集。在 `tun` 或 `l3` 下被拒绝。 |
 | `--streamcore-rate-control <mode>` | `streamCoreV1` 流的 `fate`（默认）、`brutal` 或 `bbr`。 |
 | `--streamcore-rate-mbps <n>` | 仅 `brutal` 的固定发送速率；`0 < n <= 100000`。 |
@@ -123,8 +135,8 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--fasttcp-bootstrap-key-env <name>` | 可选 bootstrap HMAC 密钥环境变量（base64/base64url/hex，至少 32 字节）。 |
 | `--fasttcp-bootstrap-token-store <dir>` | 与 `token` 共享的持久 bearer 令牌目录（可选；显式模式默认内存）。 |
 | `--fasttcp-raw-linux-tun <if>` | 在现有 Linux TUN 接口上显式启用 raw FastTCP 监听器（root 或 CAP_NET_ADMIN）。 |
-| `--fasttcp-raw-windivert-dir <path>` | 通过操作者提供的 WinDivert 目录显式启用 raw FastTCP（Administrator）。 |
-| `--fasttcp-raw-windivert-filter <expr>` | 显式 WinDivert 网络层过滤器（与 `--fasttcp-raw-windivert-dir` 一起可选；默认按 raw 端口推导过滤器）。 |
+| `--fasttcp-raw-windivert-dir <path>` | raw FastTCP 的可选显式 WinDivert.dll 路径或目录（Administrator）。Windows 上省略时，只要通过其他 raw 参数启用 raw FastTCP，就使用可执行文件旁随包提供的 WinDivert 2.2.2 x64 文件。 |
+| `--fasttcp-raw-windivert-filter <expr>` | 可选的显式 WinDivert 网络层过滤器。Windows 上省略时，从 raw 绑定地址与端口推导窄过滤器。 |
 | `--fasttcp-raw-key-env <name>` | 保存 raw FastTCP 准入密钥的环境变量（base64/base64url/hex，至少 16 字节；默认 `LINGRAN_FASTTCP_ADMISSION_KEY`）。 |
 | `--fasttcp-raw-port <port>` | 显式 CLI 模式的独立 raw FastTCP TCP 监听端口（默认 `quicStream.port + 1`，不同于 `quicStream.port`）。 |
 | `--fasttcp-raw-protocol-profile <default\|lossy-wan>` | raw FastTCP 协议配置；`lossy-wan`（默认）选择 BBR、100 Mbps 初始 pacing 与自适应弱网调优，且必须与客户端一致。 |

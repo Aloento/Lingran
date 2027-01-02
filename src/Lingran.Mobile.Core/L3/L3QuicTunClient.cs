@@ -33,7 +33,7 @@ internal sealed class L3QuicTunSession : IL3TunSession
 }
 
 /// <summary>
-/// Real ts1-quic-l3/1 mobile adapter. Each StartAsync creates a fresh <see cref="L3QuicClientSession"/>
+/// Real QUIC-L3 (standard ALPN h3) mobile adapter. Each StartAsync creates a fresh <see cref="L3QuicClientSession"/>
 /// from the injected options, gives it a <see cref="DeferredTunDevice"/> placeholder, and forwards the
 /// session's beforeConfirm hook to the platform callback: the callback receives the validated
 /// L3LeaseSnapshot while Reserved, establishes the OS TUN from the offered families/MTU/addresses,

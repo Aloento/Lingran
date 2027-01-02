@@ -23,9 +23,9 @@ public sealed class WinDivertException : Exception
 }
 
 /// <summary>
-/// Minimal P/Invoke over the official WinDivert 2.2.2 user-mode DLL loaded from an operator-supplied directory.
-/// No binary or native source is bundled. Requires an elevated Administrator token so WinDivertOpen can install/start
-/// the signed WinDivert64.sys driver; non-elevated callers fail closed with the Win32 error.
+/// Minimal P/Invoke over the official WinDivert 2.2.2 user-mode DLL loaded from the bundled or a configured directory.
+/// The DLL loads the signed WinDivert64.sys driver from the same directory and requires an elevated Administrator token
+/// so WinDivertOpen can install/start it; non-elevated callers fail closed with the Win32 error.
 /// </summary>
 public sealed class WinDivertHandle : IDisposable
 {

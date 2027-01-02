@@ -14,7 +14,7 @@ namespace Lingran.ClientHost;
 /// carrier, credential source, direct egress, or DNS resolver. UDP flows are dispatched only when
 /// an injected direct exit explicitly implements optional UDP DATAGRAM support.
 /// </summary>
-public sealed class ClientHost : IAsyncDisposable
+public sealed class ClientHost : IAsyncDisposable, IClientHostTrafficSource
 {
     private readonly ClientHostOptions _options;
     private readonly IPEndPoint _localProxyEndPoint;
@@ -24,6 +24,7 @@ public sealed class ClientHost : IAsyncDisposable
     private readonly string[] _orderedNodeIds;
     private readonly IClientHostDirectTcpExit?[] _orderedDirectExits;
     private readonly ClientHostSecrets _secrets;
+    private readonly ClientHostTrafficCounter _traffic;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _secretsDisposed;
     private EntryServer? _entry;
@@ -56,6 +57,7 @@ public sealed class ClientHost : IAsyncDisposable
         _orderedNodeIds = orderedNodeIds;
         _orderedDirectExits = orderedDirectExits;
         _secrets = secrets;
+        _traffic = new ClientHostTrafficCounter(orderedNodeIds);
     }
 
     private ClientHostState State
@@ -88,6 +90,9 @@ public sealed class ClientHost : IAsyncDisposable
     /// </summary>
     public ExitHealthSnapshot CaptureExitHealth() =>
         ClientHostRuntimeExitHealth.Capture(_orderedNodeIds, _orderedDirectExits);
+
+    /// <summary>Captures a thread-safe snapshot of TCP traffic counters and active flows.</summary>
+    public ClientHostTrafficSnapshot CaptureTraffic() => _traffic.Capture();
 
     /// <summary>
     /// Returns the actual remote endpoints of Connected direct exits that report one. Endpoints are
@@ -612,7 +617,7 @@ public sealed class ClientHost : IAsyncDisposable
                 Volatile.Write(ref _lastTcpDispatchDiagnostic, $"post-open direct state check: host={State} direct={direct.State}");
                 throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected direct exit is no longer available.");
             }
-            return flow;
+            return _traffic.WrapFlow(flow, direct.NodeId);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

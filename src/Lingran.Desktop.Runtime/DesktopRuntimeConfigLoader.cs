@@ -162,8 +162,12 @@ internal static class DesktopRuntimeConfigLoader
             HasPolicyRules = plan.Rules.Count != 0,
             Carrier = DesktopRuntimeCarrierPlan.From(config.QuicStream),
         };
+        IReadOnlyList<DesktopRuntimeDiagnostic> systemDnsWarnings = DesktopSystemDns.ValidateForLoad(config.Dns, frozen);
+        IReadOnlyList<DesktopRuntimeDiagnostic> warnings = built.Warnings.Count == 0
+            ? systemDnsWarnings
+            : systemDnsWarnings.Count == 0 ? built.Warnings : [.. built.Warnings, .. systemDnsWarnings];
         return new DesktopConfigLoadResult(
-            new DesktopLoadedConfig(config, plan, built.Snapshot!, summary, frozen, built.Warnings),
+            new DesktopLoadedConfig(config, plan, built.Snapshot!, summary, frozen, warnings),
             []);
     }
 

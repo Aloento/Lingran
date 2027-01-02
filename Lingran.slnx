@@ -59,6 +59,8 @@
   <Project Path="tests/Lingran.Tun.Host.Tests/Lingran.Tun.Host.Tests.csproj" />
   <Project Path="src/Lingran.SystemProxy.Host/Lingran.SystemProxy.Host.csproj" />
   <Project Path="tests/Lingran.SystemProxy.Host.Tests/Lingran.SystemProxy.Host.Tests.csproj" />
+  <Project Path="src/Lingran.SystemDns.Host/Lingran.SystemDns.Host.csproj" />
+  <Project Path="tests/Lingran.SystemDns.Host.Tests/Lingran.SystemDns.Host.Tests.csproj" />
   <Project Path="src/Lingran.Desktop.Core/Lingran.Desktop.Core.csproj" />
   <Project Path="src/Lingran.Desktop.Runtime/Lingran.Desktop.Runtime.csproj" />
   <Project Path="src/Lingran.Desktop/Lingran.Desktop.csproj" />

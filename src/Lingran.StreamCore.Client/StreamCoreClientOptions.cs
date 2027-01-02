@@ -4,7 +4,7 @@ using Lingran.StreamCore.Security;
 namespace Lingran.StreamCore.Client;
 
 /// <summary>
-/// Options for the StreamCoreV1 client (ALPN <c>ts1-streamcore/1</c>, TLS 1.3 only with explicit
+/// Options for the StreamCoreV1 client (standard ALPN <c>h3</c>, TLS 1.3 only with explicit
 /// trust roots, SNI from the configured node server name, TS1Q bearer admission inside TLS). Each
 /// proxied TCP flow gets its own connected UDP socket and independent StreamCore+TLS session; UDP
 /// exit, datagrams, FEC and implicit system trust are not supported.

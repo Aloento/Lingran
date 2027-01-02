@@ -10,8 +10,8 @@ using Lingran.TlsPortable;
 namespace Lingran.StreamCore.Security;
 
 /// <summary>
-/// TLS 1.3-only StreamCore security factories. Client and server always require TLS 1.3, ALPN
-/// ts1-streamcore/1, an authenticated TLS 1.3 connection (native SslStream or the portable pure C# backend)
+/// TLS 1.3-only StreamCore security factories. Client and server always require TLS 1.3, the standard
+/// ALPN h3, an authenticated TLS 1.3 connection (native SslStream or the portable pure C# backend)
 /// and an in-TLS TS1Q bearer admission exchange before returning a session. No plaintext or pre-TLS credential
 /// path and no TLS 1.2/1.1 fallback exists. <see cref="StreamCoreTlsClientOptions.TlsBackend"/> and
 /// <see cref="StreamCoreTlsServerOptions.TlsBackend"/> select Auto, Platform or Portable.

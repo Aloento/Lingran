@@ -31,6 +31,7 @@ public sealed class SettingsPageViewModel : PageViewModel
 {
     private readonly IClientConfigValidationService _validation;
     private readonly IConfigFileSource _files;
+    private readonly IConfigImportPlatform _importPlatform;
     private readonly WorkspaceState _workspace;
     private string _editorText = string.Empty;
     private SettingsValidationState _state = SettingsValidationState.NotValidated;
@@ -42,10 +43,20 @@ public sealed class SettingsPageViewModel : PageViewModel
     private string? _loadedRuntimeOptionsKey;
     private bool _runtimeRejected;
     private ConfigFileError? _fileError;
+    private ClientConfigValidation? _importPreview;
+    private string? _importCandidate;
+    private string? _importFileName;
+    private bool _importFromClipboard;
+    private ConfigImportSourceError? _importSourceError;
+    private (string? Name, bool IsClipboard)? _importNotice;
     private string _trustRootPath = string.Empty;
     private string _dnsTrustRootPath = string.Empty;
     private string _secretFileRoot = string.Empty;
     private string _ruleSetStorePath = string.Empty;
+    private bool _systemDnsEnabled;
+    private string _systemDnsStateDirectory = string.Empty;
+    private string _systemDnsInterface = string.Empty;
+    private string _systemDnsService = string.Empty;
     private string _invalidOptionsKey = string.Empty;
     private CarrierDocumentState? _carrierState;
     private CarrierDocumentError _carrierError = CarrierDocumentError.Empty;
@@ -63,11 +74,13 @@ public sealed class SettingsPageViewModel : PageViewModel
         IConfigFileSource files,
         WorkspaceState workspace,
         RuntimeSessionViewModel? runtime = null,
-        AppearanceState? appearance = null)
+        AppearanceState? appearance = null,
+        IConfigImportPlatform? importPlatform = null)
         : base(text)
     {
         _validation = validation ?? throw new ArgumentNullException(nameof(validation));
         _files = files ?? throw new ArgumentNullException(nameof(files));
+        _importPlatform = importPlatform ?? UnavailableConfigImportPlatform.Instance;
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _runtime = runtime;
         _appearance = appearance ?? new AppearanceState();
@@ -83,6 +96,10 @@ public sealed class SettingsPageViewModel : PageViewModel
         ClearCommand = new RelayCommand(Clear);
         RemoveFastTcpRawCommand = new RelayCommand(() => IsFastTcpRawConfigured = false);
         LoadIntoRuntimeCommand = new AsyncRelayCommand(LoadIntoRuntimeAsync, () => CanLoadIntoRuntime);
+        ImportFromFileCommand = new AsyncRelayCommand(() => ImportFromFileAsync());
+        ImportFromClipboardCommand = new AsyncRelayCommand(() => ImportFromClipboardAsync());
+        ConfirmImportCommand = new RelayCommand(ConfirmImport, () => CanConfirmImport);
+        DiscardImportCommand = new RelayCommand(DiscardImport);
         RebuildCarrierOptions();
         RefreshCarrierEditor();
         if (_runtime is not null)
@@ -99,6 +116,18 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Loads the current validated document into the real desktop runtime.</summary>
     public AsyncRelayCommand LoadIntoRuntimeCommand { get; }
+
+    /// <summary>Chooses one local JSON file, reads it with strict limits and shows a validation preview.</summary>
+    public AsyncRelayCommand ImportFromFileCommand { get; }
+
+    /// <summary>Reads clipboard text, validates it and shows an import preview without touching the editor.</summary>
+    public AsyncRelayCommand ImportFromClipboardCommand { get; }
+
+    /// <summary>Replaces the editor with the valid preview, validates it and keeps the manual editor available.</summary>
+    public RelayCommand ConfirmImportCommand { get; }
+
+    /// <summary>Discards the pending import preview and any import error.</summary>
+    public RelayCommand DiscardImportCommand { get; }
 
     /// <summary>Removes the raw FastTCP block and any fastTcpFallback value from the document.</summary>
     public RelayCommand RemoveFastTcpRawCommand { get; }
@@ -823,6 +852,69 @@ public sealed class SettingsPageViewModel : PageViewModel
         set => SetOptionPath(ref _ruleSetStorePath, value, nameof(RuleSetStorePath));
     }
 
+    /// <summary>Label for the optional system DNS takeover switch.</summary>
+    public string SystemDnsLabel => Text["settings.options.systemDns.label"];
+
+    /// <summary>Help text explaining that system DNS takeover is off by default and changes OS DNS settings.</summary>
+    public string SystemDnsHelp => Text["settings.options.systemDns.help"];
+
+    /// <summary>On-state text for the system DNS switch.</summary>
+    public string SystemDnsOnText => Text["common.enabled"];
+
+    /// <summary>Off-state text for the system DNS switch.</summary>
+    public string SystemDnsOffText => Text["common.disabled"];
+
+    /// <summary>Whether to request system DNS takeover when the next connection starts. Off by default.</summary>
+    public bool SystemDnsEnabled
+    {
+        get => _systemDnsEnabled;
+        set
+        {
+            if (!SetProperty(ref _systemDnsEnabled, value)) return;
+            OnAllPropertiesChanged();
+            LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    /// <summary>Label for the system DNS state directory.</summary>
+    public string SystemDnsStateDirectoryLabel => Text["settings.options.systemDns.stateDir.label"];
+
+    /// <summary>Help text for the system DNS state directory.</summary>
+    public string SystemDnsStateDirectoryHelp => Text["settings.options.systemDns.stateDir.help"];
+
+    /// <summary>Optional directory for the system DNS lock and recovery journal; blank uses the application-data default.</summary>
+    public string SystemDnsStateDirectory
+    {
+        get => _systemDnsStateDirectory;
+        set => SetOptionPath(ref _systemDnsStateDirectory, value, nameof(SystemDnsStateDirectory));
+    }
+
+    /// <summary>Label for the optional Windows network-interface name.</summary>
+    public string SystemDnsInterfaceLabel => Text["settings.options.systemDns.interface.label"];
+
+    /// <summary>Help text for the Windows network-interface name.</summary>
+    public string SystemDnsInterfaceHelp => Text["settings.options.systemDns.interface.help"];
+
+    /// <summary>Optional Windows interface name; blank selects the active default-route interface.</summary>
+    public string SystemDnsInterface
+    {
+        get => _systemDnsInterface;
+        set => SetOptionText(ref _systemDnsInterface, value, nameof(SystemDnsInterface));
+    }
+
+    /// <summary>Label for the required macOS network-service name.</summary>
+    public string SystemDnsServiceLabel => Text["settings.options.systemDns.service.label"];
+
+    /// <summary>Help text for the macOS network-service name.</summary>
+    public string SystemDnsServiceHelp => Text["settings.options.systemDns.service.help"];
+
+    /// <summary>macOS enabled network-service name; required for system DNS takeover on macOS.</summary>
+    public string SystemDnsService
+    {
+        get => _systemDnsService;
+        set => SetOptionText(ref _systemDnsService, value, nameof(SystemDnsService));
+    }
+
     /// <summary>Whether one or more runtime option paths are not absolute.</summary>
     public bool HasOptionsError => _invalidOptionsKey.Length > 0;
 
@@ -897,6 +989,91 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Whether a file error is visible.</summary>
     public bool HasFileError => _fileError is not null;
+
+    /// <summary>Heading of the configuration import card.</summary>
+    public string ImportTitle => Text["settings.import.title"];
+
+    /// <summary>Import card explanation covering local validation, size, UTF-8 and credential boundaries.</summary>
+    public string ImportNote => Text["settings.import.note"];
+
+    /// <summary>Label of the system file picker import action.</summary>
+    public string ImportPickFileText => Text["settings.import.pickFile"];
+
+    /// <summary>Label of the clipboard import action.</summary>
+    public string ImportPasteClipboardText => Text["settings.import.pasteClipboard"];
+
+    /// <summary>Localized title passed to the system file picker dialog.</summary>
+    public string ImportDialogTitle => Text["settings.import.pickFile"];
+
+    /// <summary>Localized JSON filter name passed to the system file picker.</summary>
+    public string ImportFileFilterName => Text["settings.file.filterName"];
+
+    /// <summary>Whether a candidate document has a validation preview.</summary>
+    public bool HasImportPreview => _importPreview is not null;
+
+    /// <summary>Whether the preview passed strict schema validation.</summary>
+    public bool ImportPreviewValid => _importPreview is { IsValid: true };
+
+    /// <summary>Whether the preview was rejected by strict schema validation.</summary>
+    public bool ImportPreviewInvalid => _importPreview is { IsValid: false };
+
+    /// <summary>Localized preview headline for the current candidate.</summary>
+    public string ImportPreviewTitle => _importPreview switch
+    {
+        { IsValid: true } => Text["settings.import.previewTitle.valid"],
+        { } preview => Text.Format("settings.import.previewTitle.invalid", preview.Diagnostics.Count),
+        _ => string.Empty,
+    };
+
+    /// <summary>Non-secret preview of the candidate document's validated summary.</summary>
+    public string ImportPreviewSummary => _importPreview is { IsValid: true, Summary: { } summary }
+        ? ConfigSummaryText.SettingsSummaryBody(Text, summary)
+        : string.Empty;
+
+    /// <summary>Source label for the current candidate (file name or clipboard).</summary>
+    public string ImportPreviewSourceText => _importPreview is null
+        ? string.Empty
+        : Text.Format("settings.import.source", CurrentImportSourceName);
+
+    /// <summary>Localized rows for the rejected candidate's fixed diagnostics.</summary>
+    public IReadOnlyList<SettingsDiagnosticRow> ImportDiagnosticRows => _importPreview is { IsValid: false } preview
+        ? preview.Diagnostics.Select(ToDiagnosticRow).ToArray()
+        : Array.Empty<SettingsDiagnosticRow>();
+
+    /// <summary>Whether the rejected candidate has diagnostics to show.</summary>
+    public bool HasImportDiagnostics => _importPreview is { IsValid: false, Diagnostics.Count: > 0 };
+
+    /// <summary>Scope and credential-boundary note shown beside the import actions.</summary>
+    public string ImportSafetyNote => Text["settings.import.safety"];
+
+    /// <summary>Confirmation button label; only enabled for a valid preview.</summary>
+    public string ImportConfirmText => Text["settings.import.confirm"];
+
+    /// <summary>Label of the discard-preview action.</summary>
+    public string ImportDiscardText => Text["settings.import.discard"];
+
+    /// <summary>Whether the confirmed import will replace the editor with the validated candidate.</summary>
+    public bool CanConfirmImport => ImportPreviewValid && _importCandidate is not null;
+
+    /// <summary>Whether an import read or input error is visible.</summary>
+    public bool HasImportError => _importSourceError is not null;
+
+    /// <summary>Localized import read or input error.</summary>
+    public string ImportErrorText => _importSourceError is { } error
+        ? ConfigImportErrorText.Describe(Text, error)
+        : string.Empty;
+
+    /// <summary>Whether the last confirmed import notice is visible.</summary>
+    public bool HasImportNotice => _importNotice is not null;
+
+    /// <summary>Localized notice shown after the editor was replaced by a confirmed import.</summary>
+    public string ImportNoticeText => _importNotice is { } notice
+        ? Text.Format("settings.import.confirmed", notice.IsClipboard ? Text["settings.import.source.clipboard"] : notice.Name ?? string.Empty)
+        : string.Empty;
+
+    private string CurrentImportSourceName => _importFromClipboard
+        ? Text["settings.import.source.clipboard"]
+        : _importFileName ?? string.Empty;
 
     /// <summary>The validation lifecycle state for tests and derived presentation.</summary>
     public SettingsValidationState State => _state;
@@ -1044,6 +1221,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         _diagnostics = Array.Empty<ConfigDiagnostic>();
         _loadedFileName = null;
         _fileError = null;
+        ResetImportState();
         NotifyValidationStateChanged();
     }
 
@@ -1090,6 +1268,145 @@ public sealed class SettingsPageViewModel : PageViewModel
         NotifyValidationStateChanged();
     }
 
+    /// <summary>Opens the platform JSON picker and shows its validation preview without touching the editor.</summary>
+    public async Task ImportFromFileAsync(CancellationToken cancellationToken = default)
+    {
+        ConfigImportDocument result;
+        try
+        {
+            result = await _importPlatform.PickJsonFileAsync(ImportDialogTitle, ImportFileFilterName, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            result = ConfigImportDocument.Fail(ConfigImportSourceError.Generic);
+        }
+
+        HandleImportDocument(result, fromClipboard: false);
+    }
+
+    /// <summary>Reads clipboard text through the platform port and shows its validation preview.</summary>
+    public async Task ImportFromClipboardAsync(CancellationToken cancellationToken = default)
+    {
+        ConfigImportDocument result;
+        try
+        {
+            result = await _importPlatform.ReadClipboardTextAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            result = ConfigImportDocument.Fail(ConfigImportSourceError.Generic);
+        }
+
+        HandleImportDocument(result, fromClipboard: true);
+    }
+
+    /// <summary>Validates candidate text with the existing strict codec and replaces the preview only; the editor stays untouched.</summary>
+    public void PreviewImportText(string? text, string? fileName = null, bool fromClipboard = false)
+    {
+        ConfigImportSourceError error = ConfigImportText.Prepare(text, out string normalized);
+        _importNotice = null;
+        _importFileName = fromClipboard ? null : fileName;
+        _importFromClipboard = fromClipboard;
+        if (error != ConfigImportSourceError.None)
+        {
+            _importSourceError = error;
+            _importPreview = null;
+            _importCandidate = null;
+            NotifyImportStateChanged();
+            return;
+        }
+
+        ClientConfigValidation preview;
+        try
+        {
+            preview = _validation.Validate(normalized);
+        }
+        catch (Exception)
+        {
+            _importSourceError = ConfigImportSourceError.Generic;
+            _importPreview = null;
+            _importCandidate = null;
+            NotifyImportStateChanged();
+            return;
+        }
+
+        _importSourceError = null;
+        _importPreview = preview;
+        _importCandidate = preview.IsValid ? normalized : null;
+        NotifyImportStateChanged();
+    }
+
+    /// <summary>Replaces the editor with the valid preview and validates it so the runtime load action can proceed.</summary>
+    public void ConfirmImport()
+    {
+        if (!CanConfirmImport || _importCandidate is null)
+        {
+            return;
+        }
+
+        string candidate = _importCandidate;
+        (string? Name, bool IsClipboard) notice = (_importFileName, _importFromClipboard);
+        ResetImportState();
+        _fileError = null;
+        EditorText = candidate;
+        Validate();
+        _importNotice = notice;
+        NotifyImportStateChanged();
+    }
+
+    /// <summary>Discards the pending preview without changing the editor content.</summary>
+    public void DiscardImport()
+    {
+        ResetImportState();
+        NotifyImportStateChanged();
+    }
+
+    private void HandleImportDocument(ConfigImportDocument result, bool fromClipboard)
+    {
+        if (!result.IsSuccess)
+        {
+            if (result.Error == ConfigImportSourceError.Cancelled)
+            {
+                return;
+            }
+
+            _importSourceError = result.Error == ConfigImportSourceError.None ? ConfigImportSourceError.Generic : result.Error;
+            _importPreview = null;
+            _importCandidate = null;
+            _importNotice = null;
+            _importFileName = null;
+            _importFromClipboard = fromClipboard;
+            NotifyImportStateChanged();
+            return;
+        }
+
+        PreviewImportText(result.Text, result.FileName, fromClipboard);
+    }
+
+    private void ResetImportState()
+    {
+        _importPreview = null;
+        _importCandidate = null;
+        _importFileName = null;
+        _importFromClipboard = false;
+        _importSourceError = null;
+        _importNotice = null;
+    }
+
+    private void NotifyImportStateChanged()
+    {
+        OnAllPropertiesChanged();
+        ConfirmImportCommand.RaiseCanExecuteChanged();
+    }
+
     private async Task LoadIntoRuntimeAsync()
     {
         if (_runtime is null || !CanLoadIntoRuntime || HasOptionsError)
@@ -1122,6 +1439,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     {
         OnAllPropertiesChanged();
         LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
+        ConfirmImportCommand.RaiseCanExecuteChanged();
     }
 
     private void OnRuntimeStateChanged()
@@ -1132,13 +1450,16 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     private void SetOptionPath(ref string field, string? value, string propertyName)
     {
-        if (!SetProperty(ref field, value ?? string.Empty, propertyName))
-        {
-            return;
-        }
-
+        if (!SetProperty(ref field, value ?? string.Empty, propertyName)) return;
         string invalid = FindInvalidOptionsKey();
         _invalidOptionsKey = invalid;
+        OnAllPropertiesChanged();
+        LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
+    }
+
+    private void SetOptionText(ref string field, string? value, string propertyName)
+    {
+        if (!SetProperty(ref field, value ?? string.Empty, propertyName)) return;
         OnAllPropertiesChanged();
         LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
     }
@@ -1149,6 +1470,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         if (invalid.Length == 0) invalid = InvalidOptionKey("dnsTrustRoot", _dnsTrustRootPath);
         if (invalid.Length == 0) invalid = InvalidOptionKey("secretFileRoot", _secretFileRoot);
         if (invalid.Length == 0) invalid = InvalidOptionKey("ruleSetStore", _ruleSetStorePath);
+        if (invalid.Length == 0) invalid = InvalidOptionKey("systemDnsStateDir", _systemDnsStateDirectory);
         return invalid;
     }
 
@@ -1178,6 +1500,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         "dnsTrustRoot" => "settings.options.dnsTrustRoot.label",
         "secretFileRoot" => "settings.options.secretFileRoot.label",
         "ruleSetStore" => "settings.options.ruleSetStore.label",
+        "systemDnsStateDir" => "settings.options.systemDns.stateDir.label",
         _ => "settings.options.title",
     };
 
@@ -1187,6 +1510,10 @@ public sealed class SettingsPageViewModel : PageViewModel
         DnsTrustRootPath = NullIfBlank(_dnsTrustRootPath),
         SecretFileRoot = NullIfBlank(_secretFileRoot),
         RuleSetStorePath = NullIfBlank(_ruleSetStorePath),
+        EnableSystemDns = _systemDnsEnabled,
+        SystemDnsStateDirectory = NullIfBlank(_systemDnsStateDirectory),
+        SystemDnsInterface = NullIfBlank(_systemDnsInterface),
+        SystemDnsService = NullIfBlank(_systemDnsService),
     };
 
     private string CurrentOptionsKey() => string.Join(
@@ -1194,7 +1521,11 @@ public sealed class SettingsPageViewModel : PageViewModel
         _trustRootPath.Trim(),
         _dnsTrustRootPath.Trim(),
         _secretFileRoot.Trim(),
-        _ruleSetStorePath.Trim());
+        _ruleSetStorePath.Trim(),
+        _systemDnsEnabled ? "1" : "0",
+        _systemDnsStateDirectory.Trim(),
+        _systemDnsInterface.Trim(),
+        _systemDnsService.Trim());
 
     private static string? NullIfBlank(string value)
     {
@@ -1568,6 +1899,23 @@ internal static class ConfigFileErrorText
         ConfigFileError.NotUtf8 => text["settings.file.error.not_utf8"],
         ConfigFileError.Unavailable => text["settings.file.error.unavailable"],
         ConfigFileError.Generic => text.Format("settings.file.error.generic", text["settings.file.error.io_error"]),
+        _ => string.Empty,
+    };
+}
+
+internal static class ConfigImportErrorText
+{
+    public static string Describe(AppLocalizer text, ConfigImportSourceError error) => error switch
+    {
+        ConfigImportSourceError.EmptyClipboard => text["settings.import.error.emptyClipboard"],
+        ConfigImportSourceError.EmptyInput => text["settings.import.error.emptyInput"],
+        ConfigImportSourceError.TooLarge => text["settings.file.error.too_large"],
+        ConfigImportSourceError.NotUtf8 => text["settings.file.error.not_utf8"],
+        ConfigImportSourceError.NotFound => text["settings.file.error.not_found"],
+        ConfigImportSourceError.AccessDenied => text["settings.file.error.access_denied"],
+        ConfigImportSourceError.IoError => text["settings.file.error.io_error"],
+        ConfigImportSourceError.Unavailable => text["settings.import.error.unavailable"],
+        ConfigImportSourceError.Generic => text["settings.import.error.generic"],
         _ => string.Empty,
     };
 }

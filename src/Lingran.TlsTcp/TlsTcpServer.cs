@@ -31,7 +31,7 @@ public sealed record TlsTcpServerStats(
 
 /// <summary>
 /// Explicit T1 server engine: a real TCP listener whose connections are authenticated by TLS 1.3 with ALPN
-/// ts1-tls-tcp/1 (through the injected <see cref="ITlsTcpStreamFactory"/>), admitted once with the existing TS1Q
+/// the standard HTTPS ALPN h2 (through the injected <see cref="ITlsTcpStreamFactory"/>), admitted once with the existing TS1Q
 /// bearer protocol inside TLS, and multiplexed with the shared <see cref="TunnelFlowMuxConnection"/>. Each admitted
 /// flow is authorized by the existing <see cref="ITcpExitAuthorizer"/> and connected by the existing
 /// <see cref="ITcpExitConnector"/> with the unchanged TcpExit request format through the shared

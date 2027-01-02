@@ -8,7 +8,7 @@ Lingran 以未签名的、自包含便携归档形式发布，支持 Windows x64
 
 | 目标 | 要求 |
 | :--- | :--- |
-| Windows x64 | Windows 10 或更高版本，x64。Windows TUN（显式 opt-in）所需的 Wintun 0.14.1 已随归档提供；TUN 需要提升权限。Windows L3 网关所需的 WinDivert 不随归档打包，须由操作者提供。 |
+| Windows x64 | Windows 10 或更高版本，x64。归档在 `cli/`、`server/`、`desktop/` 旁提供 Wintun 0.14.1、WinDivert 2.2.2（`WinDivert.dll` 与 `WinDivert64.sys`）以及 MsQuic 2.6.5。Windows TUN、raw FastTCP 与 Windows L3 网关需要提升权限（Administrator）；普通代理使用不需要提升权限。 |
 | Linux x64/arm64 | 基于 glibc 且带系统 `libssl3t64` 与 `libnuma1` 的发行版（Ubuntu 24.04 包名）。只有特权端口、TUN/L3 与 Linux `network-tuning` 需要 root。 |
 | macOS x64/arm64 | MsQuic dylib 需要 macOS 13 或更高版本；原生 L3 网关需要 macOS 14 或更高版本。 |
 | 构建主机 | .NET SDK **11.0.101**（由 `global.json` 固定）、Python **3.10+**、git 以及网络访问或已填充的 `tmp/native-supply-cache`。PowerShell 7 可选。 |
@@ -33,7 +33,16 @@ sbom.cdx.json             随包 NuGet 包的 CycloneDX SBOM
 SHA256SUMS                所有载荷文件的哈希
 ```
 
-Windows x64 归档还包含 `smoke.ps1`，它是指向 `smoke.py` 的薄 PowerShell 包装，因此同样需要 Python 3.10+。Linux 与 macOS 归档在应用本地携带固定的 MsQuic 库；Windows 携带固定的 `msquic.dll` 与 `wintun.dll`。`licenses/NuGet/INDEX.md` 与 `licenses/NuGet/<package-id>/<version>/` 保存逐包的许可声明与 SPDX 文本。
+Windows x64 归档还包含 `smoke.ps1`，它是指向 `smoke.py` 的薄 PowerShell 包装，因此同样需要 Python 3.10+。Linux 与 macOS 归档在应用本地携带固定的 MsQuic 库；Windows 在 `cli/`、`server/` 与 `desktop/` 中携带固定的 `msquic.dll`、`wintun.dll`、`WinDivert.dll` 与 `WinDivert64.sys`，并在 `licenses/` 中携带 `WinDivert-LICENSE.txt`、`WinDivert-NOTICE.txt`、`WinDivert-PROVENANCE.txt` 与 `WinDivert-SHA256SUMS`。`licenses/NuGet/INDEX.md` 与 `licenses/NuGet/<package-id>/<version>/` 保存逐包的许可声明与 SPDX 文本。
+
+### 为什么 Wintun 与 WinDivert 同时存在
+
+Wintun 与 WinDivert 服务于不同的 Windows 数据路径，不能互相替代：
+
+- **Wintun 0.14.1** 创建 TUN 虚拟网卡，用于显式 Windows TUN 模式以及 Windows 客户端/L3 隧道适配器。它只承载 Wintun 适配器上的 IP 包，不抓取任意主机流量，也不提供 NAT/转发过滤。
+- **WinDivert 2.2.2** 在不创建网卡的情况下于 Windows 网络栈下方捕获并重新注入数据包，支撑显式 raw FastTCP 客户端/服务端载体以及 Windows L3 网关/NAT 引擎。
+
+因此 Windows x64 归档在每个应用旁同时分发两者的官方未修改文件。加载任一内核驱动都需要提升的 Administrator 令牌；普通代理使用不会加载它们。WinDivert 上游为 `LGPL-3.0-only OR GPL-2.0-only` 双许可，Lingran 选择 `LGPL-3.0-only`，并在 `licenses/` 中包含逐字上游许可文本（LGPLv3、GPLv3 与 GPLv2）、署名声明、来源记录、哈希以及上游源码/书面要约说明。Wintun 0.14.1 仍按 Wintun Prebuilt Binaries License 分发。以上是已落实的许可记录，不代表已完成正式法务审查。
 
 ## 校验归档
 
@@ -83,7 +92,7 @@ python packaging/release/package_mobile.py --kind ios-simulator --app <unsigned-
 - **服务管理：** `ServerHost service install|uninstall|status` 可把服务器注册到 systemd、launchd 或 Windows 服务控制管理器；这需要提升权限，解压时不会自动执行。见[服务器配置](server.md)。
 - **系统代理：** `lingran run` 可用同意参数与日志显式应用系统代理事务；用 [CLI 参考](cli.md) 中的命令恢复或还原。
 - **Linux 网络调优：** `lingran network-tuning apply|status|restore` 只修改 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 上限（最高 32 MiB），需要 root 与 `--consent`。
-- **Raw FastTCP：** 单节点链的默认中间层，使用 `lossyWan`，端口默认为 `quicStream.port + 1`（可覆盖）。两端需设置相同的 `LINGRAN_FASTTCP_ADMISSION_KEY`，并具备 Linux TUN 加 CAP_NET_ADMIN/root，或 Windows 上操作者提供的 WinDivert 2.2.2 DLL 与提升权限（不随归档打包）。缺少前置条件时会记录清晰警告并自动回退到 StreamCore/TLS-TCP；显式 `fastTcpRaw` 覆盖、opt-out 与遗留 raw-only 模式仍然支持。
+- **Raw FastTCP：** 单节点链的默认中间层，使用 `lossyWan`，端口默认为 `quicStream.port + 1`（可覆盖）。两端需设置相同的 `LINGRAN_FASTTCP_ADMISSION_KEY`，并具备 Linux TUN 加 CAP_NET_ADMIN/root，或 Windows 上随包的 WinDivert 2.2.2 x64 DLL 与驱动及提升权限（加载时校验，可用显式 `winDivertDllPath` 覆盖位置）。缺少前置条件时会记录清晰警告并自动回退到 StreamCore/TLS-TCP；显式 `fastTcpRaw` 覆盖、opt-out 与遗留 raw-only 模式仍然支持。
 
 ## 安全与限制
 

@@ -1,0 +1,10 @@
+WinDivert 2.2.2
+===============
+WinDivert is a user-mode packet interception library for Windows by the WinDivert authors.
+Upstream project: https://github.com/basil00/WinDivert
+License: dual-licensed under LGPL-3.0-only OR GPL-2.0-only; Lingran selects LGPL-3.0-only.
+Bundled binaries: unmodified x64/WinDivert.dll and x64/WinDivert64.sys from the official WinDivert-2.2.2-A.zip release.
+The full license texts (LGPLv3, GPLv3 and GPLv2) are in licenses/WinDivert-LICENSE.txt, copied verbatim from the upstream archive.
+Corresponding source: https://github.com/basil00/WinDivert/tree/v2.2.2 (tag v2.2.2, no modifications).
+Written offer: for at least three years from distribution, the distributor will provide the complete corresponding source of the unmodified WinDivert 2.2.2 library on request through the repository or release channel from which this archive was obtained.
+See licenses/WinDivert-PROVENANCE.txt for archive hashes, file digests and deployment details.

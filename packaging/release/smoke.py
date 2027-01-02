@@ -263,8 +263,26 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
                   f"Wintun pin mismatch: {relative}")
             check(binary_kind(path) == ("pe", "x64"), f"Wintun DLL is not PE x64: {relative}")
         executable_paths |= expected_wintun
+        windivert = native.get("windivert", {})
+        check(windivert.get("version") == "2.2.2", "Windows manifest does not pin WinDivert 2.2.2")
+        check("LGPL-3.0-only" in str(windivert.get("license", "")), "manifest WinDivert license assertion is missing")
+        windivert_files = windivert.get("files", [])
+        check({entry.get("name") for entry in windivert_files} == {"WinDivert.dll", "WinDivert64.sys"},
+              "manifest WinDivert file set is incomplete")
+        expected_windivert = {f"{app['id']}/{entry['name']}" for app in apps for entry in windivert_files}
+        check(set(windivert.get("deliveredPaths", [])) == expected_windivert,
+              "manifest WinDivert deliveredPaths is incomplete")
+        windivert_by_name = {entry["name"]: entry for entry in windivert_files}
+        for relative in sorted(expected_windivert):
+            path = resolve_path(bundle, relative)
+            entry = windivert_by_name[relative.rsplit("/", 1)[-1]]
+            check(path.stat().st_size == entry["bytes"] and sha256_file(path) == entry["sha256"],
+                  f"WinDivert pin mismatch: {relative}")
+            check(binary_kind(path) == ("pe", "x64"), f"WinDivert binary is not PE x64: {relative}")
+        executable_paths |= expected_windivert
     else:
         check("wintun" not in native, "non-Windows manifest should not declare a Windows-only Wintun asset")
+        check("windivert" not in native, "non-Windows manifest should not declare a Windows-only WinDivert asset")
 
     licenses = manifest.get("licenses", [])
     check(len(licenses) >= 5, "manifest has too few license files")
@@ -274,6 +292,16 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     required_licenses = {"licenses/Lingran-LICENSE.txt", "licenses/THIRD-PARTY-NOTICES.md",
                          "licenses/MsQuic-LICENSE.txt", "licenses/OpenSSL-LICENSE.txt"}
     check(required_licenses <= set(licenses), "bundle is missing required license notices")
+    if rid.startswith("win-"):
+        windivert_licenses = {"licenses/WinDivert-LICENSE.txt", "licenses/WinDivert-NOTICE.txt",
+                              "licenses/WinDivert-PROVENANCE.txt", "licenses/WinDivert-SHA256SUMS"}
+        check(windivert_licenses <= set(licenses), "bundle is missing required WinDivert license or provenance files")
+        license_text = resolve_path(bundle, "licenses/WinDivert-LICENSE.txt").read_text(encoding="utf-8")
+        check("GNU LESSER GENERAL PUBLIC LICENSE" in license_text and "GNU GENERAL PUBLIC LICENSE" in license_text,
+              "WinDivert license text is incomplete")
+        notice_text = resolve_path(bundle, "licenses/WinDivert-NOTICE.txt").read_text(encoding="utf-8")
+        check("LGPL-3.0-only" in notice_text and "source" in notice_text.lower(),
+              "WinDivert notice is missing the selected license or source offer")
     check("licenses/NuGet/INDEX.md" in licenses, "bundle is missing the NuGet license index")
     nuget_license_files = [relative for relative in licenses if relative.startswith("licenses/NuGet/")]
     check(len(nuget_license_files) > 1, "bundle has no collected NuGet license texts")
@@ -383,6 +411,12 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
         wintun_refs = [ref for ref in components if ref.startswith("native:wintun:")]
         check(len(wintun_refs) == 1 and components[wintun_refs[0]].get("version") == "0.14.1", "SBOM lacks pinned Wintun component")
         expected_native_refs.update(wintun_refs)
+        windivert_refs = [ref for ref in components if ref.startswith("native:windivert:")]
+        check(len(windivert_refs) == 1 and components[windivert_refs[0]].get("version") == "2.2.2",
+              "SBOM lacks pinned WinDivert component")
+        check("LGPL-3.0-only" in json.dumps(components[windivert_refs[0]].get("licenses", [])),
+              "SBOM WinDivert component lacks the selected license assertion")
+        expected_native_refs.update(windivert_refs)
     dependency_entries = {entry.get("ref"): entry for entry in sbom.get("dependencies", [])}
     check(set(dependency_entries) == set(components) | {root_ref}, "SBOM dependency graph does not cover every component")
     root_dependencies = set(dependency_entries[root_ref].get("dependsOn", []))
@@ -958,7 +992,7 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
                                       "ServerHost serve", 30)
         check("carrier: StreamCoreV1" in server_text, "ServerHost did not report the StreamCoreV1 carrier")
         check("profile: streamCoreV1" in server_text, "ServerHost did not report profile: streamCoreV1")
-        check("alpn=ts1-streamcore/1" in server_text, "ServerHost did not report the ts1-streamcore/1 ALPN")
+        check("alpn=h3" in server_text, "ServerHost did not report the h3 ALPN")
         check("tls=TLS 1.3" in server_text, "ServerHost did not report TLS 1.3 for StreamCoreV1")
         quic_port = parse_streamcore_port(server_text)
         client_config["nodes"][0]["endpoint"] = f"https://127.0.0.1:{quic_port}/"

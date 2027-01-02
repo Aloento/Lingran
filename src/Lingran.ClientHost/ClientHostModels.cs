@@ -58,7 +58,7 @@ public sealed class ClientHostOptions
     /// Optional caller-owned resolver for explicit domain targets on TCP CONNECT and UDP ASSOCIATE entries.
     /// Null keeps all domain targets denied: the client host never creates, discovers or disposes a resolver and
     /// never falls back to an operating-system lookup. SOCKS5 UDP ASSOCIATE is accepted only when an injected
-    /// direct exit explicitly advertises UDP DATAGRAM support.
+    /// direct exit explicitly advertises native UDP datagram support.
     /// </summary>
     public IClientHostDomainResolver? DomainResolver { get; init; }
     public TimeSpan FlowEstablishTimeout { get; init; } = TimeSpan.FromSeconds(10);
@@ -127,10 +127,10 @@ public interface IClientHostDirectTcpExitProbe
 /// </summary>
 public interface IClientHostDirectUdpExit
 {
-    /// <summary>True only when this direct exit is configured to offer UDP DATAGRAM support.</summary>
+    /// <summary>True only when this direct exit is configured to offer native UDP datagram support.</summary>
     bool IsUdpEnabled { get; }
 
-    /// <summary>Opens one UDP association; fails closed as Unavailable when DATAGRAM was not negotiated.</summary>
+    /// <summary>Opens one UDP association; fails closed as Unavailable when native UDP is not available on this exit.</summary>
     ValueTask<IEntryUdpFlow> OpenUdpExitAsync(UdpExitRequest request, CancellationToken cancellationToken = default);
 }
 

@@ -5,7 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// Default T1 TLS backend using the platform <see cref="SslStream"/> with TLS 1.3 only and ALPN ts1-tls-tcp/1.
+/// Default T1 TLS backend using the platform <see cref="SslStream"/> with TLS 1.3 only and the standard HTTPS ALPN h2.
 /// This requires a platform Schannel/OpenSSL that actually implements TLS 1.3 (for example Windows 11 /
 /// Server 2022+ or a modern OpenSSL); hosts that cannot negotiate TLS 1.3 fail closed here and can inject a
 /// portable TLS 1.3 factory instead. TLS 1.2 is never attempted.
@@ -35,7 +35,7 @@ public sealed class SslTcpStreamFactory : ITlsTcpStreamFactory
             if (ssl.SslProtocol != SslProtocols.Tls13)
                 throw new TlsTcpAuthenticationException("tls.version_rejected", "The T1 TLS peer did not negotiate TLS 1.3.");
             if (ssl.NegotiatedApplicationProtocol != TlsTcpProtocol.ApplicationProtocol)
-                throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "The T1 TLS peer did not negotiate ALPN ts1-tls-tcp/1.");
+                throw new TlsTcpAuthenticationException("tls.alpn_mismatch", $"The TLS-TCP peer did not negotiate ALPN {TlsTcpProtocol.Alpn}.");
             return ssl;
         }
         catch (OperationCanceledException)
@@ -81,7 +81,7 @@ public sealed class SslTcpStreamFactory : ITlsTcpStreamFactory
             if (ssl.SslProtocol != SslProtocols.Tls13)
                 throw new TlsTcpAuthenticationException("tls.version_rejected", "The T1 TLS peer did not negotiate TLS 1.3.");
             if (ssl.NegotiatedApplicationProtocol != TlsTcpProtocol.ApplicationProtocol)
-                throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "The T1 TLS peer did not negotiate ALPN ts1-tls-tcp/1.");
+                throw new TlsTcpAuthenticationException("tls.alpn_mismatch", $"The TLS-TCP peer did not negotiate ALPN {TlsTcpProtocol.Alpn}.");
             return ssl;
         }
         catch (OperationCanceledException)

@@ -2,11 +2,11 @@ using System.Net;
 
 namespace Lingran.Exit;
 
-/// <summary>Details supplied to a UDP exit destination authorizer. Denial is the default.</summary>
+/// <summary>Details supplied to a UDP exit destination authorizer. Denial is the default; the server passes the authenticated association open request.</summary>
 public sealed record UdpExitAuthorizationContext
 {
-    /// <summary>Creates an authorization context for one decoded OPEN message.</summary>
-    /// <param name="flowId">The carrier flow identifier supplied by a future datagram exit transport.</param>
+    /// <summary>Creates an authorization context for one decoded UDP association open request.</summary>
+    /// <param name="flowId">The carrier flow identifier supplied by the native UDP association transport.</param>
     /// <param name="request">The decoded numeric UDP destination.</param>
     public UdpExitAuthorizationContext(uint flowId, UdpExitRequest request)
     {

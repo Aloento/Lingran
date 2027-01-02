@@ -21,6 +21,8 @@ internal sealed class StreamCoreServerSettings
     internal required BearerTokenService Authenticator { get; init; }
     internal required ITcpExitAuthorizer Authorizer { get; init; }
     internal required ITcpExitConnector Connector { get; init; }
+    internal IUdpExitAuthorizer UdpAuthorizer { get; init; } = DenyAllUdpExitAuthorizer.Instance;
+    internal IUdpExitConnector? UdpConnector { get; init; }
     internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
@@ -47,7 +49,7 @@ internal sealed record StreamCoreConfiguredSettings(
 internal static class StreamCoreServerConfiguration
 {
     internal const string CarrierName = "StreamCoreV1";
-    internal const string AlpnText = "ts1-streamcore/1";
+    internal const string AlpnText = StreamCoreTlsProtocol.AlpnText;
     internal const int MaxSessions = 1024;
 
     internal static async Task<StreamCoreConfiguredSettings> CreateAsync(
@@ -200,6 +202,8 @@ internal static class StreamCoreServerConfiguration
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(relaySocketBufferBytes),
+                UdpAuthorizer = new UdpExitAllowlistAuthorizer(configured.Allow),
+                UdpConnector = new SocketUdpExitConnector(),
                 ProtocolConfig = protocolConfig,
                 TlsBackend = tlsBackend,
             };
