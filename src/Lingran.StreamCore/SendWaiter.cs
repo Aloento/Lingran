@@ -23,6 +23,7 @@ internal sealed class SendWaiter : IDisposable
     private readonly IntPtr _timer;
     private readonly IntPtr[] _handles;
     private readonly object _gate = new();
+    private readonly bool _coalesce;
     private bool _pending;
     private bool _waiting;
     private bool _disposed;
@@ -30,6 +31,8 @@ internal sealed class SendWaiter : IDisposable
 
     public SendWaiter()
     {
+        // Diagnostic A/B switch: =0 restores an unconditional kernel event Set while keeping the same binary.
+        _coalesce = !string.Equals(Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_SENDWAITER_COALESCE"), "0", StringComparison.Ordinal);
         if (OperatingSystem.IsWindows())
         {
             try
@@ -53,7 +56,7 @@ internal sealed class SendWaiter : IDisposable
             _pending = true;
             // Wake the kernel event only when the send loop is actually sleeping. Signals while it is draining
             // work coalesce in _pending and are consumed without a futex/event syscall.
-            if (_waiting) _signal.Set();
+            if (_waiting || !_coalesce) _signal.Set();
         }
     }
 
