@@ -82,6 +82,11 @@ internal sealed class FateRateController : IRateController
     private long _lossIgnoreUntilUs;
     private double _bestDeliveredBps;
     private const int HistoryCapacity = 512;
+    private const double ColdStartBoostTargetBps = 100_000_000.0;
+    private const long ColdStartBoostMaxRttUs = 150_000L;
+    private const double ColdStartBoostMinDeliveryRatio = 0.90;
+    private const double ColdStartBoostMaxLoss = 0.08;
+    private bool _coldStartBoostUsed;
     private readonly long[] _historyTimes = new long[HistoryCapacity];
     private readonly uint[] _historyPackets = new uint[HistoryCapacity];
     private int _historyHead;
@@ -468,6 +473,49 @@ internal sealed class FateRateController : IRateController
                     EnterDrain(_drainMinRounds, _drainMaxRounds);
                     break;
                 }
+                // A moderate-RTT (up to the gate), low-to-moderate random-loss path that delivered the initial
+                // probe at close to its pacing after loss compensation can try the bounded 100 Mbps cold-start
+                // target once. Above-gate RTT paths, high-loss paths (above ColdStartBoostMaxLoss, including
+                // 20% loss), and links already showing RTT inflation keep the conservative 50 Mbps Startup and
+                // its bounded growth; later post-boost delivery/RTT guards still decide Cruise versus Drain.
+                bool coldStartPathHealthy = !IsRttInflated()
+                    && _srttUs > 0 && _srttUs <= ColdStartBoostMaxRttUs
+                    && _latestRttUs > 0 && _latestRttUs <= ColdStartBoostMaxRttUs;
+                if (!_coldStartBoostUsed
+                    && coldStartPathHealthy
+                    && startupSaturationReference >= PacingRateBps * ColdStartBoostMinDeliveryRatio
+                    && HighLoss <= ColdStartBoostMaxLoss
+                    && PacingRateBps < ColdStartBoostTargetBps)
+                {
+                    _coldStartBoostUsed = true;
+                    _startupPreviousReferenceBps = startupSaturationReference;
+                    PacingRateBps = ColdStartBoostTargetBps;
+                    _startupPhaseStartUs = nowUs;
+                    _startupFreshDeliveredMaxBps = 0;
+                    _startupHoldUntilUs = nowUs + Math.Max(_roundUs, (long)(_srttUs * 1.10) + 10_000);
+                    LastTransitionReason = "startup-cold-boost";
+                    break;
+                }
+                if (_coldStartBoostUsed && PacingRateBps >= ColdStartBoostTargetBps)
+                {
+                    // A delay spike after the boost, or a fresh delivery that fails to fill the boosted rate,
+                    // must not hand over to Cruise and must never take the normal 1.5x Startup growth to 150 Mbps.
+                    if (coldStartPathHealthy && startupSaturationReference >= PacingRateBps * _startupSaturationRatio)
+                    {
+                        State = RateControlState.Cruise;
+                        LastTransitionReason = "cruise-cold-boost";
+                        _stateRounds = 0;
+                        _cruiseRoundsSinceProbe = 0;
+                        _rttCongestedRounds = 0;
+                        PacingRateBps = CruiseRateBps();
+                    }
+                    else
+                    {
+                        LastTransitionReason = "drain-startup-boost-rtt";
+                        EnterDrain(_drainMinRounds, _drainMaxRounds);
+                    }
+                    break;
+                }
                 // On a high-RTT path the fresh-delivery interval is hundreds of ms. Letting Startup jump from
                 // 75 to 150 Mbps and hold that rate for a full fresh window built >1.5 MiB of excess queue in a
                 // shallow 1 MiB bottleneck, causing queue loss, inflated adaptive parity and head-of-line stalls.
@@ -620,7 +668,9 @@ internal sealed class FateRateController : IRateController
         _startupHoldUntilUs = 0;
         _startupPreviousReferenceBps = 0;
         _rttCongestedRounds = 0;
-        PacingRateBps = DrainRateBps();
+        PacingRateBps = DeliveredRateMaxBps > 0
+            ? DrainRateBps()
+            : Math.Max(PacingRateBps * _drainGain, _floorBps);
     }
 
     private double CruiseRateBps()
@@ -651,7 +701,12 @@ internal sealed class FateRateController : IRateController
 
     private double DrainRateBps()
     {
-        if (DeliveredRateMaxBps <= 0) return Math.Max(PacingRateBps * _drainGain, _floorBps);
+        // Before the first delivery estimate exists, apply the drain discount once when entering Drain and then
+        // hold that rate. Re-applying it every round compounded 0.8^N down to the floor during a long RTT stall,
+        // so a flow that briefly overshot a low-capacity link took seconds to climb back through Cruise probes.
+        // If the filter already has an estimate, DrainRateBps returns the same fixed estimate-based target each
+        // round (it does not compound), so holding is consistent with the estimated-drain path.
+        if (DeliveredRateMaxBps <= 0) return Math.Max(PacingRateBps, _floorBps);
         return Math.Max(DeliveredRateMaxBps * _drainGain, _floorBps);
     }
 }
