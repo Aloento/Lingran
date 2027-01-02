@@ -19,6 +19,25 @@ namespace Lingran.StreamCore.Security;
 public static class StreamCoreTlsSecurity
 {
     /// <summary>
+    /// Resolves the StreamCore cookie-handshake options used by <see cref="CreateClientAsync(Socket, StreamCoreTlsClientOptions, CancellationToken)"/>
+    /// and its arbitrary-transport overload. Explicit <see cref="StreamCoreTlsClientOptions.HandshakeOptions"/> win
+    /// unchanged. When they are null, the handshake deadline is derived from
+    /// <see cref="StreamCoreTlsClientOptions.HandshakeTimeout"/> (bounded to the 10 ms..120 s range accepted by
+    /// <see cref="StreamCoreHandshakeOptions"/>, finishing just inside the outer deadline) and the retransmission
+    /// cadence is 5..50 ms, so packet loss is retried across the full configured budget instead of a fixed 2 s/50 ms.
+    /// </summary>
+    internal static StreamCoreHandshakeOptions ResolveHandshakeOptions(StreamCoreTlsClientOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.HandshakeOptions is { } configured) return configured;
+        long totalMs = (long)Math.Ceiling(options.HandshakeTimeout.TotalMilliseconds);
+        const int DeadlineMarginMs = 25;
+        int timeoutMs = totalMs <= 10 ? 10 : (int)Math.Clamp(totalMs - DeadlineMarginMs, 10, 120_000);
+        int retransmitMs = (int)Math.Clamp(totalMs / 4, 5, 50);
+        return new StreamCoreHandshakeOptions { HandshakeTimeoutMs = timeoutMs, RetransmitMs = retransmitMs };
+    }
+
+    /// <summary>
     /// Creates a client session over an already-connected UDP socket: StreamCore cookie handshake,
     /// StreamCoreDuplexSession creation, TLS 1.3 client authentication with explicit roots/SNI/ALPN, then StreamCore admission.
     /// After argument/options validation, ownership of <paramref name="connectedUdpSocket"/> is transferred to this call;
@@ -42,7 +61,7 @@ public static class StreamCoreTlsSecurity
                 streamCoreCts.CancelAfter(options.HandshakeTimeout);
                 try
                 {
-                    context = await StreamCoreHandshake.ConnectAsync(connectedUdpSocket, options.HandshakeOptions, streamCoreCts.Token).ConfigureAwait(false);
+                    context = await StreamCoreHandshake.ConnectAsync(connectedUdpSocket, ResolveHandshakeOptions(options), streamCoreCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -112,7 +131,7 @@ public static class StreamCoreTlsSecurity
                 streamCoreCts.CancelAfter(options.HandshakeTimeout);
                 try
                 {
-                    context = await StreamCoreHandshake.ConnectAsync(transport, options.HandshakeOptions, streamCoreCts.Token).ConfigureAwait(false);
+                    context = await StreamCoreHandshake.ConnectAsync(transport, ResolveHandshakeOptions(options), streamCoreCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {

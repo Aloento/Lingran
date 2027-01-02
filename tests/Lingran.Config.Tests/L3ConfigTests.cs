@@ -173,7 +173,10 @@ public sealed class L3ConfigTests
         Check(valid with { L3 = l3 with { Allow = [tcp] } }, ConfigErrorCodes.L3PortsRequired, "$.l3.allow[0].ports");
         Check(valid with { L3 = l3 with { Allow = [tcp with { AnyPorts = true, Ports = [443] }] } }, ConfigErrorCodes.OptionNotAllowed, "$.l3.allow[0].ports");
         Check(valid with { L3 = l3 with { Allow = [l3.Allow[2] with { Ports = [1] }] } }, ConfigErrorCodes.OptionNotAllowed, "$.l3.allow[0].ports");
+        Check(valid with { L3 = l3 with { Allow = [l3.Allow[2] with { AnyPorts = true }] } }, ConfigErrorCodes.OptionNotAllowed, "$.l3.allow[0].anyPorts");
+        Check(valid with { L3 = l3 with { Allow = [l3.Allow[2] with { AnyPorts = true, Ports = [1] }] } }, ConfigErrorCodes.OptionNotAllowed, "$.l3.allow[0].ports");
         Check(valid with { L3 = l3 with { Allow = [tcp with { Protocols = ["bad"] }] } }, ConfigErrorCodes.InvalidEnum, "$.l3.allow[0].protocols[0]");
+        Assert.Empty(ConfigValidator.Validate(valid with { L3 = l3 with { Allow = [tcp with { Protocols = ["tcp", "icmp"], AnyPorts = true }] } }));
     }
 
     [Fact]

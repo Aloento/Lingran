@@ -18,10 +18,15 @@ public sealed class StreamCoreTlsClientOptions
     /// <summary>Optional StreamCore protocol configuration passed to the duplex session.</summary>
     public ProtocolConfig? ProtocolConfig { get; init; }
 
-    /// <summary>Optional StreamCore cookie-handshake options passed to <see cref="StreamCoreHandshake.ConnectAsync"/>.</summary>
+    /// <summary>Optional StreamCore cookie-handshake options passed to <see cref="StreamCoreHandshake.ConnectAsync"/>.
+    /// When null, the cookie-handshake deadline is derived from <see cref="HandshakeTimeout"/> (bounded to the
+    /// 10 ms..120 s range accepted by <see cref="StreamCoreHandshakeOptions"/> and finishing just inside the outer
+    /// deadline) with a 5..50 ms retransmission cadence; set this property to override that derivation explicitly.</summary>
     public StreamCoreHandshakeOptions? HandshakeOptions { get; init; }
 
-    /// <summary>Deadline for the StreamCore cookie handshake and, separately, for the TLS 1.3 handshake. Default 10 seconds.</summary>
+    /// <summary>Deadline for the StreamCore cookie handshake and, separately, for the TLS 1.3 handshake. Default 10 seconds.
+    /// When <see cref="HandshakeOptions"/> is null, the cookie handshake retransmits for the derived deadline (at most
+    /// 120 seconds, the maximum accepted by <see cref="StreamCoreHandshakeOptions"/>) instead of a fixed 2 second window.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Deadline for the StreamCore admission request/response admission exchange inside TLS. Default 10 seconds.</summary>

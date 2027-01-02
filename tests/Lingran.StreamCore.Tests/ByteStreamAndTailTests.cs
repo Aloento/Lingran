@@ -297,4 +297,107 @@ public sealed class ByteStreamAndTailTests
         Assert.Equal(8, fullSender.ParityPacketsSent);
         Assert.Equal(fullPayload.Length, fullReceiver.DeliveredAppBytes);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EnableReportAuthentication_KeepsFullBaseParityForUnsealedPreAuthTail(bool drainIntoPendingBeforeEnable)
+    {
+        ProtocolConfig gated = TestSupport.DirectConfig(symbolBytes: 1400, symbolCount: 64, baseRows: 8, extraRows: 8, tailFlushMs: 1,
+            adaptiveParity: true, adaptiveInitialLossEstimate: 0.05, adaptiveBlockFailureTarget: 0.02, adaptiveMidLossMaxBaseRows: 20,
+            adaptivePartialBlockParityScaling: true);
+        Assert.Equal(8, gated.InitialBaseParityRows);
+        StreamCoreSessionId id = StreamCoreSessionId.CreateRandom();
+        var sendRing = new ByteRingBuffer(gated.MaxSendBufferBytes);
+        var receiveRing = new ByteRingBuffer(gated.MaxReceiveBufferBytes);
+        var reportAuth = new ReportAuthentication();
+        var sender = new StreamSender(gated, sendRing, RateControllerFactory.Create(gated),
+            new StreamCoreSessionContext(id, StreamCoreRole.Initiator), reportAuth, reportAuthenticationPending: true);
+        var receiver = new StreamReceiver(gated, receiveRing, new StreamCoreSessionContext(id, StreamCoreRole.Responder));
+        byte[] nonceTail = TestSupport.MakePattern(41, 32);
+        sendRing.Write(nonceTail);
+        if (drainIntoPendingBeforeEnable)
+        {
+            // The sender collected the tail but the 1 ms tail timer has not sealed it yet.
+            TestSupport.PumpOnce(sender, receiver, gated, 0, deliverReports: false);
+            Assert.Equal(0u, sender.SealedBlocks);
+            Assert.Equal(nonceTail.Length, sender.PendingBufferedBytes);
+        }
+        sender.EnableReportAuthentication(Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray());
+        Assert.True(reportAuth.IsEnabled);
+        TestSupport.PumpOnce(sender, receiver, gated, 5_000, deliverReports: false);
+        TestSupport.PumpOnce(sender, receiver, gated, 6_000, deliverReports: false);
+        Assert.Equal(1u, sender.SealedBlocks);
+        Assert.Equal(1, sender.BlocksSealedPartial);
+        // 1 data symbol would scale to ceil(8 * 1 / 64) = 1 parity row, but the pre-auth tail queued before/at key
+        // installation must keep all 8 rows until an authenticated REPORT actually enables HARQ recovery.
+        Assert.Equal(8, sender.ParityPacketsSent);
+        Assert.Equal(nonceTail.Length, receiver.DeliveredAppBytes);
+        Assert.Equal(0, sender.ReportsReceived);
+    }
+
+    [Fact]
+    public void ReportAuthenticationGatedSender_ResumesPartialParityScalingOnlyAfterAuthenticatedReport()
+    {
+        ProtocolConfig gated = TestSupport.DirectConfig(symbolBytes: 1400, symbolCount: 64, baseRows: 8, extraRows: 8, tailFlushMs: 1,
+            adaptiveParity: true, adaptiveInitialLossEstimate: 0.05, adaptiveBlockFailureTarget: 0.02, adaptiveMidLossMaxBaseRows: 20,
+            adaptivePartialBlockParityScaling: true);
+        Assert.Equal(8, gated.InitialBaseParityRows);
+        byte[] key = Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray();
+        StreamCoreSessionId id = StreamCoreSessionId.CreateRandom();
+        var sendRing = new ByteRingBuffer(gated.MaxSendBufferBytes);
+        var receiveRing = new ByteRingBuffer(gated.MaxReceiveBufferBytes);
+        var reportAuth = new ReportAuthentication();
+        var sender = new StreamSender(gated, sendRing, RateControllerFactory.Create(gated),
+            new StreamCoreSessionContext(id, StreamCoreRole.Initiator), reportAuth, reportAuthenticationPending: true);
+        var receiver = new StreamReceiver(gated, receiveRing, new StreamCoreSessionContext(id, StreamCoreRole.Responder));
+
+        byte[] bootstrapPayload = TestSupport.MakePattern(41, 10 * 1400);
+        sendRing.Write(bootstrapPayload);
+        TestSupport.PumpOnce(sender, receiver, gated, 0, deliverReports: false);
+        TestSupport.PumpOnce(sender, receiver, gated, 5_000, deliverReports: false);
+        Assert.Equal(1u, sender.SealedBlocks);
+        Assert.Equal(1, sender.BlocksSealedPartial);
+        // 10 data symbols will scale to ceil(8 * 10 / 64) = 2 rows after authentication; while pending, 8 rows.
+        Assert.Equal(8, sender.ParityPacketsSent);
+        Assert.Equal(bootstrapPayload.Length, receiver.DeliveredAppBytes);
+        Assert.False(reportAuth.IsEnabled);
+
+        sender.EnableReportAuthentication(key);
+        Assert.True(reportAuth.IsEnabled);
+        // A partial block sealed after local key installation but before any authenticated peer REPORT still keeps
+        // full base parity: the peer's post-TLS nonce/tail may be in exactly this situation.
+        byte[] postEnablePayload = TestSupport.MakePattern(43, 10 * 1400);
+        sendRing.Write(postEnablePayload);
+        TestSupport.PumpOnce(sender, receiver, gated, 10_000, deliverReports: false);
+        TestSupport.PumpOnce(sender, receiver, gated, 15_000, deliverReports: false);
+        Assert.Equal(2u, sender.SealedBlocks);
+        Assert.Equal(16, sender.ParityPacketsSent);
+        Assert.Equal(bootstrapPayload.Length + postEnablePayload.Length, receiver.DeliveredAppBytes);
+
+        // A tampered authenticated report must not lift the protection.
+        byte[] report = new byte[StreamCoreWire.ReportLength(gated.MaxReportEntries) + StreamCoreWire.ReportAuthTagBytes];
+        int reportLen = receiver.BuildReport(report);
+        ReportAuthentication.SignReport(report, reportLen, key);
+        int signedLength = reportLen + StreamCoreWire.ReportAuthTagBytes;
+        int tagOffset = signedLength - 1;
+        byte savedTag = report[tagOffset];
+        report[tagOffset] ^= 0x01;
+        sender.ProcessReport(16_000, report.AsSpan(0, signedLength));
+        Assert.Equal(0, sender.ReportsReceived);
+        Assert.Equal(1, sender.ReportAuthenticationFailures);
+        report[tagOffset] = savedTag;
+        sender.ProcessReport(16_001, report.AsSpan(0, signedLength));
+        Assert.Equal(1, sender.ReportsReceived);
+        // The earlier tampered attempt stays counted; the valid frame adds no new authentication failure.
+        Assert.Equal(1, sender.ReportAuthenticationFailures);
+
+        byte[] regularPayload = TestSupport.MakePattern(45, 10 * 1400);
+        sendRing.Write(regularPayload);
+        TestSupport.PumpOnce(sender, receiver, gated, 20_000, deliverReports: false);
+        TestSupport.PumpOnce(sender, receiver, gated, 25_000, deliverReports: false);
+        Assert.Equal(3u, sender.SealedBlocks);
+        Assert.Equal(18, sender.ParityPacketsSent);
+        Assert.Equal(bootstrapPayload.Length + postEnablePayload.Length + regularPayload.Length, receiver.DeliveredAppBytes);
+    }
 }

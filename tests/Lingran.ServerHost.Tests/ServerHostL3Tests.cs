@@ -258,6 +258,32 @@ public sealed class ServerHostL3Tests
     }
 
     [Fact]
+    public async Task L3_server_mapping_rejects_anyPorts_on_icmp_only_rule()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        ServerL3Config l3 = config.L3! with
+        {
+            EgressInterface = "en0",
+            Allow = [config.L3!.Allow[2] with { AnyPorts = true }],
+        };
+        var options = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            L3MacOsGatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy),
+        };
+
+        L3ServerConfiguredOptions mapped = await L3ServerConfiguration.CreateAsync(config with { L3 = l3 }, options);
+
+        Assert.False(mapped.Succeeded);
+        HostDiagnostic diagnostic = Assert.Single(mapped.Diagnostics);
+        Assert.Equal(HostErrorCodes.L3OptionsInvalid, diagnostic.Code);
+        Assert.Equal("$.l3.allow", diagnostic.Path);
+        Assert.Contains("anyPorts", diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task L3_macos_gateway_factory_maps_platform_options_and_check_config_does_not_construct_backend()
     {
         using var workspace = new TestDirectory();

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
+using System.Collections.Concurrent;
 using Lingran.ClientHost;
 using Lingran.Entry;
 using Lingran.Exit;
@@ -19,7 +20,7 @@ namespace Lingran.StreamCore.Client;
 /// unreliable LRUD datagrams with per-direction keys for payload, never a reliable ordered flow.
 /// It never falls back to plaintext, TLS 1.2 or a different carrier.
 /// </summary>
-public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectTcpExitProbe, IClientHostDirectUdpExit
+public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectTcpExitProbe, IClientHostDirectUdpExit, IClientHostQualityTelemetry
 {
     private readonly string _nodeId;
     private readonly Uri _endpoint;
@@ -35,6 +36,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     private int _started;
     private int _disposed;
     private int _closing;
+    private readonly ConcurrentDictionary<StreamCoreTcpFlow, byte> _activeFlows = new();
 
     /// <summary>Creates a session for one node. No network I/O happens until <see cref="StartAsync"/>.</summary>
     public StreamCoreExitSession(string nodeId, Uri endpoint, string serverName, LingranCredential credential, StreamCoreClientOptions options)
@@ -325,7 +327,8 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                         await DisposeQuietlyAsync(failed).ConfigureAwait(false);
                         throw StreamCoreExitErrors.Map(status);
                     }
-                    var flow = new StreamCoreTcpFlow(session);
+                    var flow = new StreamCoreTcpFlow(session, this);
+                    _activeFlows.TryAdd(flow, 0);
                     session = null;
                     Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(address, _endpoint.Port));
                     return flow;
@@ -650,6 +653,28 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
         try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
     }
 
+    /// <summary>
+    /// Aggregates the real StreamCore runtime stats of the active flows for the opt-in quality monitor.
+    /// No active flow means no fresh telemetry (returns false) so the composite safely skips quality decisions.
+    /// </summary>
+    public bool TryGetQualitySample(out ClientHostCarrierQualitySample sample)
+    {
+        var stats = new List<StreamCoreSessionStats>();
+        foreach (StreamCoreTcpFlow flow in _activeFlows.Keys)
+        {
+            if (flow.TryGetStreamCoreStats(out StreamCoreSessionStats? current) && current is not null)
+                stats.Add(current);
+        }
+        if (StreamCoreQualityTelemetry.TryAggregate(stats, out sample)) return true;
+        sample = default;
+        return false;
+    }
+
+    internal void UnregisterFlow(StreamCoreTcpFlow flow)
+    {
+        _activeFlows.TryRemove(flow, out _);
+    }
+
     private void StateSet(ClientRuntimeState state)
     {
         if (Volatile.Read(ref _closing) != 0
@@ -663,10 +688,30 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
 internal sealed class StreamCoreTcpFlow : IEntryTcpFlow
 {
     private readonly StreamCoreTlsSession _session;
+    private readonly StreamCoreExitSession? _owner;
     private int _disposed;
     private int _writeCompleted;
 
-    internal StreamCoreTcpFlow(StreamCoreTlsSession session) => _session = session;
+    internal StreamCoreTcpFlow(StreamCoreTlsSession session, StreamCoreExitSession? owner = null)
+    {
+        _session = session;
+        _owner = owner;
+    }
+
+    /// <summary>Point-in-time real StreamCore stats for this flow; false once the session is disposed.</summary>
+    internal bool TryGetStreamCoreStats(out StreamCoreSessionStats? stats)
+    {
+        try
+        {
+            stats = _session.GetStreamCoreStats();
+            return stats is not null;
+        }
+        catch (ObjectDisposedException)
+        {
+            stats = null;
+            return false;
+        }
+    }
 
     public async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken = default)
     {
@@ -701,6 +746,7 @@ internal sealed class StreamCoreTcpFlow : IEntryTcpFlow
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _owner?.UnregisterFlow(this);
         try { await _session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
     }
 }

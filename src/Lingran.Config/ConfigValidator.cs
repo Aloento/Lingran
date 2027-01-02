@@ -143,6 +143,7 @@ public static class ConfigValidator
             }
             var portCount = Count(rule.Ports);
             if (portCount > 0 && !tcpOrUdp) bag.Add(ConfigErrorCodes.OptionNotAllowed, rulePath + ".ports");
+            if (rule.AnyPorts && !tcpOrUdp) bag.Add(ConfigErrorCodes.OptionNotAllowed, rulePath + ".anyPorts");
             if (rule.AnyPorts && portCount > 0) bag.Add(ConfigErrorCodes.OptionNotAllowed, rulePath + ".ports");
             if (tcpOrUdp && !rule.AnyPorts && portCount == 0) bag.Add(ConfigErrorCodes.L3PortsRequired, rulePath + ".ports");
             if (portCount > ConfigLimits.MaxL3AllowPorts) bag.Add(ConfigErrorCodes.ListTooLong, rulePath + ".ports");
@@ -360,6 +361,31 @@ public static class ConfigValidator
         }
         if (quicStream.FastTcpRaw is { } raw)
             ValidateClientFastTcpRaw(quicStream, raw, nodes, path, bag);
+        if (quicStream.QualityFallback is { } quality)
+            ValidateClientQualityFallback(quicStream, quality, path + ".qualityFallback", bag);
+    }
+
+    private static void ValidateClientQualityFallback(ClientQuicStreamConfig quicStream, ClientQualityFallbackConfig quality, string path, DiagnosticBag bag)
+    {
+        if (quicStream.Profile != QuicStreamProfile.StreamCore || !quicStream.TcpFallbackEnabled)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path);
+        ValidateBoundedInt(quality.WindowMs, 100, 60000, path + ".windowMs", bag);
+        if (!double.IsFinite(quality.LossThreshold) || quality.LossThreshold < 0 || quality.LossThreshold > 1)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".lossThreshold");
+        if (!double.IsFinite(quality.MinGoodputMbps) || quality.MinGoodputMbps < 0 || quality.MinGoodputMbps > 1_000_000)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".minGoodputMbps");
+        if (!double.IsFinite(quality.MinDeliveryMbps) || quality.MinDeliveryMbps < 0 || quality.MinDeliveryMbps > 1_000_000)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".minDeliveryMbps");
+        if (!double.IsFinite(quality.EwmaAlpha) || quality.EwmaAlpha <= 0 || quality.EwmaAlpha > 1)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".ewmaAlpha");
+        ValidateBoundedInt(quality.DegradedWindows, 1, 100, path + ".degradedWindows", bag);
+        ValidateBoundedInt(quality.HealthyWindows, 1, 100, path + ".healthyWindows", bag);
+        ValidateBoundedInt(quality.InitialCooldownSeconds, 1, 86400, path + ".initialCooldownSeconds", bag);
+        if (!double.IsFinite(quality.CooldownBackoffMultiplier) || quality.CooldownBackoffMultiplier < 1 || quality.CooldownBackoffMultiplier > 10)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".cooldownBackoffMultiplier");
+        ValidateBoundedInt(quality.MaxCooldownSeconds, 1, 86400, path + ".maxCooldownSeconds", bag);
+        if (quality.MaxCooldownSeconds < quality.InitialCooldownSeconds)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxCooldownSeconds");
     }
 
     private static void ValidateClientFastTcpRaw(ClientQuicStreamConfig quicStream, ClientFastTcpRawConfig raw, ImmutableArray<NodeConfig> nodes, string path, DiagnosticBag bag)

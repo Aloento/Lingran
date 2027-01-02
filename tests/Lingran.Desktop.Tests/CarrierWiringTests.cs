@@ -166,6 +166,36 @@ public sealed class CarrierSettingsDocumentTests
         Assert.False(invoked);
         Assert.Equal(document, updated);
     }
+
+    [Fact]
+    public void TryEdit_PreservesOptInQualityFallbackBlockVerbatim()
+    {
+        JsonObject document = JsonNode.Parse(DesktopFixtures.ClientJson)!.AsObject();
+        if (document["quicStream"] is not JsonObject quic)
+        {
+            quic = new JsonObject();
+            document["quicStream"] = quic;
+        }
+        quic["profile"] = "streamCore";
+        quic["tcpFallback"] = true;
+        JsonObject quality = new()
+        {
+            ["windowMs"] = 750,
+            ["lossThreshold"] = 0.15,
+            ["degradedWindows"] = 2,
+            ["healthyWindows"] = 4,
+        };
+        quic["qualityFallback"] = quality;
+
+        Assert.True(CarrierSettingsDocument.TryEdit(document.ToJsonString(), target => target["tlsBackend"] = "portable", out string updated));
+        JsonObject root = JsonNode.Parse(updated)!.AsObject();
+        JsonObject preserved = Assert.IsType<JsonObject>(root["quicStream"]!["qualityFallback"]);
+        Assert.True(JsonNode.DeepEquals(quality, preserved));
+        Assert.Equal("portable", root["quicStream"]!["tlsBackend"]!.GetValue<string>());
+        Assert.True(CarrierSettingsDocument.TryRead(updated, out CarrierDocumentState? state, out _));
+        Assert.Equal(QuicStreamProfile.StreamCore, state!.Profile);
+        Assert.True(state.TcpFallbackEnabled);
+    }
 }
 
 public sealed class CarrierPresentationTests

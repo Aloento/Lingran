@@ -214,6 +214,16 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 // runtime gate: validation composes without an app-local native runtime and the gate
                 // runs when Connect starts each exit session. The UDP primary probe decides fallback.
                 IReadOnlyList<ClientHostExit> exits;
+                // Explicit opt-in only: an omitted qualityFallback block leaves composite options null and
+                // keeps the historical state-only switching. The three-tier StreamCore hint is supplied
+                // here because a non-null options object replaces the composer's default.
+                ClientHostCompositeExitOptions? qualityCompositeOptions = configured.QualityFallback is { } qualityFallback
+                    ? new ClientHostCompositeExitOptions
+                    {
+                        InitialCarrierKindHint = ClientCarrierKind.StreamCore,
+                        Quality = ClientHostQualityPolicy.FromConfig(qualityFallback),
+                    }
+                    : null;
                 // fastTcpFallback: null = legacy raw-only, true = explicit three-tier
                 // StreamCore → FastTCP → TLS-TCP, false = kill switch that skips the raw block and keeps
                 // the ordinary StreamCore/TLS-TCP composition below. The raw block never silently enables a tier.
@@ -253,7 +263,8 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                             StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
                         };
                         exits = StreamCoreFastTcpTcpFallbackClientHostComposer.Bind(
-                            loaded.Plan, secrets, threeTierPrimaryOptions, rawConfig, admissionKey, threeTierFallbackOptions)
+                            loaded.Plan, secrets, threeTierPrimaryOptions, rawConfig, admissionKey, threeTierFallbackOptions,
+                            qualityCompositeOptions)
                             .Select(static binding => binding.Exit).ToArray();
                         hostOptions = StreamCoreFastTcpTcpFallbackClientHostComposer.ConfigureHostOptions(
                             loaded.Plan, secrets, threeTierPrimaryOptions, rawConfig, admissionKey, hostOptions);
@@ -282,7 +293,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                             StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
                         };
                         exits = StreamCoreTcpFallbackClientHostComposer.Bind(
-                            loaded.Plan, secrets, primaryOptions, fallbackOptions)
+                            loaded.Plan, secrets, primaryOptions, fallbackOptions, qualityCompositeOptions)
                             .Select(static binding => binding.Exit).ToArray();
                     }
                     else

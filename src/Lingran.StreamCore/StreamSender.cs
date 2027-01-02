@@ -146,15 +146,23 @@ internal sealed class StreamSender
     private long _reportRepairTokensMax;
     private const uint MaxUntrustedReportSeqAdvance = 1u << 20;
     private readonly ReportAuthentication _reportAuth;
+    // True for report-authentication-gated sessions until the first authenticated REPORT proves the peer also
+    // entered the post-TLS report-auth phase. No REPORT/HARQ can repair a lost small block before that point, so
+    // partial blocks must keep full base parity. This deliberately outlives EnableReportAuthentication: the peer's
+    // nonce/TLS tail can still be buffered in the sender when the local key is installed, and sealing it after the
+    // local enable with scaled parity (1 row) lets two lost packets deadlock the whole handshake.
+    private bool _reportAuthenticationPending;
     private long _reportAuthenticationFailures;
     private long _reportAuthenticationPreKeyRejections;
     // Opt-in repair-scheduler trace (LINGRAN_STREAMCORE_DIAG_REPAIR=1); default off, diagnostics only.
     private static readonly bool DiagnosticRepairTrace = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_REPAIR"));
     private long _lastRepairTraceUs;
 
-    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, IRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null)
+    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, IRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null,
+        bool reportAuthenticationPending = false)
     {
         _cfg = config ?? throw new ArgumentNullException(nameof(config));
+        _reportAuthenticationPending = reportAuthenticationPending;
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         context.Validate();
@@ -506,10 +514,14 @@ internal sealed class StreamSender
         // steady-state zero-loss blocks keep zero parity and pay no permanent overhead (Brutal is Fixed).
         if (_cfg.AdaptiveParity && _cfg.RateControlMode == RateControlMode.Bbr && baseRows == 0 && _cfg.AdaptiveProbeBaseParityRows > 0 && _controller.IsHighRateRegime)
             baseRows = Math.Min(_cfg.AdaptiveProbeBaseParityRows, _cfg.AdaptiveMaxBaseParityRows);
-        if (_cfg.AdaptiveParity && _cfg.AdaptivePartialBlockParityScaling && baseRows > 0 && dataCount < _cfg.K)
+        if (_cfg.AdaptiveParity && _cfg.AdaptivePartialBlockParityScaling && baseRows > 0 && dataCount < _cfg.K
+            && !_reportAuthenticationPending)
         {
             // A short block has proportionally fewer data symbols to protect. Keep at least one parity row when
             // the full-block policy asked for protection so a single missing symbol still decodes without HARQ.
+            // Until the first authenticated REPORT is accepted, no HARQ repair can be requested, so short blocks
+            // (including TLS/StreamCore admission/nonce handshake tails sealed just after local key installation) keep full base-row
+            // protection instead of scaling parity down toward one row that two losses can erase.
             baseRows = Math.Max(1, (baseRows * dataCount + _cfg.K - 1) / _cfg.K);
         }
         if (baseRows > 0)
@@ -743,6 +755,12 @@ internal sealed class StreamSender
         }
         _lastReportSeq = report.ReportSeq;
         _reportsReceived++;
+        if (authenticationEnabled)
+        {
+            // A verified report with an authenticated tag is proof the peer installed the shared post-TLS key.
+            // Only now are request-driven HARQ repairs possible, so partial-block parity scaling may resume.
+            _reportAuthenticationPending = false;
+        }
         if (endAck)
         {
             _peerEndAcknowledged = true;
@@ -1075,6 +1093,9 @@ internal sealed class StreamSender
     internal void EnableReportAuthentication(ReadOnlySpan<byte> key)
     {
         _reportAuth.Enable(key);
+        // Keep _reportAuthenticationPending true until the first authenticated REPORT is accepted: any partial
+        // block sealed before that (including a nonce/TLS tail already queued when the key was installed) still
+        // has no authenticated HARQ fallback and keeps full base parity.
         ResetBootstrapControlState();
     }
 

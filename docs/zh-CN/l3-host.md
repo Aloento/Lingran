@@ -1,5 +1,6 @@
 # QUIC-L3 宿主（原始 IP）
 
+<!-- privacy-scan: allow-file ip.public reason="文档示例使用公网目的前缀（8.8.8.0/24）说明 allowlist 配置；不联系真实端点" -->
 <!-- privacy-scan: allow-file secret.assignment reason="Configuration example contains the tokenStoreDirectory schema key with a directory path; not a credential" -->
 
 **简体中文** | [English](../en/l3-host.md) · [文档索引](index.md) · [快速开始](quick-start.md)
@@ -32,9 +33,7 @@ QUIC-L3 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它�
     "port": 4433,
     "tokenStoreDirectory": "/var/lib/lingran/tokens",
     "allow": [
-      { "cidr": "203.0.113.0/24", "protocols": ["tcp", "udp"], "ports": [443] },
-      { "cidr": "203.0.113.0/24", "protocols": ["icmp"] },
-      { "cidr": "2001:db8:20::/64", "protocols": ["icmpv6"] }
+      { "cidr": "8.8.8.0/24", "protocols": ["tcp", "udp"], "ports": [443] }
     ],
     "egressInterface": "eth0",
     "stateDirectory": "/var/lib/lingran/l3",
@@ -54,7 +53,7 @@ QUIC-L3 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它�
 | :--- | :--- |
 | `bind`, `port` | QUIC-L3 专用监听器的规范 IP 字面量与 UDP 端口 1–65535。`--ephemeral-ports-for-testing` 仅为测试绑定端口 0。 |
 | `tokenStoreDirectory` | 已存在的绝对 bearer 令牌存储。令牌由 StreamCore admission 准入校验；租约清理按会话执行。 |
-| `allow` | 1–256 条网关与 QUIC 服务器共享的显式目标规则。`protocols` 是 `tcp`、`udp`、`icmp`、`icmpv6` 的非空子集。TCP/UDP 规则需要 `anyPorts: true` 或显式 `ports` 1–65535 之一；ICMP 规则不带端口。使用规范 CIDR。特殊、本地、地址池与网关目标会先于允许规则被丢弃。 |
+| `allow` | 1–256 条网关与 QUIC 服务器共享的显式目标规则，未匹配即拒绝。`protocols` 是 `tcp`、`udp`、`icmp`、`icmpv6` 的非空子集。包含 TCP/UDP 的规则需要 `anyPorts: true` 或显式 `ports` 1–65535 之一（不能同时）；`anyPorts` 仅适用于包含 TCP/UDP 的规则；仅 ICMP/ICMPv6 的规则不得带端口或 `anyPorts`。使用规范 CIDR，完全属于特殊用途范围的规则会被宿主映射拒绝。特殊、本地、地址池与网关目标在求值时先于允许规则被丢弃。 |
 | `egressInterface` | 用于内核转发/NAT 的现有主机出口接口，或 Windows 适配器别名。必须不同于 TUN。 |
 | `stateDirectory` | 网关锁与持久日志/恢复数据的专用绝对状态目录。 |
 | `includeIpv6` | 默认 `true`。为 true 时 `ipv6Pool` 与 `ipv6Gateway` 都必需；为 false 时两者都必须省略，IPv6 租约与 NAT 禁用。 |
@@ -63,6 +62,8 @@ QUIC-L3 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它�
 | `tunName` | 可选。Linux 默认 `tsl3s0`；macOS 默认 `auto`（内核分配的 `utunN`）或显式 `utun0`–`utun65534`。 |
 | `pfAnchorName` | macOS 14+ PF 过滤器锚点，默认 `tsl3gw`（`[a-z][a-z0-9_]{0,18}`；NAT 锚点 `<name>_nat`，scrub 锚点 `<name>_scrub`）。IPv4-only 或双栈有效；Linux 上拒绝。 |
 | `nftTableName`, `routeTable`, `rulePriority`, `ipCommandPath`, `nftCommandPath` | 仅 Linux 的网关覆盖项；默认 `tsl3`、`4242`、`4240`、`/usr/sbin/ip`、`/usr/sbin/nft`。macOS 上的非默认值会被拒绝。 |
+
+`allow` 默认拒绝，示例只放行一个公网目标网段的 443 端口；需要 ICMP/ICMPv6 或其它端口时显式追加规则，例如 `{ "cidr": "8.8.8.0/24", "protocols": ["icmp"] }`。ICMP/ICMPv6 规则不得带端口或 `anyPorts`；`anyPorts` 只适用于包含 TCP/UDP 的规则。完全位于特殊用途网段（私网、回环、链路本地、CGNAT、文档、基准测试、组播等）的规则会被宿主映射拒绝；与公网重叠的较宽前缀仍只匹配公网目标。
 
 服务端命令：
 
@@ -163,6 +164,7 @@ lingran run --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-stat
 
 ## 限制
 
+- **已验证（2027-01-02）**：x86_64 Linux（Ubuntu 24.04.5，内核 6.8.0-155-generic，.NET SDK 11.0.101，MsQuic 2.6.5 OpenSSL）上，当前 main 的未改动 `scripts/v1/l3-linux-e2e-test.sh` 分别以 `standard` 与 `LINGRAN_L3_E2E_SCENARIO=pmtu` 真实通过（退出码 0；客户端、网关、目标 PMTU 探测角色全部 1/1）。拓扑是真实客户端 TUN → MsQuic QUIC-L3 → 内核 nftables/NAT 网关 TUN → 目标命名空间；覆盖 IPv4/IPv6 TCP、UDP、ICMP/ICMPv6 echo、UDP 关闭端口的内核 ICMP 错误、策略拒绝端口与目标、关闭后的 Faulted 黑洞、显式停止回滚及 1280 MTU 的 IPv4 Fragmentation Needed / IPv6 Packet Too Big。外部抓包与内核快照作为本地验证证据保存，未纳入仓库。该主机无公网出口，未验证真实公网目标。
 - Windows 客户端到 Windows WinDivert 服务端的 L3，以及 macOS 全隧道捕获在真实路由表上的运行，尚未经过端到端验证；依赖前请先测试你的拓扑。Windows 客户端紧凑 full-tunnel 只在面向 WSL2 Linux 内核网关时验证过。
 - Windows 客户端只拥有其作用域内的入站 ICMP 防火墙允许规则；Windows WinDivert 服务端网关不管理防火墙或 WFP 状态。
 - 任何 L3 模式都不提供 DNS 代理、系统 DNS 接管、全系统断路开关或系统代理集成。桌面端不暴露 L3；Android 与 iOS 从应用私有 JSON 配置 L3。

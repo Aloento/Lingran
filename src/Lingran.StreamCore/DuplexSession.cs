@@ -403,7 +403,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         _writeQueue = new ByteRingBuffer(_cfg.MaxSendBufferBytes);
         _readQueue = new ByteRingBuffer(_cfg.MaxReceiveBufferBytes);
         _controller = RateControllerFactory.Create(_cfg);
-        _sender = new StreamSender(_cfg, _writeQueue, _controller, context, _reportAuth);
+        _sender = new StreamSender(_cfg, _writeQueue, _controller, context, _reportAuth, requireReportAuthentication);
         _receiver = new StreamReceiver(_cfg, _readQueue, context);
         _stream = new StreamCoreStream(this, _writeQueue, _readQueue);
         _recvBuffer = new byte[Math.Max(2048, _cfg.PacketWireBytes + StreamCoreWire.ReportFixedBytes + StreamCoreWire.MaxReportEntries * StreamCoreWire.ReportEntryBytes + 64)];
