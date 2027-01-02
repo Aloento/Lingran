@@ -1,0 +1,1034 @@
+[
+  {
+    "carrier": "streamcore",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 5.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 949,
+      "lost": 51,
+      "loss_pct": 5.1,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 5.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 1.3551,
+      "send_elapsed_s": 1.9183,
+      "delivery_elapsed_s": 2.0389,
+      "offered_mbps": 5.0,
+      "goodput_mbps": 4.468,
+      "latency_ms": {
+        "min": 120.579,
+        "p50": 120.73,
+        "p95": 120.964,
+        "max": 123.867,
+        "count": 949
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 132,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 945
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 1050
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 954,
+        "tx_packets": 1005,
+        "rx_bytes": 1171512,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 2411,
+        "tx_packets": 2440,
+        "rx_bytes": 1395404,
+        "tx_bytes": 1394331,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 2451,
+        "tx_packets": 2422,
+        "rx_bytes": 1395381,
+        "tx_bytes": 1396559,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      1.84,
+      1.26
+    ]
+  },
+  {
+    "carrier": "streamcore",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 10.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 946,
+      "lost": 54,
+      "loss_pct": 5.4,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 10.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.9694,
+      "send_elapsed_s": 0.9592,
+      "delivery_elapsed_s": 1.0799,
+      "offered_mbps": 10.01,
+      "goodput_mbps": 8.41,
+      "latency_ms": {
+        "min": 120.388,
+        "p50": 120.61,
+        "p95": 120.769,
+        "max": 122.714,
+        "count": 946
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 197,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 1365
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 1155
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 951,
+        "tx_packets": 1005,
+        "rx_bytes": 1167828,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 3522,
+        "tx_packets": 3647,
+        "rx_bytes": 1504572,
+        "tx_bytes": 1516333,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 3657,
+        "tx_packets": 3535,
+        "rx_bytes": 1517383,
+        "tx_bytes": 1505832,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      1.29,
+      1.15
+    ]
+  },
+  {
+    "carrier": "streamcore",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 20.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 945,
+      "lost": 55,
+      "loss_pct": 5.5,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 20.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.9654,
+      "send_elapsed_s": 0.4797,
+      "delivery_elapsed_s": 0.6003,
+      "offered_mbps": 20.01,
+      "goodput_mbps": 15.112,
+      "latency_ms": {
+        "min": 120.39,
+        "p50": 120.625,
+        "p95": 120.829,
+        "max": 122.735,
+        "count": 945
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 272,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 1260
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 1050
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 950,
+        "tx_packets": 1005,
+        "rx_bytes": 1166600,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 4528,
+        "tx_packets": 4774,
+        "rx_bytes": 1609224,
+        "tx_bytes": 1635036,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 4783,
+        "tx_packets": 4540,
+        "rx_bytes": 1635981,
+        "tx_bytes": 1610169,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      1.53,
+      1.41
+    ]
+  },
+  {
+    "carrier": "streamcore",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 40.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 952,
+      "lost": 48,
+      "loss_pct": 4.8,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 40.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.9661,
+      "send_elapsed_s": 0.24,
+      "delivery_elapsed_s": 0.3609,
+      "offered_mbps": 40.0,
+      "goodput_mbps": 25.324,
+      "latency_ms": {
+        "min": 120.406,
+        "p50": 120.825,
+        "p95": 121.702,
+        "max": 124.14,
+        "count": 952
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 300,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 1260
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 1050
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 957,
+        "tx_packets": 1005,
+        "rx_bytes": 1175196,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 5506,
+        "tx_packets": 5949,
+        "rx_bytes": 1719751,
+        "tx_bytes": 1765171,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 5960,
+        "tx_packets": 5515,
+        "rx_bytes": 1766326,
+        "tx_bytes": 1720801,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      1.76,
+      1.65
+    ]
+  },
+  {
+    "carrier": "raw",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 5.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 949,
+      "lost": 51,
+      "loss_pct": 5.1,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 5.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.5063,
+      "send_elapsed_s": 1.9183,
+      "delivery_elapsed_s": 2.0391,
+      "offered_mbps": 5.0,
+      "goodput_mbps": 4.468,
+      "latency_ms": {
+        "min": 120.669,
+        "p50": 120.895,
+        "p95": 121.064,
+        "max": 122.35,
+        "count": 949
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 51,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 954,
+        "tx_packets": 1005,
+        "rx_bytes": 1171512,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 957,
+        "tx_packets": 958,
+        "rx_bytes": 1241392,
+        "tx_bytes": 1241506,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 1009,
+        "tx_packets": 957,
+        "rx_bytes": 1293731,
+        "tx_bytes": 1227994,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 958,
+        "tx_packets": 957,
+        "rx_bytes": 1241506,
+        "tx_bytes": 1241392,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 957,
+        "tx_packets": 958,
+        "rx_bytes": 1227994,
+        "tx_bytes": 1228094,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.98,
+      0.63
+    ]
+  },
+  {
+    "carrier": "raw",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 10.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 959,
+      "lost": 41,
+      "loss_pct": 4.1,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 10.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.2535,
+      "send_elapsed_s": 0.9594,
+      "delivery_elapsed_s": 1.0801,
+      "offered_mbps": 10.01,
+      "goodput_mbps": 8.523,
+      "latency_ms": {
+        "min": 120.585,
+        "p50": 120.814,
+        "p95": 121.07,
+        "max": 121.857,
+        "count": 959
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 41,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 964,
+        "tx_packets": 1005,
+        "rx_bytes": 1183792,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 965,
+        "tx_packets": 965,
+        "rx_bytes": 1254282,
+        "tx_bytes": 1254290,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 1006,
+        "tx_packets": 965,
+        "rx_bytes": 1293547,
+        "tx_bytes": 1240772,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 965,
+        "tx_packets": 965,
+        "rx_bytes": 1254290,
+        "tx_bytes": 1254282,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 965,
+        "tx_packets": 965,
+        "rx_bytes": 1240772,
+        "tx_bytes": 1240780,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.51,
+      0.42
+    ]
+  },
+  {
+    "carrier": "raw",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 20.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 948,
+      "lost": 52,
+      "loss_pct": 5.2,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 20.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.2531,
+      "send_elapsed_s": 0.4797,
+      "delivery_elapsed_s": 0.6003,
+      "offered_mbps": 20.01,
+      "goodput_mbps": 15.16,
+      "latency_ms": {
+        "min": 120.417,
+        "p50": 120.701,
+        "p95": 121.236,
+        "max": 123.967,
+        "count": 948
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 52,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 953,
+        "tx_packets": 1005,
+        "rx_bytes": 1170284,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 954,
+        "tx_packets": 954,
+        "rx_bytes": 1239971,
+        "tx_bytes": 1239979,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 1006,
+        "tx_packets": 954,
+        "rx_bytes": 1293547,
+        "tx_bytes": 1226615,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 954,
+        "tx_packets": 954,
+        "rx_bytes": 1239979,
+        "tx_bytes": 1239971,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 954,
+        "tx_packets": 954,
+        "rx_bytes": 1226615,
+        "tx_bytes": 1226623,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.44,
+      0.34
+    ]
+  },
+  {
+    "carrier": "raw",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 40.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 949,
+      "lost": 51,
+      "loss_pct": 5.1,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 40.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.2536,
+      "send_elapsed_s": 0.2402,
+      "delivery_elapsed_s": 0.361,
+      "offered_mbps": 39.96,
+      "goodput_mbps": 25.238,
+      "latency_ms": {
+        "min": 120.522,
+        "p50": 121.021,
+        "p95": 121.97,
+        "max": 123.897,
+        "count": 949
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 51,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 954,
+        "tx_packets": 1005,
+        "rx_bytes": 1171512,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 955,
+        "tx_packets": 955,
+        "rx_bytes": 1241272,
+        "tx_bytes": 1241280,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 1006,
+        "tx_packets": 955,
+        "rx_bytes": 1293547,
+        "tx_bytes": 1227902,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 955,
+        "tx_packets": 955,
+        "rx_bytes": 1241280,
+        "tx_bytes": 1241272,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 955,
+        "tx_packets": 955,
+        "rx_bytes": 1227902,
+        "tx_bytes": 1227910,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.33,
+      0.28
+    ]
+  },
+  {
+    "carrier": "tlstcp",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 5.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 1000,
+      "lost": 0,
+      "loss_pct": 0.0,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 5.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.8094,
+      "send_elapsed_s": 1.9183,
+      "delivery_elapsed_s": 2.157,
+      "offered_mbps": 5.0,
+      "goodput_mbps": 4.451,
+      "latency_ms": {
+        "min": 121.019,
+        "p50": 305.826,
+        "p95": 510.051,
+        "max": 577.404,
+        "count": 1000
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 61,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 1005,
+        "tx_packets": 1005,
+        "rx_bytes": 1234140,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 1006,
+        "tx_packets": 1069,
+        "rx_bytes": 1329275,
+        "tx_bytes": 1314979,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 1069,
+        "tx_packets": 1006,
+        "rx_bytes": 1314979,
+        "tx_bytes": 1329275,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.89,
+      0.23
+    ]
+  },
+  {
+    "carrier": "tlstcp",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 10.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 1000,
+      "lost": 0,
+      "loss_pct": 0.0,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 10.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.3735,
+      "send_elapsed_s": 0.9592,
+      "delivery_elapsed_s": 1.1984,
+      "offered_mbps": 10.01,
+      "goodput_mbps": 8.011,
+      "latency_ms": {
+        "min": 120.572,
+        "p50": 228.479,
+        "p95": 242.752,
+        "max": 245.041,
+        "count": 1000
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 52,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 1005,
+        "tx_packets": 1005,
+        "rx_bytes": 1234140,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 792,
+        "tx_packets": 1216,
+        "rx_bytes": 1316359,
+        "tx_bytes": 1324669,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 1216,
+        "tx_packets": 792,
+        "rx_bytes": 1324669,
+        "tx_bytes": 1316359,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.38,
+      0.09
+    ]
+  },
+  {
+    "carrier": "tlstcp",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 20.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 1000,
+      "lost": 0,
+      "loss_pct": 0.0,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 20.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.3734,
+      "send_elapsed_s": 0.4797,
+      "delivery_elapsed_s": 0.7343,
+      "offered_mbps": 20.01,
+      "goodput_mbps": 13.073,
+      "latency_ms": {
+        "min": 120.505,
+        "p50": 319.651,
+        "p95": 361.671,
+        "max": 365.589,
+        "count": 1000
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 51,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 1005,
+        "tx_packets": 1005,
+        "rx_bytes": 1234140,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 531,
+        "tx_packets": 1083,
+        "rx_bytes": 1291793,
+        "tx_bytes": 1315891,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 1083,
+        "tx_packets": 531,
+        "rx_bytes": 1315891,
+        "tx_bytes": 1291793,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.33,
+      0.09
+    ]
+  },
+  {
+    "carrier": "tlstcp",
+    "loss": 5.0,
+    "rtt": 120.0,
+    "rate": 40.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 1000,
+      "lost": 0,
+      "loss_pct": 0.0,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 40.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.3744,
+      "send_elapsed_s": 0.2399,
+      "delivery_elapsed_s": 0.7242,
+      "offered_mbps": 40.01,
+      "goodput_mbps": 13.257,
+      "latency_ms": {
+        "min": 240.959,
+        "p50": 358.477,
+        "p95": 511.158,
+        "max": 517.096,
+        "count": 1000
+      }
+    },
+    "qdisc_client_delta": {
+      "dropped": 50,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 1005,
+        "tx_packets": 1005,
+        "rx_bytes": 1234140,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 352,
+        "tx_packets": 802,
+        "rx_bytes": 1275607,
+        "tx_bytes": 1297345,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 802,
+        "tx_packets": 352,
+        "rx_bytes": 1297345,
+        "tx_bytes": 1275607,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.3,
+      0.06
+    ]
+  }
+]

@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "domains": [
+    "edge.test"
+  ],
+  "listeners": [
+    {
+      "id": "cover",
+      "bind": "10.66.0.2",
+      "port": 9443
+    }
+  ],
+  "certificate": {
+    "kind": "manualPem",
+    "certificate": {
+      "path": "/home/ubuntu/perf-tun-20270102/pki/server.pem"
+    },
+    "privateKey": {
+      "path": "/home/ubuntu/perf-tun-20270102/pki/server.key"
+    }
+  },
+  "cover": {
+    "mode": "welcome",
+    "welcome": {
+      "brandName": "Lingran Perf Lab"
+    }
+  },
+  "quicStream": {
+    "profile": "streamCore",
+    "tcpFallback": true,
+    "fastTcpRaw": {
+      "enabled": true,
+      "port": 8444,
+      "protocolProfile": "lossyWan",
+      "admissionKeyEnv": "LINGRAN_FASTTCP_ADMISSION_KEY",
+      "linuxTunInterface": "pft-sraw"
+    },
+    "bind": "10.66.0.2",
+    "port": 8443,
+    "tokenStoreDirectory": "/home/ubuntu/perf-tun-20270102/tokens",
+    "allow": [
+      {
+        "cidr": "10.98.0.0/24",
+        "ports": [
+          7001,
+          7002,
+          7003
+        ]
+      },
+      {
+        "cidr": "2001:db8:98::/64",
+        "ports": [
+          7001,
+          7002,
+          7003
+        ]
+      }
+    ]
+  }
+}
