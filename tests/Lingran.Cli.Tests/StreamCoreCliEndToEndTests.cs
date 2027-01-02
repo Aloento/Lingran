@@ -334,7 +334,8 @@ public sealed class StreamCoreCliEndToEndTests
             Assert.Contains("run: stopping", clientFinal, StringComparison.Ordinal);
             Assert.Contains("run: stopped", clientFinal, StringComparison.Ordinal);
             Assert.DoesNotContain(secret, clientFinal + clientError.Text, StringComparison.Ordinal);
-            Assert.Equal(string.Empty, clientError.Text);
+            Assert.Contains("warning: cli.fasttcp_raw_skipped", clientError.Text, StringComparison.Ordinal);
+            Assert.Contains("StreamCore/TLS-TCP", clientError.Text, StringComparison.Ordinal);
 
             serverCancellation.Cancel();
             int serverExit = await serverRun.WaitAsync(StopTimeout);

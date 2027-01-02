@@ -43,15 +43,17 @@ public sealed class ServerHostStartException : Exception
 public sealed class ServerHost : IAsyncDisposable
 {
     private readonly AcmeHostCertificateCoordinator? _acme;
+    private readonly List<string> _warnings;
     private IDisposable? _testingPortLease;
 
     private ServerHost(
         ServerConfig configuration, ServerHostOptions options, CoverServer coverServer, CoverServerOptions coverOptions,
-        AcmeHostCertificateCoordinator? acme, IDisposable? testingPortLease)
+        AcmeHostCertificateCoordinator? acme, IDisposable? testingPortLease, IReadOnlyList<string> warnings)
     {
         Configuration = configuration;
         Options = options;
         CoverServer = coverServer;
+        _warnings = [.. warnings];
         _acme = acme;
         _testingPortLease = testingPortLease;
     }
@@ -63,6 +65,14 @@ public sealed class ServerHost : IAsyncDisposable
     public int? BoundManagementPort => CoverServer.BoundManagementPort;
     public IReadOnlyList<CoverListenerStatus> BoundListeners => CoverServer.BoundListeners;
     public CertificateStatus CertificateStatus => CoverServer.CertificateStatus;
+
+    /// <summary>Non-fatal host warnings, for example an automatically enabled FastTCP raw listener that was skipped.</summary>
+    public IReadOnlyList<string> Warnings => _warnings;
+
+    internal void AddStartupWarning(string message)
+    {
+        if (!string.IsNullOrWhiteSpace(message)) _warnings.Add(message);
+    }
 
     /// <summary>True when this host owns the configured ACME certificate lifecycle.</summary>
     public bool AcmeEnabled => _acme is not null;
@@ -114,7 +124,7 @@ public sealed class ServerHost : IAsyncDisposable
         {
             var coverServer = new CoverServer(plan.CoverOptions!, options.LoggerFactory);
             return ServerHostCreateResult.Success(
-                new ServerHost(plan.Configuration!, plan.Options!, coverServer, plan.CoverOptions!, plan.Acme, plan.TestingPortLease));
+                new ServerHost(plan.Configuration!, plan.Options!, coverServer, plan.CoverOptions!, plan.Acme, plan.TestingPortLease, plan.Warnings));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

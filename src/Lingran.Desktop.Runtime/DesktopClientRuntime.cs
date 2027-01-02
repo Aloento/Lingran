@@ -29,6 +29,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
     private DesktopRuntimeSnapshot _snapshot;
     private DesktopLoadedConfig? _loaded;
     private IReadOnlyList<DesktopRuntimeDiagnostic> _loadWarnings = [];
+    private IReadOnlyList<DesktopRuntimeDiagnostic> _compositionWarnings = [];
     private DesktopRuntimeComposition? _composition;
     private CancellationTokenSource? _operationCts;
     private long _logSequence;
@@ -167,7 +168,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 if (cleanup is not null)
                     return InvalidReport(cleanup);
 
-                var diagnostics = _loadWarnings.ToArray();
+                var diagnostics = _loadWarnings.Concat(created.Diagnostics.Where(static d => d.Severity != DesktopRuntimeDiagnosticSeverity.Error)).ToArray();
                 return new DesktopRuntimeValidationReport
                 {
                     IsValid = true,
@@ -212,13 +213,12 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             if (IsDisposed)
                 return ErrorResult(DesktopRuntimeErrors.DisposedDiagnostic());
             if (_snapshot.State == DesktopRuntimeState.Connected)
-                return new DesktopRuntimeOperationResult { Succeeded = true, Diagnostics = _loadWarnings };
+                return new DesktopRuntimeOperationResult { Succeeded = true, Diagnostics = _loadWarnings.Concat(_compositionWarnings).ToArray() };
             if (_snapshot.State is not (DesktopRuntimeState.Idle or DesktopRuntimeState.Failed or DesktopRuntimeState.Stopped))
                 return ErrorResult(DesktopRuntimeErrors.InvalidStateDiagnostic("Connect can only start from Idle, Failed or Stopped."));
             DesktopLoadedConfig? loaded = _loaded;
             if (loaded is null)
                 return ErrorResult(DesktopRuntimeErrors.NoConfigurationDiagnostic());
-
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             if (!RegisterOperation(linked))
                 return ErrorResult(DesktopRuntimeErrors.DisposedDiagnostic());
@@ -273,6 +273,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 }
 
                 DesktopRuntimeComposition composition = created.Composition;
+                IReadOnlyList<DesktopRuntimeDiagnostic> compositionWarnings = created.Diagnostics
+                    .Where(static d => d.Severity != DesktopRuntimeDiagnosticSeverity.Error).ToArray();
                 List<DesktopRuntimeDiagnostic> startDiagnostics = [];
                 bool cancelled = false;
                 try
@@ -300,7 +302,10 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 if (cancelled || linked.IsCancellationRequested)
                     return await CompleteConnectCancelledAsync(composition).ConfigureAwait(false);
                 if (startDiagnostics.Count != 0)
+                {
+                    startDiagnostics.AddRange(compositionWarnings);
                     return await CompleteConnectFailureAsync(startDiagnostics, composition).ConfigureAwait(false);
+                }
 
                 ClientHostStatus status = composition.Host.Status;
                 DesktopRuntimeLocalProxy? local = MapLocalProxy(status.LocalProxyEndPoint, composition.IsUdpAssociateAvailable);
@@ -326,6 +331,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 }
 
                 _composition = composition;
+                _compositionWarnings = compositionWarnings;
+                _compositionWarnings = compositionWarnings;
                 _trafficSampler.Reset();
                 DesktopRuntimeTrafficSnapshot initialTraffic = _trafficSampler.Observe(composition.Host.CaptureTraffic());
                 DesktopSystemDnsStart systemDnsStart;
@@ -345,12 +352,14 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                         new DesktopRuntimeDiagnostic(DesktopSystemDns.UnavailableCode, "$.systemDns", message, DesktopRuntimeDiagnosticSeverity.Warning));
                 }
                 DateTimeOffset now = _timeProvider.GetUtcNow();
+                IReadOnlyList<DesktopRuntimeDiagnostic> activeWarnings = _loadWarnings.Concat(compositionWarnings).ToArray();
                 DesktopRuntimeCarrier? activeCarrier = exits
                     .Where(static exit => exit.State == DesktopRuntimeExitState.Connected)
                     .Select(static exit => exit.Carrier)
                     .FirstOrDefault(static carrier => carrier is not null);
-                var connectedDiagnostics = new List<DesktopRuntimeDiagnostic>(_loadWarnings.Count + 1);
+                var connectedDiagnostics = new List<DesktopRuntimeDiagnostic>(_loadWarnings.Count + compositionWarnings.Count + 1);
                 connectedDiagnostics.AddRange(_loadWarnings);
+                connectedDiagnostics.AddRange(compositionWarnings);
                 if (systemDnsStart.Warning is not null)
                     connectedDiagnostics.Add(systemDnsStart.Warning);
                 DesktopRuntimeSnapshot connected = _snapshot with
@@ -455,6 +464,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             Publish(disconnecting);
 
             DesktopRuntimeDiagnostic? cleanup = await TryDisposeCompositionAsync(composition).ConfigureAwait(false);
+            if (cleanup is null) _compositionWarnings = [];
             if (cleanup is not null)
             {
                 DesktopRuntimeError error = DesktopRuntimeErrors.FromDiagnostic(cleanup);
@@ -776,6 +786,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
     private async Task<DesktopRuntimeOperationResult> CompleteConnectFailureAsync(
         IReadOnlyList<DesktopRuntimeDiagnostic> diagnostics, DesktopRuntimeComposition? composition)
     {
+        _compositionWarnings = [];
         var all = new List<DesktopRuntimeDiagnostic>(diagnostics.Count + 1);
         all.AddRange(diagnostics);
         DesktopRuntimeDiagnostic? cleanup = await TryDisposeCompositionAsync(composition).ConfigureAwait(false);
@@ -847,6 +858,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 _composition = null;
                 DesktopRuntimeDiagnostic? cleanup = await TryDisposeCompositionAsync(composition).ConfigureAwait(false);
                 _loaded = null;
+                _compositionWarnings = [];
                 _loadWarnings = [];
                 DesktopRuntimeSnapshot stopped = _snapshot with
                 {

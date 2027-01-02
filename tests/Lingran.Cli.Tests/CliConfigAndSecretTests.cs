@@ -96,7 +96,7 @@ public sealed class CliConfigAndSecretTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("check-config: accepted", result.StandardOutput);
-        Assert.Contains("carrier: StreamCore + TLS-TCP fallback (native UDP while StreamCore active)", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore → FastTCP raw → TLS-TCP fallback", result.StandardOutput);
         Assert.Contains("secrets: resolved", result.StandardOutput);
         Assert.Contains("composition: accepted", result.StandardOutput);
         Assert.DoesNotContain(token, result.AllOutput);
@@ -144,7 +144,9 @@ public sealed class CliConfigAndSecretTests
         Assert.Contains("default-pool: secondary", result.StandardOutput);
         Assert.Contains("secrets: resolved", result.StandardOutput);
         Assert.Contains("composition: accepted", result.StandardOutput);
-        Assert.Contains("carrier: StreamCore + TLS-TCP fallback (native UDP while StreamCore active)", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore → FastTCP raw → TLS-TCP fallback", result.StandardOutput);
+        Assert.Contains("warning: cli.fasttcp_raw_skipped", result.StandardError, StringComparison.Ordinal);
+        Assert.Contains("exactly one node", result.StandardError, StringComparison.Ordinal);
         Assert.DoesNotContain(token, result.AllOutput);
         Assert.DoesNotContain("error:", result.StandardError);
     }

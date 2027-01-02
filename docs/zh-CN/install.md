@@ -54,7 +54,7 @@ python smoke.py --skip-loopback   # 仅静态、manifest、SBOM 与配置检查
 python smoke.py --skip-run        # 交叉构建归档的静态/归档/格式检查
 ```
 
-完整冒烟不需要 root 或外部网络；它会用临时合成 PKI/令牌在回环上启动本地 ServerHost，并检查默认 StreamCore 路径（同端口 TLS-TCP 回退可用）。`--skip-loopback` 仍会运行帮助与 `check-config` 检查。Windows 用户可从包装脚本运行 `pwsh -NoProfile -File smoke.ps1 -Bundle <解压目录>`；它把相同参数转发给 `smoke.py`。
+完整冒烟不需要 root 或外部网络；它会用临时合成 PKI/令牌在回环上启动本地 ServerHost，并检查默认 StreamCore 与 TLS-TCP 回退路径（缺少前置条件时 FastTCP raw 被跳过）。`--skip-loopback` 仍会运行帮助与 `check-config` 检查。Windows 用户可从包装脚本运行 `pwsh -NoProfile -File smoke.ps1 -Bundle <解压目录>`；它把相同参数转发给 `smoke.py`。
 
 ## 下载或构建
 
@@ -84,15 +84,15 @@ python packaging/release/package_mobile.py --kind ios-simulator --app <unsigned-
 ## 首次运行配置
 
 - **服务器：** 把 `config/server.example.json` 复制到绝对部署路径，替换示例主机名与允许列表，并签发 bearer 令牌。把 PKI 文件放到对应位置，私钥仅属主可读。Unix 上对 `server.pem` 与 `server-key.pem` 执行 `chmod 600`；Windows 上只允许你的账户、`SYSTEM` 与 `Administrators`。见[快速开始](quick-start.md)与[服务器配置](server.md)。
-- **客户端：** 把 `config/client.example.json` 复制为 `client.json`，设置端点主机名，并把令牌放入模板指定的环境变量。传入签署服务器证书的 CA 作为 `--trust-root`。`client.json` 中不要包含原始令牌或私钥。见[客户端配置](client.md)。
-- **可选模式：** Windows TUN、QUIC-L3、系统代理集成与 Linux 网络调优都是显式 opt-in，具有各自的参数与要求。见[协议与模式](protocols.md)、[Windows TUN](windows-tun.md) 与 [QUIC-L3 宿主](l3-host.md)。
+- **客户端：** 把 `config/client.example.json` 复制为 `client.json`，设置端点主机名，并把令牌放入模板指定的环境变量。要启用 FastTCP raw，需在两端设置相同的 `LINGRAN_FASTTCP_ADMISSION_KEY`；否则 raw 会警告并跳过。传入签署服务器证书的 CA 作为 `--trust-root`。`client.json` 中不要包含原始令牌或私钥。见[客户端配置](client.md)。
+- **可选模式：** Windows TUN、QUIC-L3、系统代理集成与 Linux 网络调优都是显式 opt-in，具有各自的参数与要求。FastTCP raw 与 `lossyWan` 属于默认单节点三级链，缺少共享密钥或 raw 设备/权限时会警告并跳过。见[协议与模式](protocols.md)、[Windows TUN](windows-tun.md) 与 [QUIC-L3 宿主](l3-host.md)。
 
 ## 可选主机功能
 
 - **服务管理：** `ServerHost service install|uninstall|status` 可把服务器注册到 systemd、launchd 或 Windows 服务控制管理器；这需要提升权限，解压时不会自动执行。见[服务器配置](server.md)。
 - **系统代理：** `lingran run` 可用同意参数与日志显式应用系统代理事务；用 [CLI 参考](cli.md) 中的命令恢复或还原。
 - **Linux 网络调优：** `lingran network-tuning apply|status|restore` 只修改 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 上限（最高 32 MiB），需要 root 与 `--consent`。
-- **Raw FastTCP：** 可选使用 Linux TUN/CAP_NET_ADMIN，或 Windows 上随 Windows x64 归档提供的 WinDivert 2.2.2（加载时校验，可用显式目录覆盖），并需在两端显式配置 `fastTcpRaw`。默认不启用。
+- **Raw FastTCP：** 单节点链的默认中间层，使用 `lossyWan`，端口默认为 `quicStream.port + 1`（可覆盖）。两端需设置相同的 `LINGRAN_FASTTCP_ADMISSION_KEY`，并具备 Linux TUN 加 CAP_NET_ADMIN/root，或 Windows 上随包的 WinDivert 2.2.2 x64 DLL 与驱动及提升权限（加载时校验，可用显式 `winDivertDllPath` 覆盖位置）。缺少前置条件时会记录清晰警告并自动回退到 StreamCore/TLS-TCP；显式 `fastTcpRaw` 覆盖、opt-out 与遗留 raw-only 模式仍然支持。
 
 ## 安全与限制
 

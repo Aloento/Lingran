@@ -43,7 +43,8 @@ public sealed class StreamCoreCliTests
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(string.Empty, result.StandardError);
+        Assert.Contains("warning: cli.fasttcp_raw_skipped", result.StandardError, StringComparison.Ordinal);
+        Assert.Contains("StreamCore/TLS-TCP", result.StandardError, StringComparison.Ordinal);
         Assert.Contains("check-config: accepted", result.StandardOutput);
         Assert.Contains("carrier: StreamCore", result.StandardOutput);
         Assert.Contains("secrets: resolved", result.StandardOutput);

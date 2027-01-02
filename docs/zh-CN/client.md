@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/client.md) · [文档索引](index.md) · [快速开始](quick-start.md)
 
-`lingran` 是前台代理客户端。默认只监听回环地址，提供 HTTP CONNECT 与 SOCKS5 CONNECT。被允许的 TCP 流经由默认的 StreamCore UDP 载体（新流可自动回退到同端口 TLS-TCP），或直接使用 `tlsTcp`/`http3Exit`，也可走显式的原始 IP QUIC-L3 路径。没有直连回退。TUN、系统代理与 L3 需要显式 opt-in 参数；见 [CLI 参考](cli.md)。
+`lingran` 是前台代理客户端。默认只监听回环地址，提供 HTTP CONNECT 与 SOCKS5 CONNECT。被允许的 TCP 流经由默认三级链到达选中的单个节点：StreamCore UDP、下一端口上的 FastTCP raw，以及为新流准备的 TLS-TCP 回退（或直接使用 `tlsTcp`/`http3Exit`），也可走显式的原始 IP QUIC-L3 路径。FastTCP raw 中间层需要共享准入密钥与 raw 设备；缺少任一项时会警告并跳过，流量继续使用 StreamCore 与 TLS-TCP。没有直连回退。TUN、系统代理与 QUIC-L3 需要显式 opt-in 参数；见 [CLI 参考](cli.md)。
 
 ## 配置文件规则
 
@@ -23,7 +23,7 @@
 
 ## 默认客户端配置
 
-省略 `quicStream` 会选择 `streamCore`，`tcpFallback` 默认 `true`，因此节点端点的域名与数值端口既用于 StreamCore UDP，也用于同端口 TLS-TCP 回退。请把路径与端点调整为你的服务器，并传入显式 PEM 信任根。
+省略 `quicStream` 会选择 `streamCore`、`tcpFallback: true`，并启用 `lossyWan` 的 FastTCP raw 中间层。单节点时，端点主机与数值端口用于 StreamCore UDP 与同端口 TLS-TCP 回退；FastTCP raw 自动推导比端点端口大 1 的 raw 端口、由端点 authority 得到 bootstrap URI、由端点主机/IP 得到 raw 服务器地址，并通过到 raw 端口的路径探测选择本地源地址。它从 `LINGRAN_FASTTCP_ADMISSION_KEY` 读取准入密钥，Linux 自动检测已有 TUN 接口，Windows 自动发现操作者提供的 WinDivert DLL。缺少密钥或设备/权限时，客户端会警告并继续使用 StreamCore → TLS-TCP。请把路径与端点调整为你的服务器，并传入显式 PEM 信任根。
 
 ```json
 {
@@ -57,8 +57,8 @@
 | `tun` | 否 | Windows TUN 捕获设置。需要显式 `run` 参数；见 [Windows TUN](windows-tun.md)。 |
 | `systemProxy` | 否 | 显式操作系统代理集成开关。见 [CLI 参考](cli.md)。 |
 | `lanShare` | 否 | 仅存在于 schema。启用会被拒绝且不受支持。 |
-| `quicStream` | 否 | StreamCore（默认，TLS-TCP 回退）、直接 TLS-TCP 或显式 HTTP/3 cover 的载体设置。 |
-| `l3` | 否 | 原始 IP QUIC-L3 设置。需要显式 `--l3` 参数；见 [QUIC-L3 宿主](l3-host.md)。 |
+| `quicStream` | 否 | StreamCore（默认，含 FastTCP raw 中间层与 TLS-TCP 回退）、直接 TLS-TCP 或显式 HTTP/3 cover 的载体设置。 |
+| `l3` | 否 | 原始 IP QUIC-L3/1 设置。需要显式 `--l3` 参数；见 [QUIC-L3/1 宿主](l3-host.md)。 |
 
 ## 本地代理
 
@@ -200,17 +200,21 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 
 | 字段 | 默认 | 规则 |
 | :--- | :--- | :--- |
-| `profile` | `streamCore` | `streamCore`、`tlsTcp` 或 `http3Exit`；必须与服务端一致。未知或不受支持的值无法通过校验。 |
+| `profile` | `streamCore` | `streamCore`、`tlsTcp` 或 `http3Exit`；必须与服务端一致。未知或不受支持的值无法通过校验。默认单节点 `streamCore` 配置启用 StreamCore → FastTCP raw → TLS-TCP。 |
 | `tlsBackend` | `auto` | `auto`、`platform` 或 `portable`；只对 `streamCore` 有效。`auto` 在可用时使用平台 TLS 1.3，在 Windows 10 上使用便携后端；`platform` 在没有 TLS 1.3 时失败关闭；`portable` 强制使用带显式信任根的纯 C# TLS 1.3。 |
 | `tcpFallback` | 在 `streamCore` 上 `true` | 省略/null 表示 `true`；`false` 禁用回退；`true` 只对 `streamCore` 有效。服务端必须启用同端口 TLS-TCP 监听器。已有流不迁移、不重放；两个载体都失败时失败关闭，没有 DIRECT 路径。 |
 | `tlsTcpFlowWindowBytes` | 4194304（4 MiB） | 每流 TLS-TCP 接收窗口，4096–16777216 字节；对 `tlsTcp` 或 `streamCore` 回退有效。这不是 QUIC 流窗口。 |
 | `lookProfile` | 省略（`default`） | `u2Look` 只与 `profile: http3Exit` 一起接受。它选择托管的仅客户端外观栈，不会静默回退，只允许 CUBIC 并拒绝冲突调优。它可能比原生 MsQuic 慢，是外观选项，不是速度保证。 |
+| `fastTcpFallback` | 省略（单节点 StreamCore 且 `tcpFallback` 启用时默认启用） | 省略/null 在 `profile` 为 `streamCore` 且 TLS-TCP 回退启用时启用 FastTCP raw 中间层。`false` 跳过 raw 层但保留 StreamCore/TLS-TCP；`true` 要求 `tcpFallback` 启用。raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback` 时选择遗留 raw-only 模式。 |
+| `fastTcpRaw` | 省略（自动推导） | 可选覆盖 `serverPort`、`protocolProfile`、`admissionKeyEnv`、bootstrap URI、地址与设备。默认三级链在密钥或设备不可用时警告并跳过 raw 层。见下文 FastTCP raw 说明。 |
 
 `streamCore` 需要带显式 PEM 锚点的 `--trust-root <file>`、HTTPS 节点端点与有效的 `serverName`（默认是端点主机）。每个 TCP 出口流对选中的服务器地址使用一个 StreamCore + TLS 1.3 + admission 会话（标准 ALPN `h3`）。先执行真实的 UDP 就绪探测；UDP 失败或失联时，只把新流以有界退避与熔断器切到同一端点主机和数值端口的 TLS-TCP，且不重放 Open 失败。StreamCore 速率控制默认 `fate`；`--streamcore-rate-control fate|brutal|bbr` 与 `--streamcore-rate-mbps`（仅 Brutal）只对 `streamCore` 有效。
 
 `tlsTcp` 是仅 TCP 出口的直接载体：真实 TCP + TLS 1.3，标准 HTTPS ALPN `h2`，TLS 内 StreamCore bearer 准入与长度分帧的信用窗口流多路复用。它需要显式 `--trust-root` 锚点、HTTPS 端点与严格的 `serverName` 校验；Windows 10 使用 C# 便携 TLS 1.3 后端。默认每流 4 MiB 窗口与 64 个并发流；它拒绝 HTTP/3 cover 共绑与 QUIC 专用调优。见[协议与模式](protocols.md)。
 
-**FastTCP raw opt-in。** `quicStream.fastTcpRaw` 增加默认关闭的 raw FastTCP。它需要独立的服务 `serverPort`（匹配服务端的 `--fasttcp-raw-port`）、指向准入密钥环境变量的 `admissionKeyEnv`，以及 Linux TUN/CAP_NET_ADMIN 或 WinDivert。Windows x64 归档在 CLI 旁包含固定的 WinDivert 2.2.2 x64 DLL 与驱动；显式 `winDivertDllPath` 可覆盖该位置，省略 `winDivertFilter` 时会从 `localAddress`、`serverAddress` 与 `serverPort` 推导窄过滤器。配合 `fastTcpFallback: true` 与启用的 `tcpFallback`，新流依次尝试 StreamCore → FastTCP → TLS-TCP；raw-only 模式要求 `tcpFallback: false`。`protocolProfile: lossyWan` 是进一步的两端选项。默认配置仍是两级 StreamCore → TLS-TCP 路径。
+**FastTCP raw 中间层（默认）。** 单节点 `streamCore` 配置省略 `quicStream` 或其 raw 字段时，会启用 StreamCore → FastTCP raw → TLS-TCP 三级链。raw 端口默认比节点端点端口大 1（例如 8443 → 8444），bootstrap URI 由端点 authority 推导（`https://<host>:8443/`），raw 服务器地址来自端点主机/IP，本地源地址来自到 raw 端口的路径探测，两端的 `protocolProfile` 都默认 `lossyWan`（BBR、100 Mbps 初始 pacing 与已验证的弱网调优）。准入密钥从 `LINGRAN_FASTTCP_ADMISSION_KEY` 读取（至少 16 字节，支持 base64、base64url 或 hex）；`admissionKeyEnv` 可选择其他环境变量。`serverPort`、`coverBaseUri`、`serverAddress`、`localAddress`、`linuxTunInterface`、`winDivertDllPath`、`winDivertFilter`、`mtuBytes`、`enableTcpTimestamps` 与 `protocolProfile: default` 可覆盖自动默认值。Linux 自动检测已有 TUN 接口并需要 CAP_NET_ADMIN 或 root；Windows 自动在应用旁发现随包的 WinDivert 2.2.2 x64 DLL 与驱动，也可用 `winDivertDllPath` 显式指定路径；Windows x64 归档包含固定版本文件，省略 `winDivertFilter` 时会从 `localAddress`、`serverAddress` 与 `serverPort` 推导窄过滤器。
+
+在默认三级链中，如果准入密钥、raw 设备或权限不可用，客户端会报告 `cli.fasttcp_raw_skipped`（Desktop 为 `desktop_runtime.fasttcp_raw_skipped`）并改用 StreamCore → TLS-TCP；信任根、证书主机名校验与 bearer 准入不变。`fastTcpFallback: false` 跳过 raw 层但保留 StreamCore/TLS-TCP。要使用遗留 raw-only 模式，需配置 `fastTcpRaw` 块、`tcpFallback: false` 并省略 `fastTcpFallback`；raw 不可用时失败关闭。显式 `fastTcpFallback: true` 保持三级语义并要求 `tcpFallback` 启用。服务端默认在 `quicStream.port + 1` 启用匹配的 raw 监听器；修改端口时请同时设置客户端 `serverPort` 与服务端 `fastTcpRaw.port`。
 
 **质量触发回退 opt-in。** 省略 `quicStream.qualityFallback` 保持默认的仅按状态切换。显式添加该块才启用（仅限启用了 `tcpFallback` 的 `profile: streamCore`），同时适用于默认两级 StreamCore → TLS-TCP 和显式三级 StreamCore → FastTCP → TLS-TCP；它本身绝不会启用 raw FastTCP，也不改变默认配置。每个测量窗口使用活动流的真实 StreamCore 运行期遥测：丢包 EWMA、接收端报告的线上交付速率，以及由已交付字节增量计算的应用 goodput。仅当平滑丢包达到或超过 `lossThreshold`，且已报告的平滑交付速率不超过 `minDeliveryMbps` 或平滑 goodput 不超过 `minGoodputMbps` 时，该窗口才判定为劣化。空闲窗口、缺失或无效遥测与计数器重置不计入劣化。连续 `degradedWindows` 个劣化活动窗口后，只有新流会切换到下一个健康的下级载体（配置三级时为 FastTCP raw，否则为 TLS-TCP）；若没有健康的下级载体，则显式失败关闭（Unavailable/Faulted，无 DIRECT 路径），不会继续向已劣化载体分发。已建流保留在原载体上，质量切换绝不迁移或释放它们。被降级的载体在 `initialCooldownSeconds` 后重试，每次试探仍劣化则翻倍，直至 `maxCooldownSeconds`；重启后的载体处于试探期，只有连续 `healthyWindows` 个健康活动窗口后才完成恢复并重新接收新流。每个载体仍执行各自的策略、认证、allowlist 与 SSRF 校验。字段与默认值：`windowMs` 1000（100–60000）、`lossThreshold` 0.10（0–1）、`minGoodputMbps` 2.0、`minDeliveryMbps` 1.0（0 表示未报告）、`ewmaAlpha` 0.35（(0,1]）、`degradedWindows` 3 与 `healthyWindows` 3（1–100）、`initialCooldownSeconds` 30（1–86400）、`cooldownBackoffMultiplier` 2.0（1–10）、`maxCooldownSeconds` 300（不小于 `initialCooldownSeconds`）。复合快照暴露质量状态、最近原因与平滑指标，质量切换事件可发送给可选观察者；桌面载体编辑器会原样保留该配置块。
 

@@ -325,7 +325,7 @@ public sealed class RuntimeConfigurationTests
     }
 
     [Theory]
-    [InlineData("default", DesktopRuntimeCarrierMode.StreamCoreWithTlsTcpFallback, true, false, false, false)]
+    [InlineData("default", DesktopRuntimeCarrierMode.ThreeTier, true, false, true, false)]
     [InlineData("streamCoreOnly", DesktopRuntimeCarrierMode.StreamCoreOnly, false, false, false, false)]
     [InlineData("tlsTcp", DesktopRuntimeCarrierMode.TlsTcpOnly, false, false, false, false)]
     [InlineData("http3", DesktopRuntimeCarrierMode.Http3Exit, false, false, false, false)]
@@ -362,6 +362,13 @@ public sealed class RuntimeConfigurationTests
             Assert.Equal(9443, plan.FastTcpRawServerPort);
             Assert.Equal(FastTcpRawProtocolProfile.LossyWan, plan.FastTcpRawProtocolProfile);
         }
+        else if (shape == "default")
+        {
+            Assert.True(plan.FastTcpRawConfigured);
+            Assert.Equal(ConfigDefaults.FastTcpRawAdmissionKeyEnvironment, plan.AdmissionKeyEnvironment);
+            Assert.Null(plan.FastTcpRawServerPort);
+            Assert.Equal(FastTcpRawProtocolProfile.LossyWan, plan.FastTcpRawProtocolProfile);
+        }
         else
         {
             Assert.False(plan.FastTcpRawConfigured);
@@ -394,7 +401,7 @@ public sealed class RuntimeConfigurationTests
     }
 
     [Fact]
-    public async Task LoadAsync_DefaultCarrierPlan_StaysStreamCoreWithTlsTcpFallback()
+    public async Task LoadAsync_DefaultCarrierPlan_EnablesThreeTierWithRawDefaults()
     {
         await using var runtime = new DesktopClientRuntime();
 
@@ -402,15 +409,18 @@ public sealed class RuntimeConfigurationTests
 
         Assert.True(result.Succeeded, result.ToString());
         DesktopRuntimeCarrierPlan plan = Assert.IsType<DesktopRuntimeCarrierPlan>(runtime.Snapshot.Configuration?.Carrier);
-        Assert.Equal(DesktopRuntimeCarrierMode.StreamCoreWithTlsTcpFallback, plan.Mode);
+        Assert.Equal(DesktopRuntimeCarrierMode.ThreeTier, plan.Mode);
         Assert.Equal(QuicStreamProfile.StreamCore, plan.Profile);
         Assert.Equal(QuicStreamTlsBackend.Auto, plan.TlsBackend);
         Assert.Null(plan.TcpFallback);
         Assert.True(plan.TcpFallbackEnabled);
-        Assert.False(plan.FastTcpRawConfigured);
+        Assert.True(plan.FastTcpRawConfigured);
+        Assert.Equal(ConfigDefaults.FastTcpRawAdmissionKeyEnvironment, plan.AdmissionKeyEnvironment);
+        Assert.Null(plan.FastTcpRawServerPort);
+        Assert.Equal(FastTcpRawProtocolProfile.LossyWan, plan.FastTcpRawProtocolProfile);
         Assert.Equal(ConfigDefaults.TlsTcpFlowWindowBytes, plan.TlsTcpFlowWindowBytes);
         Assert.Null(plan.FastTcpFallback);
-        Assert.False(plan.FastTcpFallbackEnabled);
+        Assert.True(plan.FastTcpFallbackEnabled);
         Assert.False(plan.FastTcpRawOnlyEnabled);
     }
 
@@ -442,16 +452,19 @@ public sealed class RuntimeConfigurationTests
     }
 
     [Fact]
-    public void Capabilities_AdvertiseFastTcpRawAndThreeTierAsExplicitOptIn()
+    public void Capabilities_AdvertiseFastTcpRawAndThreeTierAsDefaults()
     {
         DesktopRuntimeFeature raw = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "transport.fasttcp-raw");
         DesktopRuntimeFeature threeTier = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "transport.three-tier-fallback");
         Assert.True(raw.Available);
         Assert.True(threeTier.Available);
-        Assert.Contains("opt-in", raw.Detail, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Never a default", raw.Detail, StringComparison.Ordinal);
-        Assert.Contains("explicit opt-in", threeTier.Detail, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("default stays StreamCore", threeTier.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Enabled by default", raw.Detail, StringComparison.Ordinal);
+        Assert.Contains("lossyWan", raw.Detail, StringComparison.Ordinal);
+        Assert.Contains("skipped with a warning", raw.Detail, StringComparison.Ordinal);
+        Assert.Contains("StreamCore/TLS-TCP", raw.Detail, StringComparison.Ordinal);
+        Assert.Contains("Default for a single-node", threeTier.Detail, StringComparison.Ordinal);
+        Assert.Contains("fastTcpFallback: false", threeTier.Detail, StringComparison.Ordinal);
+        Assert.Contains("StreamCore/TLS-TCP", threeTier.Detail, StringComparison.Ordinal);
         DesktopRuntimeFeature udp = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "entry.socks5-udp-associate");
         Assert.True(udp.Available);
         Assert.Contains("StreamCore", udp.Detail, StringComparison.Ordinal);

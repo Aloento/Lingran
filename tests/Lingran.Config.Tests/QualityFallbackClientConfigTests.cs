@@ -27,14 +27,14 @@ public sealed class QualityFallbackClientConfigTests
         Fixtures.Parse(ConfigCodec.ParseClient(Fixtures.WithClientField(SingleNodeClientJson, "\"quicStream\": { " + quicJson + " }")));
 
     [Fact]
-    public void Omitted_qualityFallback_keeps_the_default_streamcore_to_t1_behavior_and_serialization()
+    public void Omitted_qualityFallback_keeps_the_default_streamcore_to_tls_tcp_behavior_and_serialization()
     {
         ClientConfig client = Parse("\"profile\": \"streamCore\"");
         Fixtures.AssertValid(client);
         ClientQuicStreamConfig quic = Assert.IsType<ClientQuicStreamConfig>(client.QuicStream!);
         Assert.Null(quic.QualityFallback);
         Assert.True(quic.TcpFallbackEnabled);
-        Assert.False(quic.FastTcpFallbackEnabled);
+        Assert.True(quic.FastTcpFallbackEnabled);
         Assert.Null(quic.FastTcpRaw);
         string json = ConfigCodec.Serialize(client);
         Assert.DoesNotContain("qualityFallback", json, StringComparison.Ordinal);
@@ -46,14 +46,14 @@ public sealed class QualityFallbackClientConfigTests
     }
 
     [Fact]
-    public void Explicit_qualityFallback_block_roundtrips_without_enabling_raw_fasttcp()
+    public void Explicit_qualityFallback_block_roundtrips_without_raw_fasttcp_configuration()
     {
         const string quic = "\"profile\": \"streamCore\", \"tcpFallback\": true, \"qualityFallback\": { \"windowMs\": 500, \"lossThreshold\": 0.2, \"minGoodputMbps\": 3.5, \"minDeliveryMbps\": 0.5, \"ewmaAlpha\": 0.4, \"degradedWindows\": 4, \"healthyWindows\": 5, \"initialCooldownSeconds\": 10, \"cooldownBackoffMultiplier\": 1.5, \"maxCooldownSeconds\": 100 }";
         ClientConfig client = Parse(quic);
         Fixtures.AssertValid(client);
         ClientQuicStreamConfig parsed = Assert.IsType<ClientQuicStreamConfig>(client.QuicStream!);
         Assert.True(parsed.TcpFallbackEnabled);
-        Assert.False(parsed.FastTcpFallbackEnabled);
+        Assert.True(parsed.FastTcpFallbackEnabled);
         Assert.Null(parsed.FastTcpRaw);
         ClientQualityFallbackConfig quality = Assert.IsType<ClientQualityFallbackConfig>(parsed.QualityFallback);
         Assert.Equal(500, quality.WindowMs);
@@ -101,7 +101,7 @@ public sealed class QualityFallbackClientConfigTests
     }
 
     [Fact]
-    public void Explicit_three_tier_with_qualityFallback_is_valid_and_keeps_three_tier_opt_in()
+    public void Explicit_three_tier_with_qualityFallback_is_valid_and_preserves_settings()
     {
         string quicField = "\"quicStream\": { \"profile\": \"streamCore\", \"tcpFallback\": true, \"fastTcpFallback\": true, \"fastTcpRaw\": { " + RawBody + ", \"serverPort\": 9443 }, \"qualityFallback\": { \"degradedWindows\": 2, \"healthyWindows\": 2 } }";
         ConfigResult<ClientConfig> result = ConfigCodec.ParseClient(Fixtures.WithClientField(SingleNodeClientJson, quicField));

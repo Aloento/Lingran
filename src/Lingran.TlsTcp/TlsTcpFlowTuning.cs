@@ -40,7 +40,7 @@ internal static class TlsTcpFlowTuning
     private const long ReceiveWindowBudgetBytes = 256L * 1024 * 1024;
 
     /// <summary>
-    /// Opt-in flow receive-window selection. Explicit LINGRAN_TLS_TCP_FLOW_WINDOW_BYTES (4 KiB..32 MiB) wins; otherwise an
+    /// Flow receive-window selection. Explicit LINGRAN_TLS_TCP_FLOW_WINDOW_BYTES (4 KiB..32 MiB) wins; otherwise an
     /// enabled auto-high decision selects the 24 MiB HB receive window. Auto-low, auto-off and invalid probes leave the
     /// configured window unchanged. Any override must still fit the 256 MiB receive-window budget (server always;
     /// client when an override is selected).
@@ -106,7 +106,7 @@ internal static class TlsTcpFlowTuning
     }
 
     /// <summary>
-    /// Server-side flow cap for the opt-in auto-high HB tier. The server has no client-style flow-limit environment
+    /// Server-side flow cap for the auto-high HB tier. The server has no client-style flow-limit environment
     /// override; auto-high caps both the global and per-connection configured limits at 8 so that 8 x 24 MiB = 192 MiB
     /// fits the 256 MiB receive-window budget. Auto-low/off leaves server flow limits untouched.
     /// </summary>

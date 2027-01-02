@@ -9,12 +9,13 @@ using System.Text;
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// Opt-in native OpenSSL 3 backend for TLS-TCP (LINGRAN_TLS_TCP_TLS_BACKEND=openssl). It performs a standard TLS 1.3
-/// handshake with the standard HTTPS ALPN h2 through the system libssl/libcrypto and can hand the record layer to the
-/// Linux kernel TLS ULP (LINGRAN_TLS_TCP_KTLS=1, OpenSSL SSL_OP_ENABLE_KTLS). No early data / 0-RTT API is ever
-/// called, session tickets and renegotiation are disabled, and the presented certificate chain is validated
-/// by the same TLS-TCP explicit-root validator before any application byte is accepted or returned.
-/// This backend is opt-in and is never selected unless the environment requests it.
+/// Native OpenSSL 3 backend for TLS-TCP (TLS-TCP). It performs a standard TLS 1.3 handshake with the standard HTTPS ALPN h2
+/// through the system libssl/libcrypto and can hand the record layer to the Linux kernel TLS ULP
+/// (OpenSSL SSL_OP_ENABLE_KTLS). It is selected by default on Linux when available, with fallback to the
+/// platform TLS backend otherwise; LINGRAN_TLS_TCP_TLS_BACKEND=platform or portable opts out and openssl forces it.
+/// No early data / 0-RTT API is ever called, session tickets and renegotiation are disabled, and the presented
+/// certificate chain is validated by the same TLS-TCP explicit-root validator before any application byte is
+/// accepted or returned. LINGRAN_TLS_TCP_KTLS=0 disables kernel TLS on Linux; kTLS is attempted by default on Linux.
 /// </summary>
 internal static class NativeOpenSsl
 {
@@ -122,10 +123,20 @@ internal static class NativeOpenSsl
     internal static bool KtlsRequested()
     {
         string? value = Environment.GetEnvironmentVariable("LINGRAN_TLS_TCP_KTLS")?.Trim();
-        if (!(value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))) return false;
+        if (string.Equals(value, "0", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "off", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "no", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        bool explicitRequest = string.Equals(value, "1", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "on", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase);
         if (!OperatingSystem.IsLinux())
         {
-            Console.Error.WriteLine("tls-tcp-native-tls: LINGRAN_TLS_TCP_KTLS is only supported on Linux; ignored.");
+            if (explicitRequest) Console.Error.WriteLine("tls-tcp-native-tls: LINGRAN_TLS_TCP_KTLS is only supported on Linux; ignored.");
             return false;
         }
         return true;

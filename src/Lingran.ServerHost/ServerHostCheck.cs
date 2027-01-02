@@ -10,6 +10,7 @@ namespace Lingran.ServerHost;
 public sealed class ServerHostCheckResult
 {
     public IReadOnlyList<HostDiagnostic> Diagnostics { get; init; } = [];
+    public ServerHostOptions? Options { get; init; }
     public CertificateStatus? Certificate { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = [];
     public IReadOnlyList<string> TlsProtocols { get; init; } = [];
@@ -64,10 +65,12 @@ public static class ServerHostCheck
             }
 
             var warnings = status.Warnings.Select(warning => warning.Message).ToList();
+            warnings.AddRange(plan.Warnings);
             if (tls12) warnings.Add(HostWarnings.Tls12Compatibility);
             return new ServerHostCheckResult
             {
                 Diagnostics = diagnostics,
+                Options = plan.Options,
                 Certificate = status,
                 Warnings = warnings,
                 TlsProtocols = tlsProtocols,
@@ -85,6 +88,8 @@ public static class ServerHostCheck
             {
                 Diagnostics = [new HostDiagnostic(HostErrorCodes.CertificatePreflightFailed, "$.certificate",
                     "The certificate preflight failed (" + exception.GetType().Name + ").")],
+                Options = plan.Options,
+                Warnings = plan.Warnings,
                 TlsProtocols = tlsProtocols,
                 Mode = coverOptions.Mode,
                 Listeners = listeners,

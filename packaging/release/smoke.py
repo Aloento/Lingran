@@ -331,8 +331,20 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     quic_stream = server_template.get("quicStream", {})
     check(quic_stream.get("tokenStoreDirectory") == expected_root + "/tokens" and quic_stream.get("allow"),
           "server config template is missing its absolute token store or allowlist")
+    server_raw = quic_stream.get("fastTcpRaw", {})
+    check(quic_stream.get("profile") == "streamCore" and quic_stream.get("tcpFallback") is True
+          and server_raw.get("port") == 8444 and server_raw.get("protocolProfile") == "lossyWan"
+          and server_raw.get("admissionKeyEnv") == "LINGRAN_FASTTCP_ADMISSION_KEY",
+          "server config template is missing the default three-tier lossyWan raw FastTCP settings")
     check(client_template.get("version") == 1 and client_template.get("nodes") and client_template.get("pools"),
           "client config template is missing nodes or pools")
+    client_quic = client_template.get("quicStream", {})
+    client_raw = client_quic.get("fastTcpRaw", {})
+    check(client_quic.get("profile") == "streamCore" and client_quic.get("tcpFallback") is True
+          and client_quic.get("fastTcpFallback") is True and client_raw.get("serverPort") == 8444
+          and client_raw.get("protocolProfile") == "lossyWan"
+          and client_raw.get("admissionKeyEnv") == "LINGRAN_FASTTCP_ADMISSION_KEY",
+          "client config template is missing the default three-tier lossyWan raw FastTCP settings")
     credential = client_template["nodes"][0].get("credential", {})
     check(credential.get("kind") == "environment" and credential.get("name") == "LINGRAN_EDGE_A_TOKEN",
           "client template must reference an environment credential")

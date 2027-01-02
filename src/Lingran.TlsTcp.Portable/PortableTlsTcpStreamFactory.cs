@@ -19,19 +19,24 @@ public sealed class PortableTlsTcpStreamFactory : ITlsTcpStreamFactory
     public static PortableTlsTcpStreamFactory Instance { get; } = new();
 
     /// <summary>
-    /// Selects the default TLS-TCP backend for this host: platform <see cref="SslStream"/> where native
-    /// TLS 1.3 is available (Windows 11 / Server 2022+, modern Linux/macOS), otherwise this portable
-    /// pure-C# TLS 1.3 backend. Hosts that inject an explicit factory bypass this selection.
+    /// Selects the default TLS-TCP (TLS-TCP) TLS backend for this host. On Linux the native OpenSSL 3 backend is preferred
+    /// when its shared libraries are available (with kernel TLS enabled by default); other platforms use platform
+    /// <see cref="SslStream"/> where native TLS 1.3 is available (Windows 11 / Server 2022+, modern macOS), otherwise
+    /// this portable pure-C# TLS 1.3 backend. LINGRAN_TLS_TCP_TLS_BACKEND=platform|portable|openssl|auto overrides the
+    /// selection; an unavailable explicit native request logs and falls back to platform TLS.
     /// </summary>
     public static ITlsTcpStreamFactory CreateForCurrentPlatform()
     {
-        // Opt-in TLS-TCP path: use the system OpenSSL 3 backend (optionally with Linux kTLS).
-        // The default remains the platform SslStream / portable TLS 1.3 selection below.
         string? requested = Environment.GetEnvironmentVariable("LINGRAN_TLS_TCP_TLS_BACKEND")?.Trim();
-        if (string.Equals(requested, "openssl", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(requested, "portable", StringComparison.OrdinalIgnoreCase)) return Instance;
+        if (string.Equals(requested, "platform", StringComparison.OrdinalIgnoreCase))
+            return PlatformSupportsNativeTls13() ? SslTcpStreamFactory.Instance : Instance;
+        bool nativeRequested = string.Equals(requested, "openssl", StringComparison.OrdinalIgnoreCase);
+        bool automatic = string.IsNullOrEmpty(requested) || string.Equals(requested, "auto", StringComparison.OrdinalIgnoreCase);
+        if (nativeRequested || (automatic && OperatingSystem.IsLinux()))
         {
             if (NativeOpenSslTcpStreamFactory.IsAvailable(out string? error)) return NativeOpenSslTcpStreamFactory.Instance;
-            Console.Error.WriteLine("tls-tcp-native-tls: requested backend unavailable (" + error + "); using platform TLS.");
+            if (nativeRequested) Console.Error.WriteLine("tls-tcp-native-tls: requested backend unavailable (" + error + "); using platform TLS.");
         }
         return PlatformSupportsNativeTls13() ? SslTcpStreamFactory.Instance : Instance;
     }

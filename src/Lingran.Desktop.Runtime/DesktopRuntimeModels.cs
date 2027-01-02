@@ -153,9 +153,9 @@ public enum DesktopRuntimeCarrierMode
 }
 
 /// <summary>
-/// The configured carrier plan reported by the runtime. It mirrors the Config semantics for opt-in
-/// FastTCP raw and three-tier fallback without changing them, and it carries only the admission-key
-/// environment variable name, never a key value.
+/// The configured carrier plan reported by the runtime. It mirrors the Config semantics for FastTCP raw
+/// and three-tier fallback without changing them, and it carries only the admission-key environment
+/// variable name, never a key value.
 /// </summary>
 public sealed record DesktopRuntimeCarrierPlan
 {
@@ -189,6 +189,7 @@ public sealed record DesktopRuntimeCarrierPlan
     public static DesktopRuntimeCarrierPlan From(ClientQuicStreamConfig? config)
     {
         config ??= new ClientQuicStreamConfig();
+        bool rawActive = config.FastTcpFallbackEnabled || config.FastTcpRawOnlyEnabled;
         return new DesktopRuntimeCarrierPlan
         {
             Profile = config.Profile,
@@ -197,13 +198,14 @@ public sealed record DesktopRuntimeCarrierPlan
             TcpFallback = config.TcpFallback,
             TcpFallbackEnabled = config.TcpFallbackEnabled,
             TlsTcpFlowWindowBytes = config.TlsTcpFlowWindowBytes,
-            FastTcpRawConfigured = config.FastTcpRaw is not null,
+            FastTcpRawConfigured = config.FastTcpRaw is not null || rawActive,
             FastTcpFallback = config.FastTcpFallback,
             FastTcpFallbackEnabled = config.FastTcpFallbackEnabled,
             FastTcpRawOnlyEnabled = config.FastTcpRawOnlyEnabled,
             FastTcpRawKillSwitch = config.FastTcpRaw is not null && config.FastTcpFallback == false,
-            FastTcpRawProtocolProfile = config.FastTcpRaw?.ProtocolProfile,
-            AdmissionKeyEnvironment = config.FastTcpRaw?.AdmissionKeyEnv,
+            FastTcpRawProtocolProfile = config.FastTcpRaw?.ProtocolProfile ?? (rawActive ? Lingran.Config.FastTcpRawProtocolProfile.LossyWan : null),
+            AdmissionKeyEnvironment = config.FastTcpRaw is not null ? config.EffectiveFastTcpRaw.EffectiveAdmissionKeyEnv
+                : rawActive ? ConfigDefaults.FastTcpRawAdmissionKeyEnvironment : null,
             FastTcpRawServerPort = config.FastTcpRaw?.ServerPort,
         };
     }
@@ -263,6 +265,7 @@ public sealed record DesktopRuntimeTrafficSnapshot
 }
 
 /// <summary>The carrier actually in use by a connected exit (StreamCore, TLS-TCP, explicit opt-in FastTCP raw or HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
+/// <summary>The carrier actually in use by a connected exit (StreamCore, TLS-TCP, FastTCP raw or HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
 public sealed record DesktopRuntimeCarrier
 {
     public required string Name { get; init; }
@@ -309,8 +312,8 @@ public static class DesktopRuntimeCapabilities
     [
         new() { Id = "transport.streamcore-tls13", Name = "StreamCore over UDP with TLS 1.3", Available = true, Detail = "Default UDP carrier with native UDP datagrams; quicStream.tcpFallback defaults to true, adding TLS-TCP fallback with caller-supplied trust roots and strict hostname validation." },
         new() { Id = "transport.tls-tcp", Name = "TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCore UDP is unavailable, or selected directly with quicStream.profile: tlsTcp; TCP exits only, UDP ASSOCIATE fails closed." },
-        new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpRaw: requires profile streamCore, one node, OS capture (linuxTunInterface or WinDivert, bundled with Windows archives unless overridden), an admission key resolved from the environment variable named by admissionKeyEnv (the key value is never shown), and tcpFallback: false for legacy raw-only mode. Never a default; startup failures fail closed without silently falling back." },
-        new() { Id = "transport.three-tier-fallback", Name = "StreamCore -> FastTCP raw -> TLS-TCP three-tier fallback (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpFallback: true with tcpFallback enabled, a fastTcpRaw block and a distinct fastTcpRaw.serverPort; it requires a single node. fastTcpFallback: false is a kill switch that skips the raw block and keeps ordinary StreamCore/TLS-TCP. The default stays StreamCore UDP with TLS-TCP fallback." },
+        new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (enabled by default)", Available = true, Detail = "Enabled by default for the default single-node StreamCore profile with the lossyWan profile and quicStream.port + 1 raw port. Addresses, cover URI, source address and raw port are derived unless explicitly set; an admission key is read from LINGRAN_FASTTCP_ADMISSION_KEY or the configured admissionKeyEnv (the key value is never shown). Linux TUN and Windows WinDivert (bundled 2.2.2 supply or an explicit path) are auto-detected; when the key, device or permission is unavailable only the raw tier is skipped with a warning, and StreamCore/TLS-TCP continue with unchanged TLS and identity checks. Explicit fastTcpFallback: true keeps the same optional skipping semantics; legacy raw-only mode still fails closed." },
+        new() { Id = "transport.three-tier-fallback", Name = "StreamCore -> FastTCP raw -> TLS-TCP three-tier fallback (default)", Available = true, Detail = "Default for a single-node StreamCore configuration with tcpFallback enabled: StreamCore first, FastTCP raw second (lossyWan, default port and derived addresses), TLS-TCP last. fastTcpFallback: false is a kill switch that skips the raw tier and keeps ordinary StreamCore/TLS-TCP; tcpFallback: false selects legacy raw-only mode. A raw prerequisite failure degrades to StreamCore/TLS-TCP with a warning." },
         new() { Id = "entry.socks5-connect", Name = "SOCKS5 CONNECT", Available = true, Detail = "Served on the real loopback mixed entry endpoint." },
         new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = true, Detail = "Native UDP datagrams through StreamCore while it is the active carrier; TLS-TCP, FastTCP raw and HTTP/3 fail closed." },
         new() { Id = "entry.http-connect", Name = "HTTP CONNECT", Available = true, Detail = "Served on the same loopback entry endpoint as SOCKS5." },
@@ -395,7 +398,7 @@ public static class DesktopRuntimeValidationNotEvaluated
 {
     public static IReadOnlyList<string> All { get; } =
     [
-        "server-reachability: ValidateAsync does not open a connection; ConnectAsync composes and starts the configured carrier (StreamCore UDP/TLS 1.3 with TLS-TCP fallback by default, or the explicitly configured TLS-TCP, HTTP/3 exit, FastTCP raw or three-tier profile) and reports the real handshake and active exit carrier.",
+        "server-reachability: ValidateAsync does not open a connection; ConnectAsync composes and starts the configured carrier (StreamCore UDP/TLS 1.3 with FastTCP raw and TLS-TCP fallback by default, or the explicitly configured TLS-TCP, HTTP/3 exit or legacy FastTCP raw-only profile) and reports the real handshake and active exit carrier.",
         "policy-health-probes: ValidateAsync compiles the policy and enables ClientHost-derived health at runtime only; it runs no latency or reachability measurement.",
         "tun, system-proxy, fake-ip, lan-share, relay: unsupported and fail closed; validation reads or changes no system setting. System DNS takeover is an explicit opt-in that starts only on ConnectAsync and restores the original settings on disconnect; its DNS upstream is contacted directly, not through the proxy tunnel.",
         "node-snapshot-store: not part of Original configuration loading; no snapshot bundle is read or written by this runtime.",

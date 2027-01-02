@@ -6,15 +6,15 @@ It is a portable archive, not a signed installer or operating-system package. Op
 
 ## Contents
 
-- `cli/{{CLI_FILE}}` - `lingran` command-line client: local HTTP/SOCKS5 proxy over StreamCore (UDP) with TLS-TCP fallback.
-- `server/{{SERVER_FILE}}` - ServerHost: HTTPS cover listener plus StreamCore (UDP) exit with same-port TLS-TCP fallback.
+- `cli/{{CLI_FILE}}` - `lingran` command-line client: local HTTP/SOCKS5 proxy over the default StreamCore → FastTCP raw → TLS-TCP fallback chain.
+- `server/{{SERVER_FILE}}` - ServerHost: HTTPS cover listener plus StreamCore (UDP) exit with an auto-enabled FastTCP raw listener and same-port TLS-TCP fallback.
 - `desktop/{{DESKTOP_FILE}}` - The Lingran desktop client using the same client runtime as the CLI.
 - `config/server.example.json` and `config/client.example.json` - starting configuration templates. The server template uses absolute deployment paths under `{{SERVER_ROOT}}`; replace the example hostname `edge.example.com` and provide your own certificate and token material.
 - `service/` - `README.md` documents the optional ServerHost service management built into the C# ServerHost command (systemd on Linux, launchd on macOS and Service Control Manager on Windows). No shell or PowerShell helper is bundled; nothing is installed or started automatically.
 - `licenses/` - AGPL-3.0-only license, third-party notices and native provenance.
 - `manifest.json`, `sbom.cdx.json`, `SHA256SUMS` - inventory, CycloneDX SBOM and checksums.
 - `smoke.py` - portable verification and local loopback smoke script (Python 3.10 or later).
-- Optional transports are explicit opt-in choices: FastTCP raw packets through `quicStream.fastTcpRaw` (with a separate raw port or the three-tier StreamCore to FastTCP to TLS-TCP chain), the lossy-WAN profile `lossyWan`, QUIC-L3 mode and Windows TUN. They require additional configuration or privileges described below and in the repository documentation. The packaged configuration templates keep the default `streamCore` profile with `tcpFallback: true` and contain no `fastTcpRaw` block.
+- The packaged templates enable the default single-node three-tier chain StreamCore → FastTCP raw → TLS-TCP. FastTCP raw uses `protocolProfile: lossyWan` on TCP 8444 (one above the StreamCore/TLS-TCP port 8443), derives its bootstrap endpoint from the node endpoint authority, and reads the shared admission key from `LINGRAN_FASTTCP_ADMISSION_KEY` on both ends. Set the same key on both ends and supply a raw device to activate the middle tier: an existing Linux TUN interface with CAP_NET_ADMIN/root, or Windows WinDivert 2.2.2 x64 with elevation (the Windows archive bundles it beside the application; use `fastTcpRaw.winDivertDllPath` to override the location). If the key, device or permission is unavailable, both peers print a clear warning and continue over StreamCore and TLS-TCP without relaxing certificate, hostname or token checks. Open TCP 443, UDP 8443, TCP 8443 and TCP 8444 on the server firewall while the raw listener is active. QUIC-L3 mode and Windows TUN remain explicit opt-ins with their own requirements.
 {{EXTRA_TOOL}}
 ## Verify before running
 
@@ -41,18 +41,19 @@ The bundled server template uses absolute paths under `{{SERVER_ROOT}}`: the cer
 
 1. Keep this folder as your working directory. Create `{{PKI_DIR}}` and put `ca.pem`, `server.pem` and the matching `server-key.pem` there. The leaf certificate must cover the hostname clients use and be issued by the CA in `ca.pem`. Restrict `server.pem` and `server-key.pem` to the owner (on Unix run `chmod 600 {{PKI_DIR}}/server.pem {{PKI_DIR}}/server-key.pem`; on Windows allow only your account, SYSTEM and Administrators).
 2. Copy `config/server.example.json` to `{{SERVER_CONFIG}}`; replace `edge.example.com` with your hostname and adjust `allow` (the example permits only `1.1.1.1:443`). Issue a token (the store path must match `quicStream.tokenStoreDirectory`{{UNIX_SERVER_SUDO_NOTE}}):
+   To activate FastTCP raw, set `LINGRAN_FASTTCP_ADMISSION_KEY` to a shared 16+ byte key (for example `openssl rand -base64 32`) for the server and use the same value for the client.
    `{{TOKEN_ISSUE}}`
 3. Validate and start the server using the absolute configuration path:
    `{{SERVER_CHECK}}`
    `{{SERVER_SERVE}}`
-4. Put the printed token in an environment variable for the client, for example `LINGRAN_EDGE_A_TOKEN`. Copy `config/client.example.json` to `client.json`; replace `edge.example.com` with your server hostname and adjust `endpoint` if needed.
+4. Put the printed token in an environment variable for the client, for example `LINGRAN_EDGE_A_TOKEN`, and set the same `LINGRAN_FASTTCP_ADMISSION_KEY` value there. Copy `config/client.example.json` to `client.json`; replace `edge.example.com` with your server hostname and adjust `endpoint` if needed. If the admission key or raw device/permission is unavailable, the client warns and continues over StreamCore and TLS-TCP.
 5. Validate and start the client against the CA at `{{CA_FILE}}`, then point an application at HTTP or SOCKS5 proxy `127.0.0.1:7890`:
    `{{CLIENT_CHECK}}`
    `{{CLIENT_RUN}}`
 
 {{PLATFORM_NOTES}}
 
-Nothing is installed automatically by this archive: no service is registered or started and no TUN adapter, firewall rule, OS proxy change or DNS change is applied. The optional `ServerHost service` commands must be run explicitly (see `service/README.md`); smoke only checks help output and static documentation. Windows TUN, raw FastTCP and the Windows L3 gateway are explicit opt-ins; Windows archives stage `wintun.dll`, `WinDivert.dll` and `WinDivert64.sys` beside each app, and loading a kernel driver requires an elevated terminal. Linux network tuning requires root plus explicit consent. QUIC-L3 client and server modes are explicit opt-ins with separate requirements. Full user documentation is in the Lingran repository under `docs/` (English and 简体中文), covering certificates, tokens, configuration and troubleshooting.
+Nothing is installed automatically by this archive: no service is registered or started and no TUN adapter, firewall rule, OS proxy change or DNS change is applied. The optional `ServerHost service` commands must be run explicitly (see `service/README.md`); smoke only checks help output and static documentation. Windows TUN, the Windows L3 gateway and system DNS takeover are explicit opt-ins; FastTCP raw is part of the default chain when its key and device are available; Windows archives stage `wintun.dll`, `WinDivert.dll` and `WinDivert64.sys` beside each app, and loading a kernel driver requires an elevated terminal. Linux network tuning requires root plus explicit consent. QUIC-L3 client and server modes are explicit opt-ins with separate requirements. Full user documentation is in the Lingran repository under `docs/` (English and 简体中文), covering certificates, tokens, configuration and troubleshooting.
 
 ## License and provenance
 

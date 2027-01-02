@@ -127,7 +127,7 @@ public sealed class CliCommandLineTests
         string defaultsPath = directory.WriteConfig(CliTestConfig.SingleNode());
         CliHarnessResult defaults = await CliHarness.RunAsync(["check-config", "--config", defaultsPath]);
         Assert.Equal(0, defaults.ExitCode);
-        Assert.Contains("carrier: StreamCore + TLS-TCP fallback (native UDP while StreamCore active)", defaults.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("carrier: StreamCore → FastTCP raw → TLS-TCP fallback", defaults.StandardOutput, StringComparison.Ordinal);
         Assert.DoesNotContain("quic-fec:", defaults.StandardOutput, StringComparison.Ordinal);
         Assert.DoesNotContain("quic-udp-fec:", defaults.StandardOutput, StringComparison.Ordinal);
 

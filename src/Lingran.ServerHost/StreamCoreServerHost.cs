@@ -320,59 +320,23 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                         "The bootstrap target port must equal the raw FastTCP streamCore listen port."));
                 }
-                ProtocolConfig baseProtocol = settings.ProtocolConfig;
-                IPEndPoint rawEndPoint = new(settings.BindAddress, rawPort);
-                string coverHost = rawEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "::1" : "127.0.0.1";
-                int coverPort = host.CoverServer.BoundPort;
-                if (coverPort is < 1 or > 65535)
-                {
-                    throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawStartFailed, "$.fastTcpRaw",
-                        "The real Cover front door has no bound TCP port for raw FastTCP cover relay."));
-                }
-                FastTcpAppearanceServerOptions appearanceOptions = FastTcpAppearancePublicProfile.CreateServerOptions(
-                    rawEndPoint, rawOptions.AdmissionKey,
-                    new TcpFastTcpCoverBackend(coverHost, coverPort),
-                    osTemplate: rawOptions.OsTemplate,
-                    mtuBytes: rawOptions.MtuBytes,
-                    enableTcpTimestamps: rawOptions.EnableTcpTimestamps,
-                    bootstrapTokens: rawOptions.Authority);
-                ProtocolConfig rawProtocol = appearanceOptions.CreateSessionProtocolConfig(symbolBytes =>
-                    BuildRawProtocolConfig(baseProtocol, rawOptions.MtuBytes, rawOptions.ProtocolProfile, symbolBytes));
-                FastTcpRawDeviceOptions rawDeviceOptions = rawOptions.Device;
-                if (OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(rawDeviceOptions.WinDivertFilter))
+                if (rawOptions.Optional)
                 {
                     try
                     {
-                        rawDeviceOptions = rawDeviceOptions.WithWinDivertFilter(
-                            FastTcpRawWinDivertFilter.BuildServer(settings.BindAddress, rawPort));
+                        fastTcpRaw = await CreateFastTcpRawRuntime(host, settings, rawOptions, rawPort, processor, certificateSource).ConfigureAwait(false);
                     }
-                    catch (ArgumentException exception)
+                    catch (Exception exception) when (exception is not OperationCanceledException && exception is not OutOfMemoryException)
                     {
-                        throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
-                            "The WinDivert filter could not be derived from quicStream.bind and the raw FastTCP port; set --fasttcp-raw-windivert-filter explicitly."), exception);
+                        string reason = exception is ServerHostStartException startException
+                            ? startException.Diagnostic.Message
+                            : "The raw FastTCP listener could not be started (" + exception.GetType().Name + ").";
+                        host.AddStartupWarning("The raw FastTCP listener was skipped: " + reason + " StreamCore and TLS-TCP remain available.");
                     }
                 }
-                IFastTcpPacketDevice rawDevice;
-                try { rawDevice = rawDeviceOptions.Open(); }
-                catch (FastTcpRawDeviceException exception)
+                else
                 {
-                    throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawRuntimeUnavailable, "$.fastTcpRaw", exception.Message), exception);
-                }
-                FastTcpRawListener? rawListener = null;
-                try
-                {
-                    rawListener = new FastTcpRawListener(rawDevice, appearanceOptions, rawProtocol, handshakeOptions: null,
-                        receiveBatchSize: rawOptions.PumpReceiveBatchSize, sendBatchSize: rawOptions.PumpSendBatchSize,
-                        outboundCapacity: rawOptions.OutboundCapacity);
-                    fastTcpRaw = new FastTcpRawServerRuntime(rawListener, processor, settings, certificateSource, rawProtocol,
-                        rawOptions.MaxConcurrentSessions, rawOptions.ProtocolProfile);
-                }
-                catch (Exception exception)
-                {
-                    if (rawListener is not null) { try { await rawListener.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
-                    else { try { await rawDevice.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
-                    throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawStartFailed, "$.fastTcpRaw",
-                        "The raw FastTCP listener could not be composed (" + exception.GetType().Name + "); no raw fallback was started."), exception);
+                    fastTcpRaw = await CreateFastTcpRawRuntime(host, settings, rawOptions, rawPort, processor, certificateSource).ConfigureAwait(false);
                 }
             }
             udpServer = new StreamCoreUdpServer(new StreamCoreUdpServerOptions
@@ -447,6 +411,69 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             throw;
         }
     }
+
+    private static async Task<FastTcpRawServerRuntime> CreateFastTcpRawRuntime(
+        ServerHostType host, StreamCoreServerSettings settings, ServerHostFastTcpRawOptions rawOptions, int rawPort,
+        SessionProcessor processor, StreamCoreCoverCertificateSource certificateSource)
+    {
+        ProtocolConfig baseProtocol = settings.ProtocolConfig;
+        IPEndPoint rawEndPoint = new(settings.BindAddress, rawPort);
+        string coverHost = rawEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "::1" : "127.0.0.1";
+        int coverPort = host.CoverServer.BoundPort;
+        if (coverPort is < 1 or > 65535)
+        {
+            throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawStartFailed, "$.fastTcpRaw",
+                "The real Cover front door has no bound TCP port for raw FastTCP cover relay."));
+        }
+        FastTcpAppearanceServerOptions appearanceOptions = FastTcpAppearancePublicProfile.CreateServerOptions(
+            rawEndPoint, rawOptions.AdmissionKey,
+            new TcpFastTcpCoverBackend(coverHost, coverPort),
+            osTemplate: rawOptions.OsTemplate,
+            mtuBytes: rawOptions.MtuBytes,
+            enableTcpTimestamps: rawOptions.EnableTcpTimestamps,
+            bootstrapTokens: rawOptions.Authority);
+        ProtocolConfig rawProtocol = appearanceOptions.CreateSessionProtocolConfig(symbolBytes =>
+            BuildRawProtocolConfig(baseProtocol, rawOptions.MtuBytes, rawOptions.ProtocolProfile, symbolBytes));
+        FastTcpRawDeviceOptions rawDeviceOptions = rawOptions.Device;
+        if (OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(rawDeviceOptions.WinDivertFilter))
+        {
+            try
+            {
+                rawDeviceOptions = rawDeviceOptions.WithWinDivertFilter(
+                    FastTcpRawWinDivertFilter.BuildServer(settings.BindAddress, rawPort));
+            }
+            catch (ArgumentException exception)
+            {
+                throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
+                    "The WinDivert filter could not be derived from quicStream.bind and the raw FastTCP port; set --fasttcp-raw-windivert-filter explicitly."), exception);
+            }
+        }
+        IFastTcpPacketDevice rawDevice;
+        try { rawDevice = rawDeviceOptions.Open(); }
+        catch (FastTcpRawDeviceException exception)
+        {
+            throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawRuntimeUnavailable, "$.fastTcpRaw", exception.Message), exception);
+        }
+        FastTcpRawListener? rawListener = null;
+        try
+        {
+            rawListener = new FastTcpRawListener(rawDevice, appearanceOptions, rawProtocol, handshakeOptions: null,
+                receiveBatchSize: rawOptions.PumpReceiveBatchSize, sendBatchSize: rawOptions.PumpSendBatchSize,
+                outboundCapacity: rawOptions.OutboundCapacity);
+            return new FastTcpRawServerRuntime(rawListener, processor, settings, certificateSource, rawProtocol,
+                rawOptions.MaxConcurrentSessions, rawOptions.ProtocolProfile);
+        }
+        catch (Exception exception)
+        {
+            if (rawListener is not null) { try { await rawListener.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+            else { try { await rawDevice.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+            throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawStartFailed, "$.fastTcpRaw",
+                "The raw FastTCP listener could not be composed (" + exception.GetType().Name + "); no raw fallback was started."), exception);
+        }
+    }
+
+    /// <summary>Non-fatal startup warnings, including a skipped automatic raw FastTCP listener.</summary>
+    public IReadOnlyList<string> Warnings => Host.Warnings;
 
     /// <summary>Stops and disposes the shared UDP listener, releases certificate clones, then disposes the cover host.</summary>
     public async ValueTask DisposeAsync()

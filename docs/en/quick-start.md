@@ -2,14 +2,14 @@
 
 **English** | [简体中文](../zh-CN/quick-start.md) · [Documentation index](index.md)
 
-This is the shortest working path: one exit server and one client using the default **StreamCore over UDP with TLS-TCP fallback**. The server serves an HTTPS cover page on TCP 443 and accepts StreamCore on UDP 8443 plus TLS-TCP fallback on the same TCP 8443 port. The client opens a loopback HTTP/SOCKS5 proxy on `127.0.0.1:7890` and, in this example, only the numeric placeholder `203.0.113.10:443` is allowed through the exit. The same JSON and commands apply on Windows x64, Linux x64/arm64 and macOS x64/arm64; use `lingran.exe` / `Lingran.ServerHost.exe` on Windows and the names without `.exe` elsewhere.
+This is the shortest working path: one exit server and one client using the default single-node three-tier chain **StreamCore over UDP → FastTCP raw → TLS-TCP fallback**. The server serves an HTTPS cover page on TCP 443, accepts StreamCore on UDP 8443, TLS-TCP fallback on TCP 8443 and, when the shared admission key and a raw device are available, FastTCP raw on TCP 8444. The client opens a loopback HTTP/SOCKS5 proxy on `127.0.0.1:7890` and, in this example, only the numeric placeholder `203.0.113.10:443` is allowed through the exit. FastTCP raw needs the same admission key and raw access on both ends; if either is unavailable, that tier is skipped with a clear warning and traffic continues over StreamCore and TLS-TCP. The same JSON and commands apply on Windows x64, Linux x64/arm64 and macOS x64/arm64; use `lingran.exe` / `Lingran.ServerHost.exe` on Windows and the names without `.exe` elsewhere.
 
 ## At a glance
 
 1. Extract the portable archive for your platform or [build from source](install.md), and open a terminal in its top-level folder.
 2. Put `ca.pem`, `server.pem` and `server-key.pem` in the server template's absolute PKI directory: `/etc/lingran/pki` on Linux/macOS or `C:/ProgramData/Lingran/pki` on Windows (protect them below).
-3. Copy `config/server.example.json` to `/etc/lingran/server.json` on Linux/macOS or `C:\ProgramData\Lingran\server.json` on Windows, replace `edge.example.com`, issue a token at the matching absolute store path, then run `ServerHost check-config` and `serve` with that absolute config path.
-4. Copy `config/client.example.json` to `client.json`, replace `edge.example.com`, export the token, then run `lingran check-config` and `lingran run --trust-root /etc/lingran/pki/ca.pem` (or `C:/ProgramData/Lingran/pki/ca.pem` on Windows).
+3. Copy `config/server.example.json` to `/etc/lingran/server.json` on Linux/macOS or `C:\ProgramData\Lingran\server.json` on Windows, replace `edge.example.com`, issue a token at the matching absolute store path, set the shared `LINGRAN_FASTTCP_ADMISSION_KEY`, then run `ServerHost check-config` and `serve` with that absolute config path.
+4. Copy `config/client.example.json` to `client.json`, replace `edge.example.com`, export the token and the same `LINGRAN_FASTTCP_ADMISSION_KEY`, then run `lingran check-config` and `lingran run --trust-root /etc/lingran/pki/ca.pem` (or `C:/ProgramData/Lingran/pki/ca.pem` on Windows).
 5. Point an application at HTTP or SOCKS5 proxy `127.0.0.1:7890`, for example `curl -x http://127.0.0.1:7890 -I https://203.0.113.10/`.
 
 > [!NOTE]
@@ -20,7 +20,8 @@ This is the shortest working path: one exit server and one client using the defa
 - Get the portable archive for Windows x64, Linux x64/arm64 or macOS x64/arm64 from [Install and runtime requirements](install.md), or build the same layout with `packaging/release/build.py`. Every desktop archive contains `cli/`, `server/`, `desktop/`, `config/`, `licenses/`, `smoke.py`, `manifest.json`, `sbom.cdx.json` and `SHA256SUMS`. Run `python smoke.py` inside the extracted folder to verify the bundle; it uses temporary synthetic PKI and makes no external network request.
 - Linux archives need the system packages `libssl3t64` and `libnuma1` (Ubuntu 24.04 names). The matching app-local MsQuic files are already in each archive; do not replace them.
 - Have TLS files ready under `/etc/lingran/pki/` (Linux/macOS) or `C:\ProgramData\Lingran\pki\` (Windows): `ca.pem` (the CA bundle the client trusts), `server.pem` (leaf certificate for `edge.example.com`, with `subjectAltName=DNS:edge.example.com` and `extendedKeyUsage=serverAuth`), and `server-key.pem` (matching private key). A private CA is fine as long as `ca.pem` contains its root. This walkthrough uses `manualPem` and does not require ACME.
-- Open TCP 443, plus UDP 8443 and TCP 8443 on the server firewall if clients connect from another machine. UDP 8443 is the StreamCore primary; TCP 8443 is the default TLS-TCP fallback on the same port.
+- Open TCP 443, UDP 8443, TCP 8443 and TCP 8444 on the server firewall if clients connect from another machine. UDP 8443 is the StreamCore primary, TCP 8443 is the default TLS-TCP fallback, and TCP 8444 is the template's FastTCP raw port. TCP 8444 is only needed while the raw listener is active; if its key or device is unavailable, the raw listener is skipped with a warning and the service still works on 443/8443.
+- FastTCP raw is the default middle tier but activates only with prerequisites on both ends: the same admission key (at least 16 bytes, for example generated with `openssl rand -base64 32`) in `LINGRAN_FASTTCP_ADMISSION_KEY`, plus an existing Linux TUN interface with CAP_NET_ADMIN/root or an operator-supplied WinDivert 2.2.2 DLL on Windows (WinDivert is not bundled; place it beside the application or configure `fastTcpRaw.winDivertDllPath`) with elevated privileges. Missing key, device or permission produces a warning and an automatic fallback to StreamCore/TLS-TCP; certificate, hostname and token checks are never relaxed.
 
 ## Protect the TLS files
 
@@ -67,6 +68,13 @@ In an elevated PowerShell on Windows use `New-Item -ItemType Directory -Force C:
   },
   "cover": { "mode": "welcome", "welcome": { "brandName": "Example" } },
   "quicStream": {
+    "profile": "streamCore",
+    "tcpFallback": true,
+    "fastTcpRaw": {
+      "port": 8444,
+      "protocolProfile": "lossyWan",
+      "admissionKeyEnv": "LINGRAN_FASTTCP_ADMISSION_KEY"
+    },
     "bind": "0.0.0.0",
     "port": 8443,
     "tokenStoreDirectory": "/etc/lingran/tokens",
@@ -77,7 +85,7 @@ In an elevated PowerShell on Windows use `New-Item -ItemType Directory -Force C:
 
 The config validator requires every path to be absolute; edit these three paths if you use another directory. The `quicStream.tokenStoreDirectory` and the `token issue --store` path must be identical.
 
-`listeners` is the HTTPS cover on TCP 443; `quicStream` binds the StreamCore UDP listener on 8443 and, because `profile` defaults to `streamCore` and `tcpFallback` defaults to `true`, the TLS-TCP listener on TCP 8443 as well. `allow` is a numeric TCP allowlist and default-deny (here only the documentation placeholder `203.0.113.10:443`). There is no UDP exit.
+`listeners` is the HTTPS cover on TCP 443; `quicStream` binds the StreamCore UDP listener on 8443 and the TLS-TCP listener on TCP 8443. The `fastTcpRaw` block uses the default `lossyWan` profile on TCP 8444 and reads the admission key from `LINGRAN_FASTTCP_ADMISSION_KEY`; the server mounts its bootstrap endpoint on the real cover listener with the configured token store. Omitting the `fastTcpRaw` block and `tcpFallback` gives the same defaults, while `fastTcpRaw.enabled: false` opts out of the raw listener. If the admission key or raw device/permission is unavailable, `check-config` and `serve` print a warning and start cover/StreamCore/TLS-TCP without raw. `allow` is a numeric TCP allowlist and default-deny (here only the documentation placeholder `203.0.113.10:443`). There is no UDP exit.
 
 ## 2. Issue a token and start the server
 
@@ -86,22 +94,24 @@ The token store path is passed on the command line too, and `--store` must also 
 ```bash
 sudo ./server/Lingran.ServerHost token issue --store /etc/lingran/tokens --label quickstart
 export LINGRAN_EDGE_A_TOKEN='<paste-token>'
-sudo ./server/Lingran.ServerHost check-config --config /etc/lingran/server.json --allow-external-certificate-files
-sudo ./server/Lingran.ServerHost serve --config /etc/lingran/server.json --allow-external-certificate-files
+export LINGRAN_FASTTCP_ADMISSION_KEY='<shared-admission-key>'
+sudo --preserve-env=LINGRAN_FASTTCP_ADMISSION_KEY ./server/Lingran.ServerHost check-config --config /etc/lingran/server.json --allow-external-certificate-files
+sudo --preserve-env=LINGRAN_FASTTCP_ADMISSION_KEY ./server/Lingran.ServerHost serve --config /etc/lingran/server.json --allow-external-certificate-files
 ```
 
-On Unix the server commands use `sudo` because the template stores configuration, PKI and tokens under root-owned `/etc/lingran` and listeners 443/8443 are privileged ports; the client commands below stay unprivileged. If you use a user-owned absolute directory and high ports instead, drop `sudo` and keep every server path and port consistent.
+On Unix the server commands use `sudo` because the template stores configuration, PKI and tokens under root-owned `/etc/lingran` and listeners 443/8443/8444 are privileged ports; `--preserve-env=LINGRAN_FASTTCP_ADMISSION_KEY` forwards the shared admission key. The client commands below stay unprivileged; FastTCP raw on the client needs a Linux TUN interface plus CAP_NET_ADMIN/root (or WinDivert with elevation on Windows), otherwise it is skipped with a warning. If you use a user-owned absolute directory and high ports instead, drop `sudo` and keep every server path and port consistent.
 
-On Windows replace the executable path with `.\server\Lingran.ServerHost.exe`, use the Windows paths, and set the variable with PowerShell syntax:
+On Windows replace the executable path with `.\server\Lingran.ServerHost.exe`, use the Windows paths, and set both variables with PowerShell syntax:
 
 ```powershell
 .\server\Lingran.ServerHost.exe token issue --store C:\ProgramData\Lingran\tokens --label quickstart
 $env:LINGRAN_EDGE_A_TOKEN = '<paste-token>'
+$env:LINGRAN_FASTTCP_ADMISSION_KEY = '<shared-admission-key>'
 .\server\Lingran.ServerHost.exe check-config --config C:\ProgramData\Lingran\server.json --allow-external-certificate-files
 .\server\Lingran.ServerHost.exe serve --config C:\ProgramData\Lingran\server.json --allow-external-certificate-files
 ```
 
-`token issue` creates the store directory if needed, prints the credential descriptor, and shows the plaintext token once; it cannot be recovered from the store later. Put the plaintext only in the client environment (or your secret manager), never in JSON. `--allow-external-certificate-files` is required for `manualPem` and `manualPfx`. Expected `check-config` lines include `check-config: accepted`, `carrier: StreamCore`, a cover listener line for `0.0.0.0:443`, and the StreamCore configuration (`profile: streamCore`, standard ALPN `h3`, TLS 1.3, fallback enabled). A warning that a private certificate chain is untrusted is expected. `serve` prints `serve: listening ...` and stays in the foreground until Ctrl+C.
+`token issue` creates the store directory if needed, prints the credential descriptor, and shows the plaintext token once; it cannot be recovered from the store later. Put the plaintext only in the client environment (or your secret manager), never in JSON. Generate the shared admission key once with `openssl rand -base64 32` and use the same value in both terminals; it is read only from the environment and never written to JSON. `--allow-external-certificate-files` is required for `manualPem` and `manualPfx`. Expected `check-config` lines include `check-config: accepted`, a `carrier:` line describing the StreamCore → FastTCP raw → TLS-TCP fallback chain, a cover listener line for `0.0.0.0:443`, the StreamCore configuration (`profile: streamCore`, standard ALPN `h3`, TLS 1.3, fallback enabled) and, when raw can start, a `fasttcp-raw:` line with `port=8444 protocolProfile=lossy-wan` plus `fasttcp-bootstrap:` showing the raw target port. If the admission key, raw device or permission is unavailable, `check-config` prints a warning that the raw FastTCP listener was skipped and StreamCore/TLS-TCP remain available instead. A warning that a private certificate chain is untrusted is expected. `serve` prints `serve: listening ...`, the same carrier/raw status or skip warning, and stays in the foreground until Ctrl+C.
 
 > If `check-config` reports `config.path_not_absolute`, fix the three paths in `server.json`. If it reports `host.quic_stream_credential_store_unavailable`, issue the token first and make sure `tokenStoreDirectory` points at that same absolute store directory. For permission failures, recheck the certificate/key ACL or mode. See [Troubleshooting](troubleshooting.md).
 
@@ -113,7 +123,7 @@ Open a second terminal in the same archive folder:
 cp config/client.example.json client.json
 ```
 
-Edit `client.json`: replace `edge.example.com` in `nodes[0].endpoint` with your server hostname; keep port **8443** (the shared StreamCore UDP/TLS-TCP TCP port, not the cover TCP port 443). If you connect by IP, add `"serverName": "edge.example.com"` to the node. Omitting `quicStream` uses the default `streamCore` profile and `tcpFallback: true`; the template contains:
+Edit `client.json`: replace `edge.example.com` in `nodes[0].endpoint` with your server hostname; keep port **8443** (the shared StreamCore UDP/TLS-TCP TCP port, not the cover TCP port 443). If you connect by IP, add `"serverName": "edge.example.com"` to the node. The template contains the explicit default chain: `streamCore`, `tcpFallback: true`, `fastTcpFallback: true` and a `lossyWan` FastTCP raw block on port 8444 matching the server. Omitting `quicStream` derives the same three-tier defaults, including raw port 8444 from endpoint port 8443, cover URI from the endpoint authority, server/source addresses, and the `LINGRAN_FASTTCP_ADMISSION_KEY` key variable:
 
 ```json
 {
@@ -126,13 +136,23 @@ Edit `client.json`: replace `edge.example.com` in `nodes[0].endpoint` with your 
     "credential": { "kind": "environment", "name": "LINGRAN_EDGE_A_TOKEN" }
   }],
   "pools": [{ "id": "primary", "members": ["edge-a"], "selector": "failover" }],
-  "policy": { "defaultPool": "primary" }
+  "policy": { "defaultPool": "primary" },
+  "quicStream": {
+    "profile": "streamCore",
+    "tcpFallback": true,
+    "fastTcpFallback": true,
+    "fastTcpRaw": {
+      "serverPort": 8444,
+      "protocolProfile": "lossyWan",
+      "admissionKeyEnv": "LINGRAN_FASTTCP_ADMISSION_KEY"
+    }
+  }
 }
 ```
 
 ## 4. Validate and run the client
 
-With `LINGRAN_EDGE_A_TOKEN` set in the second terminal:
+With `LINGRAN_EDGE_A_TOKEN` and the same `LINGRAN_FASTTCP_ADMISSION_KEY` value set in the second terminal:
 
 ```bash
 ./cli/lingran check-config --config client.json
@@ -140,7 +160,7 @@ With `LINGRAN_EDGE_A_TOKEN` set in the second terminal:
 ./cli/lingran run --config client.json --trust-root /etc/lingran/pki/ca.pem
 ```
 
-On Windows use `.\cli\lingran.exe` in place of `./cli/lingran` and `C:\ProgramData\Lingran\pki\ca.pem` for the trust root. Plain `check-config` validates the document without resolving credentials or binding sockets. `--check-secrets` resolves the environment token and composes the client host; it requires `--trust-root`. The trust-root file replaces platform trust for the QUIC connection and is never read from the config. `run` prints `run: listening on 127.0.0.1:7890` and `carrier: StreamCore`; keep it in the foreground. StreamCore runs a real UDP readiness probe; if UDP fails or is lost, only new flows move to TLS-TCP on TCP 8443, and existing flows never migrate.
+On Windows use `.\cli\lingran.exe` in place of `./cli/lingran` and `C:\ProgramData\Lingran\pki\ca.pem` for the trust root. Plain `check-config` validates the document without resolving credentials or binding sockets. `--check-secrets` resolves the environment token and composes the client host; it requires `--trust-root`. The trust-root file replaces platform trust for the QUIC connection and is never read from the config. `run` prints `run: listening on 127.0.0.1:7890` and a `carrier:` line for the StreamCore → FastTCP raw → TLS-TCP fallback chain; keep it in the foreground. If the admission key, raw device or permission is unavailable, `--check-secrets`/`run` print a `cli.fasttcp_raw_skipped` warning and continue over StreamCore → TLS-TCP; on an unprivileged Linux client without a TUN interface this is the normal quickstart outcome. StreamCore runs a real UDP readiness probe; if UDP fails or is lost, only new flows move to TLS-TCP on TCP 8443, and existing flows never migrate.
 
 ## 5. Send traffic through the proxy
 
@@ -158,7 +178,7 @@ Press Ctrl+C in each terminal. The client stops its listener and ServerHost stop
 
 ## Optional Desktop app
 
-Start `./desktop/Lingran.Desktop` (macOS/Linux) or `.\desktop\Lingran.Desktop.exe` (Windows) from a graphical session. Desktop supports the default StreamCore + TLS-TCP fallback host, direct `tlsTcp` and explicit `http3Exit` (optionally `u2Look`); see [Protocols and modes](protocols.md).
+Start `./desktop/Lingran.Desktop` (macOS/Linux) or `.\desktop\Lingran.Desktop.exe` (Windows) from a graphical session. Desktop uses the same default three-tier StreamCore → FastTCP raw → TLS-TCP fallback chain and reports when the raw tier is skipped; it also supports direct `tlsTcp` and explicit `http3Exit` (optionally `u2Look`). See [Protocols and modes](protocols.md).
 
 ## Next steps
 

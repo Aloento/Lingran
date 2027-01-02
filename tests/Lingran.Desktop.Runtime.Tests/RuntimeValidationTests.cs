@@ -108,6 +108,30 @@ public sealed class RuntimeValidationTests
     }
 
     [Fact]
+    public async Task ValidateAsync_DefaultThreeTierWithoutRawKey_KeepsStreamCoreAndReportsTheRawTierWarning()
+    {
+        JsonObject document = RuntimeTestData.SingleNode();
+        document["nodes"]![0]!["endpoint"] = "https://127.0.0.1:8443/stream";
+        await using var runtime = new DesktopClientRuntime();
+        DesktopRuntimeOperationResult load = await runtime.LoadAsync(
+            document.ToJsonString(), RuntimeTestData.ExplicitSecrets());
+        Assert.True(load.Succeeded, load.ToString());
+
+        DesktopRuntimeValidationReport report = await runtime.ValidateAsync();
+
+        Assert.True(report.IsValid, report.ToString());
+        Assert.True(report.ComposedHost);
+        DesktopRuntimeDiagnostic warning = Assert.Single(report.Diagnostics,
+            diagnostic => diagnostic.Code == "desktop_runtime.fasttcp_raw_skipped");
+        Assert.Equal(DesktopRuntimeDiagnosticSeverity.Warning, warning.Severity);
+        Assert.Equal("$.quicStream.fastTcpRaw", warning.Path);
+        Assert.Contains("LINGRAN_FASTTCP_ADMISSION_KEY", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("StreamCore/TLS-TCP", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(RuntimeTestData.SecretCanary, report.ToString(), StringComparison.Ordinal);
+        Assert.Equal(DesktopRuntimeState.Idle, runtime.Snapshot.State);
+    }
+
+    [Fact]
     public async Task ValidateAsync_InvalidExplicitTrustRoot_IsTypedTrustRootFailure()
     {
         string missing = Path.Combine(Path.GetTempPath(), "tsrt-missing-trust-" + Guid.NewGuid().ToString("N") + ".pem");

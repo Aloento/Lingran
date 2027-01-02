@@ -5,11 +5,11 @@
 
 **English** | [简体中文](../zh-CN/l3-host.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-QUIC-L3 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is separate from the Windows `tun` mode and does not replace or change the default StreamCore/TLS-TCP proxy paths. Configuring `l3` requires `--l3 --l3-state-dir <absolute-directory>` on the client; server and client must both be configured for L3. Full flags are in the [CLI reference](cli.md).
+QUIC-L3/1 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is separate from the Windows `tun` mode and does not replace or change the default StreamCore/FastTCP raw/TLS-TCP proxy paths. Configuring `l3` requires `--l3 --l3-state-dir <absolute-directory>` on the client; server and client must both be configured for L3. Full flags are in the [CLI reference](cli.md).
 
 ## Scope
 
-- TLS 1.3 only, standard ALPN `h3`, StreamCore bearer admission, QUIC DATAGRAM raw-IP transport with dynamic leases, and no fallback to StreamCore, TLS-TCP, HTTP/3 or UDP exit.
+- TLS 1.3 only, standard ALPN `h3`, StreamCore admission, QUIC DATAGRAM raw-IP transport with dynamic leases, and no fallback to StreamCore, FastTCP raw, TLS-TCP, HTTP/3 or UDP exit.
 - Linux and macOS 14+ kernel gateways handle forwarding, IPv4/IPv6 NAT and kernel ICMP/ICMPv6 errors. The macOS gateway adds a scoped, bounded C# IPv4 Fragmentation Needed fallback. The Windows WinDivert Model R2 gateway is a bounded C# engine over the bundled or configured WinDivert 2.2.2 x64 DLL and driver for NAT, allowlist, state and translation of kernel-emitted ICMP errors; it is not WFP kernel NAT and does not synthesize ICMP replies itself.
 - On the server, `l3` and `quicStream` are mutually exclusive. `--tls12-compatibility` is rejected with `l3` (`host.l3_tls12_conflict`). Unsupported platforms fail closed (`host.l3_platform_unsupported`).
 - Desktop does not expose L3. In L3 mode the client never edits OS DNS, `/etc/resolv.conf` or system-proxy settings.
@@ -172,7 +172,7 @@ Counter names include `OversizedPacketsDropped`, `PmtuSignalsGenerated`, `PmtuSi
 
 ## Related pages
 
-- [Protocols and modes](protocols.md) for how L3 relates to the StreamCore/TLS-TCP profiles.
+- [Protocols and modes](protocols.md) for how L3 relates to the StreamCore/FastTCP raw/TLS-TCP profiles.
 - [Client configuration](client.md) and [Server configuration](server.md) for shared fields and non-L3 setup.
 - [Security and trust](security.md) for permissions and trust boundaries.
 - [Troubleshooting](troubleshooting.md) for `cli.l3_*`, `host.l3_*` and rollback errors.

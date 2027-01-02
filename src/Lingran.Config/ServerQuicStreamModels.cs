@@ -90,6 +90,15 @@ public sealed record ServerQuicStreamConfig
     /// <summary>Maximum concurrent TCP flows across the listener, 1..4096 (StreamCore carrier at most 1024). Defaults to 64.</summary>
     public int MaxConcurrentFlows { get; init; } = ConfigDefaults.QuicStreamMaxConcurrentFlows;
 
+    /// <summary>FastTCP raw listener settings. Null enables the automatic default listener for streamCore; a configured block overrides individual fields, and Enabled=false disables the raw listener.</summary>
+    public ServerFastTcpRawConfig? FastTcpRaw { get; init; }
+
+    /// <summary>Effective raw FastTCP settings: the configured block or automatic defaults.</summary>
+    public ServerFastTcpRawConfig EffectiveFastTcpRaw => FastTcpRaw ?? new ServerFastTcpRawConfig();
+
+    /// <summary>Whether the streamCore configuration requests the raw FastTCP listener (enabled by default).</summary>
+    public bool FastTcpRawEnabled => Profile == QuicStreamProfile.StreamCore && (FastTcpRaw?.Enabled ?? true);
+
     public bool Equals(ServerQuicStreamConfig? other) =>
         other is not null
         && Profile == other.Profile
@@ -103,7 +112,8 @@ public sealed record ServerQuicStreamConfig
         && ReceiveWindowBudgetBytes == other.ReceiveWindowBudgetBytes
         && MaxConcurrentSessions == other.MaxConcurrentSessions
         && MaxConcurrentFlowsPerConnection == other.MaxConcurrentFlowsPerConnection
-        && MaxConcurrentFlows == other.MaxConcurrentFlows;
+        && MaxConcurrentFlows == other.MaxConcurrentFlows
+        && FastTcpRaw == other.FastTcpRaw;
 
     public override int GetHashCode()
     {
@@ -120,6 +130,45 @@ public sealed record ServerQuicStreamConfig
         hash.Add(MaxConcurrentSessions);
         hash.Add(MaxConcurrentFlowsPerConnection);
         hash.Add(MaxConcurrentFlows);
+        hash.Add(FastTcpRaw);
         return hash.ToHashCode();
     }
+}
+
+/// <summary>Server-side raw FastTCP listener configuration. Omitted values use the automatic defaults.</summary>
+public sealed record ServerFastTcpRawConfig
+{
+    /// <summary>Whether the raw FastTCP listener is requested. Null enables it by default for streamCore; false disables it.</summary>
+    public bool? Enabled { get; init; }
+
+    /// <summary>Dedicated raw TCP port (1..65535). Null uses quicStream.port plus one so the raw listener stays separate from the UDP/TLS-TCP listeners.</summary>
+    public int? Port { get; init; }
+
+    /// <summary>Protocol tuning profile; lossyWan is the default and must match the client. Use default for the original tuning.</summary>
+    public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.LossyWan;
+
+    /// <summary>Environment variable name holding the shared admission key. Empty uses LINGRAN_FASTTCP_ADMISSION_KEY.</summary>
+    public string AdmissionKeyEnv { get; init; } = string.Empty;
+
+    /// <summary>Effective environment variable name for the admission key.</summary>
+    public string EffectiveAdmissionKeyEnv => string.IsNullOrWhiteSpace(AdmissionKeyEnv)
+        ? ConfigDefaults.FastTcpRawAdmissionKeyEnvironment : AdmissionKeyEnv;
+
+    /// <summary>Linux TUN interface name. Null auto-detects an existing TUN interface on Linux.</summary>
+    public string? LinuxTunInterface { get; init; }
+
+    /// <summary>WinDivert.dll path or directory containing it. Null auto-discovers the bundled WinDivert supply.</summary>
+    public string? WinDivertDllPath { get; init; }
+
+    /// <summary>WinDivert network-layer filter. Null derives tcp and tcp.DstPort == port.</summary>
+    public string? WinDivertFilter { get; init; }
+
+    /// <summary>Validate the WinDivert 2.2.2 hashes and driver signature before loading (default true).</summary>
+    public bool ValidateOfficialWinDivertSupply { get; init; } = true;
+
+    /// <summary>Path MTU used by the raw FastTCP appearance carrier (576..65535, default 1500).</summary>
+    public int MtuBytes { get; init; } = 1500;
+
+    /// <summary>Offer TCP timestamps on the raw FastTCP carrier.</summary>
+    public bool EnableTcpTimestamps { get; init; }
 }

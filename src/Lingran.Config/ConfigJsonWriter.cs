@@ -161,6 +161,25 @@ internal static class ConfigJsonWriter
         writer.WriteNumber("maxConcurrentSessions", quicStream.MaxConcurrentSessions);
         writer.WriteNumber("maxConcurrentFlowsPerConnection", quicStream.MaxConcurrentFlowsPerConnection);
         writer.WriteNumber("maxConcurrentFlows", quicStream.MaxConcurrentFlows);
+        if (quicStream.FastTcpRaw is { } raw) WriteServerFastTcpRaw(writer, raw);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteServerFastTcpRaw(Utf8JsonWriter writer, ServerFastTcpRawConfig raw)
+    {
+        writer.WritePropertyName("fastTcpRaw");
+        writer.WriteStartObject();
+        if (raw.Enabled is bool enabled) writer.WriteBoolean("enabled", enabled);
+        if (raw.Port is int port) writer.WriteNumber("port", port);
+        if (raw.ProtocolProfile != FastTcpRawProtocolProfile.LossyWan)
+            writer.WriteString("protocolProfile", raw.ProtocolProfile == FastTcpRawProtocolProfile.Default ? "default" : raw.ProtocolProfile.ToString());
+        if (raw.AdmissionKeyEnv.Length != 0) writer.WriteString("admissionKeyEnv", raw.AdmissionKeyEnv);
+        if (raw.LinuxTunInterface is not null) writer.WriteString("linuxTunInterface", raw.LinuxTunInterface);
+        if (raw.WinDivertDllPath is not null) writer.WriteString("winDivertDllPath", raw.WinDivertDllPath);
+        if (raw.WinDivertFilter is not null) writer.WriteString("winDivertFilter", raw.WinDivertFilter);
+        if (!raw.ValidateOfficialWinDivertSupply) writer.WriteBoolean("validateOfficialWinDivertSupply", false);
+        if (raw.MtuBytes != 1500) writer.WriteNumber("mtuBytes", raw.MtuBytes);
+        if (raw.EnableTcpTimestamps) writer.WriteBoolean("enableTcpTimestamps", true);
         writer.WriteEndObject();
     }
 
@@ -204,9 +223,9 @@ internal static class ConfigJsonWriter
     {
         writer.WritePropertyName("fastTcpRaw");
         writer.WriteStartObject();
-        writer.WriteString("coverBaseUri", raw.CoverBaseUri.ToString());
-        writer.WriteString("localAddress", raw.LocalAddress);
-        writer.WriteString("serverAddress", raw.ServerAddress);
+        if (raw.CoverBaseUri is not null) writer.WriteString("coverBaseUri", raw.CoverBaseUri.ToString());
+        if (raw.LocalAddress.Length != 0) writer.WriteString("localAddress", raw.LocalAddress);
+        if (raw.ServerAddress.Length != 0) writer.WriteString("serverAddress", raw.ServerAddress);
         if (raw.ServerPort is int serverPort) writer.WriteNumber("serverPort", serverPort);
         if (raw.LinuxTunInterface is not null) writer.WriteString("linuxTunInterface", raw.LinuxTunInterface);
         if (raw.WinDivertDllPath is not null) writer.WriteString("winDivertDllPath", raw.WinDivertDllPath);
@@ -215,13 +234,13 @@ internal static class ConfigJsonWriter
         if (raw.WinDivertQueueCapacity != 1024) writer.WriteNumber("winDivertQueueCapacity", raw.WinDivertQueueCapacity);
         if (raw.ReceiveBatchSize != 32) writer.WriteNumber("receiveBatchSize", raw.ReceiveBatchSize);
         if (raw.PollMilliseconds != 50) writer.WriteNumber("pollMilliseconds", raw.PollMilliseconds);
-        writer.WriteString("admissionKeyEnv", raw.AdmissionKeyEnv);
+        if (raw.AdmissionKeyEnv.Length != 0) writer.WriteString("admissionKeyEnv", raw.AdmissionKeyEnv);
         if (!string.Equals(raw.BootstrapPath, ClientFastTcpRawConfig.DefaultBootstrapPath, StringComparison.Ordinal))
             writer.WriteString("bootstrapPath", raw.BootstrapPath);
         if (raw.MtuBytes != 1500) writer.WriteNumber("mtuBytes", raw.MtuBytes);
         if (raw.EnableTcpTimestamps) writer.WriteBoolean("enableTcpTimestamps", true);
-        if (raw.ProtocolProfile != FastTcpRawProtocolProfile.Default)
-            writer.WriteString("protocolProfile", raw.ProtocolProfile == FastTcpRawProtocolProfile.LossyWan ? "lossyWan" : raw.ProtocolProfile.ToString());
+        if (raw.ProtocolProfile != FastTcpRawProtocolProfile.LossyWan)
+            writer.WriteString("protocolProfile", raw.ProtocolProfile == FastTcpRawProtocolProfile.Default ? "default" : raw.ProtocolProfile.ToString());
         writer.WriteEndObject();
     }
 

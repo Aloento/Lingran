@@ -42,9 +42,11 @@ lingran help
 
 ### run
 
-组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认 `streamCore` 使用基于 UDP 的 StreamCore 与同端口 TLS-TCP 回退；仅当 StreamCore 活跃时，SOCKS5 UDP ASSOCIATE 使用原生 StreamCore 数据报承载（TLS-TCP、FastTCP raw 与 HTTP/3 对 UDP 失败关闭，切换走会关闭已有 UDP 关联）；`tlsTcp` 直接选择 TLS-TCP；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
+组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认单节点 `streamCore` 组合三级链：基于 UDP 的 StreamCore → FastTCP raw（`lossyWan`，端口 `quicStream.port + 1`）→ 同端口 TLS-TCP 回退。FastTCP raw 读取共享的 `LINGRAN_FASTTCP_ADMISSION_KEY`，并自动检测已有 Linux TUN 接口或 Windows WinDivert 供应；如果密钥、设备或权限不可用，客户端打印 `cli.fasttcp_raw_skipped` 警告并继续使用 StreamCore → TLS-TCP。`fastTcpFallback: false` 跳过 raw 层；遗留 raw-only 模式（raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback`）失败关闭。`tlsTcp` 直接选择 TLS-TCP；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。仅当 StreamCore 活跃时，SOCKS5 UDP ASSOCIATE 使用原生 StreamCore 数据报承载（TLS-TCP、FastTCP raw 与 HTTP/3 对 UDP 失败关闭，切换走会关闭已有 UDP 关联）。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
 
 StreamCore 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate`）、`--streamcore-rate-mbps <n>`（仅配合 `brutal`，`0 < n <= 100000`）与 `--streamcore-udp-offload`（Linux GSO/GRO，默认关闭；不支持的内核回退到托管路径）。在非 Linux 或非 StreamCore profile 上请求 `--streamcore-udp-offload` 会被拒绝。`--tls12-compatibility` 是 ServerHost 选项，对 QUIC 会被拒绝。
+
+FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps 初始 pacing 与自适应弱网调优）；显式 `protocolProfile: default` 选择原始调优。Linux 上 TLS-TCP 可用时优先原生 OpenSSL 3 并请求 kTLS，否则使用平台 TLS；`LINGRAN_TLS_TCP_TLS_BACKEND=portable|platform|openssl|auto` 可覆盖后端，`LINGRAN_TLS_TCP_KTLS=0` 关闭 kTLS。TLS-TCP 多载体自动调优默认启用，但仅在存在有效的正数 `LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS` 探测值时选择高带宽配置（>=300 Mbps：4 个载体、固定 24 MiB 窗口、最多 8 条流；更低的值：1 个自适应载体；缺失/无效：单载体手动默认值）。`LINGRAN_TLS_TCP_AUTO_HB=0` 禁用自动策略，`LINGRAN_TLS_TCP_CARRIERS` 显式设置载体数量。
 
 ### system-proxy-restore 与 system-proxy-recover
 
@@ -72,7 +74,7 @@ StreamCore 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate`�
 | `--facts <file>` | 仅 `simulate-policy`。严格合成流事实 JSON。 |
 | `--secret-file-root <dir>` | 仅属主可访问的目录，包含文件凭据引用（`kind: file`）。 |
 | `--check-secrets` | 仅 `check-config`：解析凭据并校验宿主组合；需要 `--trust-root`。 |
-| `--trust-root <file>` | PEM CERTIFICATE 包（1–64 个锚点），替代平台信任用于 StreamCore、TLS-TCP 与 http3Exit；`run` 与 `check-config --check-secrets` 必需。 |
+| `--trust-root <file>` | PEM CERTIFICATE 包（1–64 个锚点），替代平台信任用于 StreamCore、FastTCP raw、TLS-TCP 与 http3Exit；`run` 与 `check-config --check-secrets` 必需。 |
 | `--dns-trust-root <file>` | 用于 DoH/DoT DNS 上游的 PEM CERTIFICATE 包（1–64 个锚点）；自定义 DNS 使用任一加密上游时必需。 |
 | `--system-dns` | 仅 `run` 与 `check-config`：启用带本地回环 DNS 转发器的操作系统解析器接管。需要 `--system-dns-state-dir` 与自定义加密或回环 DNS 策略；`run` 需要管理员权限。与 `--l3`、`--tun-*` 冲突。 |
 | `--system-dns-state-dir <dir>` | 已存在的绝对、非重解析目录，用于接管日志；带 `--system-dns` 以及 `system-dns-restore`/`system-dns-recover` 时必需。 |
@@ -135,10 +137,12 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--fasttcp-raw-linux-tun <if>` | 在现有 Linux TUN 接口上显式启用 raw FastTCP 监听器（root 或 CAP_NET_ADMIN）。 |
 | `--fasttcp-raw-windivert-dir <path>` | raw FastTCP 的可选显式 WinDivert.dll 路径或目录（Administrator）。Windows 上省略时，只要通过其他 raw 参数启用 raw FastTCP，就使用可执行文件旁随包提供的 WinDivert 2.2.2 x64 文件。 |
 | `--fasttcp-raw-windivert-filter <expr>` | 可选的显式 WinDivert 网络层过滤器。Windows 上省略时，从 raw 绑定地址与端口推导窄过滤器。 |
-| `--fasttcp-raw-key-env <name>` | 保存 raw FastTCP 准入密钥的环境变量（base64/base64url/hex，至少 16 字节）。 |
-| `--fasttcp-raw-port <port>` | 独立 raw FastTCP 监听端口；不同于 `quicStream.port`，三级回退时必需。 |
-| `--fasttcp-raw-protocol-profile <default\|lossy-wan>` | raw FastTCP 配置；`lossy-wan` 选择 BBR 与弱网 FEC 调优，且必须与客户端一致。 |
+| `--fasttcp-raw-key-env <name>` | 保存 raw FastTCP 准入密钥的环境变量（base64/base64url/hex，至少 16 字节；默认 `LINGRAN_FASTTCP_ADMISSION_KEY`）。 |
+| `--fasttcp-raw-port <port>` | 显式 CLI 模式的独立 raw FastTCP TCP 监听端口（默认 `quicStream.port + 1`，不同于 `quicStream.port`）。 |
+| `--fasttcp-raw-protocol-profile <default\|lossy-wan>` | raw FastTCP 协议配置；`lossy-wan`（默认）选择 BBR、100 Mbps 初始 pacing 与自适应弱网调优，且必须与客户端一致。 |
 | `--windows-service <name>`、`--windows-service-log <file>` | `serve` 之前的 Windows 启动器选项；在服务控制管理器下运行，并把 stdout/stderr 追加到绝对文件。 |
+
+Raw FastTCP 根据配置或默认值在 StreamCore 旁自动启用：端口 `quicStream.port + 1`、配置 `lossyWan`、密钥变量 `LINGRAN_FASTTCP_ADMISSION_KEY`、自动检测 Linux TUN 或 Windows WinDivert 供应，并使用 `tokenStoreDirectory` 在真实 cover 监听器上自动挂载 bootstrap 端点。缺少密钥、设备或权限时会打印警告，cover/StreamCore/TLS-TCP 继续运行。`fastTcpRaw.enabled: false` 关闭 raw 监听器；显式 `enabled: true` 或显式 `--fasttcp-raw-*` CLI 参数保持严格，缺少前置条件时失败。见[服务器配置](server.md#quicstream-字段)。
 
 服务管理（见[服务器配置](server.md#服务管理)与 [macOS L3 辅助](l3-host.md)）：
 

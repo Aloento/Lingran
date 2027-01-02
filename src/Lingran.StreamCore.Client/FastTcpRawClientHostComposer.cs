@@ -158,6 +158,11 @@ public static class FastTcpRawClientHostComposer
             throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.DeviceInvalid,
                 "The raw FastTCP device configuration is invalid for this platform.");
         }
+        if (raw.CoverBaseUri is null)
+        {
+            throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
+                "The raw FastTCP coverBaseUri is required; it is derived automatically for HTTPS node endpoints.");
+        }
         var bootstrap = new ClientHostFastTcpBootstrapOptions
         {
             CoverBaseUri = raw.CoverBaseUri,

@@ -54,7 +54,7 @@ python smoke.py --skip-loopback   # static, manifest, SBOM and config checks onl
 python smoke.py --skip-run        # static/archive/format checks for a cross-built bundle
 ```
 
-The full smoke needs no root and no external network access; it starts a temporary local ServerHost with synthetic PKI/tokens over loopback and checks the default StreamCore path with TLS-TCP fallback available. `--skip-loopback` still runs help and `check-config` checks. Windows users can run `pwsh -NoProfile -File smoke.ps1 -Bundle <extracted-folder>` from the wrapper; it forwards the same arguments to `smoke.py`.
+The full smoke needs no root and no external network access; it starts a temporary local ServerHost with synthetic PKI/tokens over loopback and checks the default StreamCore and TLS-TCP fallback path (FastTCP raw is skipped when its prerequisites are absent). `--skip-loopback` still runs help and `check-config` checks.
 
 ## Download or build
 
@@ -84,15 +84,15 @@ These require an already built APK or unsigned simulator app from the correspond
 ## First-run setup
 
 - **Server:** copy `config/server.example.json` to the absolute deployment path, replace the example hostname and allowlist, and issue a bearer token. Put the PKI files in place with owner-only permissions on the key. On Unix run `chmod 600` on `server.pem` and `server-key.pem`; on Windows allow only your account, `SYSTEM` and `Administrators`. See [Quick start](quick-start.md) and [Server configuration](server.md).
-- **Client:** copy `config/client.example.json` to `client.json`, set the endpoint hostname, and put the token in the environment variable named by the template. Pass `--trust-root` with the CA that signs the server certificate. Keep `client.json` free of raw tokens and private keys. See [Client configuration](client.md).
-- **Optional modes:** Windows TUN, QUIC-L3, system-proxy integration and Linux network tuning are explicit opt-ins with their own flags and requirements. See [Protocols and modes](protocols.md), [Windows TUN](windows-tun.md) and [QUIC-L3 host](l3-host.md).
+- **Client:** copy `config/client.example.json` to `client.json`, set the endpoint hostname, and put the token in the environment variable named by the template. For FastTCP raw, set the same `LINGRAN_FASTTCP_ADMISSION_KEY` on both ends; otherwise raw is skipped with a warning. Pass `--trust-root` with the CA that signs the server certificate. Keep `client.json` free of raw tokens and private keys. See [Client configuration](client.md).
+- **Optional modes:** Windows TUN, QUIC-L3, system-proxy integration and Linux network tuning are explicit opt-ins with their own flags and requirements. FastTCP raw and `lossyWan` are part of the default single-node three-tier chain, and are skipped with a warning when the shared key or raw device/permission is unavailable. See [Protocols and modes](protocols.md), [Windows TUN](windows-tun.md) and [QUIC-L3 host](l3-host.md).
 
 ## Optional host features
 
 - **Service management:** `ServerHost service install|uninstall|status` can register the server with systemd, launchd or the Windows Service Control Manager; this requires elevation and does not happen during extraction. See [Server configuration](server.md).
 - **System proxy:** `lingran run` can apply an explicit system-proxy transaction with consent flags and journals; restore or recover with the commands in the [CLI reference](cli.md).
 - **Linux network tuning:** `lingran network-tuning apply|status|restore` changes only `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` maxima (up to 32 MiB) and requires root plus `--consent`.
-- **Raw FastTCP:** opt-in Linux TUN/CAP_NET_ADMIN or WinDivert 2.2.2 on Windows (bundled with Windows x64 archives and verified at load; an explicit directory can override it), plus explicit `fastTcpRaw` configuration on both ends. Not enabled by default.
+- **Raw FastTCP:** default middle tier for the single-node chain, using `lossyWan` and port `quicStream.port + 1` unless overridden. Needs the shared `LINGRAN_FASTTCP_ADMISSION_KEY` on both ends and Linux TUN with CAP_NET_ADMIN/root or the bundled WinDivert 2.2.2 x64 DLL and driver with elevation on Windows (verified at load; an explicit `winDivertDllPath` overrides the location). Missing prerequisites produce a clear warning and automatic fallback to StreamCore/TLS-TCP; explicit `fastTcpRaw` overrides, opt-outs and the legacy raw-only mode remain supported.
 
 ## Security and limits
 

@@ -33,6 +33,12 @@ For flags and exit codes see [CLI reference](cli.md); for raw-IP routing see [QU
   },
   "quicStream": {
     "profile": "streamCore",
+    "tcpFallback": true,
+    "fastTcpRaw": {
+      "port": 8444,
+      "protocolProfile": "lossyWan",
+      "admissionKeyEnv": "LINGRAN_FASTTCP_ADMISSION_KEY"
+    },
     "bind": "0.0.0.0",
     "port": 8443,
     "tokenStoreDirectory": "C:\\lingran\\example-tokens",
@@ -43,7 +49,7 @@ For flags and exit codes see [CLI reference](cli.md); for raw-IP routing see [QU
 }
 ```
 
-With `profile` omitted it is also `streamCore`; with `tcpFallback` omitted or null on `streamCore`, fallback is enabled. The server then binds StreamCore on UDP `bind:port` and TLS-TCP on the same IP and numeric port using the same certificate, token store and allowlist. Clients still need trust roots. Replace all placeholders with host-local absolute paths and RFC 5737/test addresses.
+With `profile` omitted it is also `streamCore`; with `tcpFallback` omitted or null on `streamCore`, fallback is enabled. The server then binds StreamCore on UDP `bind:port` and TLS-TCP on the same IP and numeric port using the same certificate, token store and allowlist. It also auto-enables the FastTCP raw listener on a separate TCP port (by default `quicStream.port + 1`, here 8444) with `lossyWan` when the shared admission key in `LINGRAN_FASTTCP_ADMISSION_KEY` and a raw device/permission are available. If the key, device or permission is missing, the auto-enabled raw listener is skipped with a clear warning and cover/StreamCore/TLS-TCP still start. Clients still need trust roots. Replace all placeholders with host-local absolute paths and RFC 5737/test addresses, and set the same admission key on both ends to activate FastTCP raw.
 
 ## Top-level fields
 
@@ -54,7 +60,7 @@ With `profile` omitted it is also `streamCore`; with `tcpFallback` omitted or nu
 | `listeners` | Yes | 1–8 HTTPS cover listeners. Each has a unique `id`, an IP-literal `bind` and `port` 1–65535; two may not share bind address and port. `0.0.0.0` is allowed. |
 | `certificate` | Yes | Certificate source; see [Certificates](#certificates). |
 | `cover` | Yes | What unauthenticated HTTPS requests see; see [Cover modes](#cover-modes). |
-| `quicStream` | No | TCP-exit service: StreamCore (default, with TLS-TCP fallback), direct TLS-TCP, or explicit HTTP/3 cover. Mutually exclusive with `l3`. |
+| `quicStream` | No | TCP-exit service: StreamCore (default, with FastTCP raw middle tier and TLS-TCP fallback), direct TLS-TCP, or explicit HTTP/3 cover. Mutually exclusive with `l3`. |
 | `l3` | No | Raw-IP QUIC-L3 exit; mutually exclusive with `quicStream`. See [L3 host](l3-host.md). |
 
 ## Certificates
@@ -84,24 +90,27 @@ Only the object matching `mode` is allowed. Cover is served on every `listeners`
 
 | Field | Default / range | Purpose |
 | :--- | :--- | :--- |
-| `bind` | Required IP literal | Address for the StreamCore UDP listener, TLS-TCP TCP listener or HTTP/3 cover listener. |
-| `port` | Required 1–65535 | UDP port for StreamCore; with default fallback also the TLS-TCP TCP port. TCP port for `tlsTcp`; for `http3Exit` it must match one cover listener's bind and port. |
+| `bind` | Required IP literal | Address for the StreamCore UDP listener, TLS-TCP listener, auto-enabled FastTCP raw listener or HTTP/3 cover listener. |
+| `port` | Required 1–65535 | UDP port for StreamCore; with default fallback also the TLS-TCP TCP port. TCP port for `tlsTcp`; for `http3Exit` it must match one cover listener's bind and port. FastTCP raw uses `port + 1` by default and must bind a different port. |
 | `tokenStoreDirectory` | Required absolute existing directory | Holds `bearer-tokens.json`; must exist before `check-config`/`serve` (`token issue` creates it if permissions allow). |
 | `allow` | Required 1–32 rules | Numeric TCP allowlist: `{ "cidr": "<canonical numeric CIDR>", "ports": [1..64 distinct ports] }`; `/0` rejected, default-deny, no wildcard or hostname. |
 | `profile` | `streamCore` | `streamCore`, `tlsTcp` or `http3Exit`; removed/unknown values fail validation. |
 | `tlsBackend` | `auto` | `auto`, `platform` or `portable`; only valid for `streamCore`. `platform` fails closed without TLS 1.3; `portable` forces pure C# TLS 1.3 with explicit roots. |
 | `tcpFallback` | `true` on `streamCore` | Omitted/null means `true`; `false` disables TLS-TCP fallback. Only valid for `streamCore`. |
+| `fastTcpRaw` | enabled with derived defaults on `streamCore` | Optional raw FastTCP middle tier. Omitted or `enabled` not false auto-enables a separate raw TCP listener; `enabled: false` opts out; `enabled: true` makes missing prerequisites a validation or startup error. See the field notes below. |
 | `tlsTcpFlowWindowBytes` | 4194304 (4 MiB) | 4096–16777216 bytes; per-flow TLS-TCP credit for `tlsTcp` or StreamCore fallback. Effective flows × window must fit `receiveWindowBudgetBytes`. |
 | `receiveWindowBudgetBytes` | 268435456 (256 MiB) | At least 64 MiB; bounds TLS-TCP flow credit/concurrency. |
 | `maxConcurrentSessions` | 4 | 1–32. |
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256. |
 | `maxConcurrentFlows` | 64 | 1–4096; 1–1024 for `streamCore`. |
 
+On the default `streamCore` profile, the raw listener uses `port: quicStream.port + 1` (8443 → 8444) unless `fastTcpRaw.port` overrides it; it must differ from `quicStream.port`, cover listeners and other listeners. `protocolProfile` defaults to `lossyWan` (BBR with 100 Mbps initial pacing and the validated lossy-WAN tuning); explicit `default` selects the original tuning and must match the client. `admissionKeyEnv` defaults to `LINGRAN_FASTTCP_ADMISSION_KEY`, read at `check-config`/`serve` time; key values are never stored or logged. `linuxTunInterface` auto-detects an existing Linux TUN interface (CAP_NET_ADMIN or root required); `winDivertDllPath` auto-discovers an operator-supplied WinDivert 2.2.2 DLL beside the application; `winDivertFilter` defaults to a narrow raw-port filter. `validateOfficialWinDivertSupply` defaults to true, `mtuBytes` to 1500 and `enableTcpTimestamps` to false. The server mounts the FastTCP bootstrap endpoint on the configured real cover listener using the existing `tokenStoreDirectory` and a per-start authority; no raw key file is distributed. With an auto-enabled listener, missing prerequisites record a warning and cover/StreamCore/TLS-TCP still start. Explicit `enabled: true` or explicit raw CLI flags (`--fasttcp-raw-*`) remain strict and fail validation or startup. A client opts out with `fastTcpFallback: false`; the server opts out with `fastTcpRaw.enabled: false`.
+
 Unsupported fields are rejected by configuration validation; DATAGRAM and FEC switches are not part of the current schema. For `http3Exit`, the cover Kestrel listener owns QUIC transport parameters; omitted `congestionControl` resolves to `cubic`, while conflicting QUIC transport tuning fails validation.
 
 ## Profiles
 
-**StreamCore and TLS-TCP fallback (default).** The shared UDP listener demultiplexes strictly by remote endpoint and session id. Each admitted flow maps to one StreamCore session protected by TLS 1.3 (standard ALPN `h3`, StreamCore bearer admission inside TLS, cover certificate) and then uses the existing TcpExit open header, numeric allowlist and connector. There is no flow mux over StreamCore. With fallback enabled the server starts a TLS-TCP listener on the same bind IP and numeric port. Clients perform a real UDP readiness probe and fail new flows over to TLS-TCP with bounded backoff/circuit breaker when UDP fails or is lost; existing flows never migrate. `tcpFallback=false` disables the TCP listener. TLS 1.3 is mandatory; Windows 10 Schannel lacks it, so `auto`/`portable` selects the pure C# backend there. `check-config` prints the selected carrier/TLS backend without binding. The server defaults to `fate` rate control; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) override per run, and are rejected for other profiles.
+**StreamCore, FastTCP raw and TLS-TCP fallback (default).** The shared UDP listener demultiplexes strictly by remote endpoint and session id. Each admitted flow maps to one StreamCore session protected by TLS 1.3 (standard ALPN `h3`, StreamCore admission inside TLS, cover certificate) and then uses the existing TcpExit open header, numeric allowlist and connector. There is no flow mux over StreamCore. Native UDP associations use a dedicated authenticated TLS 1.3 + StreamCore admission control session and carry unordered native datagrams directly on the shared UDP listener under the same numeric allow-list; UDP ASSOCIATE is available only while StreamCore is the active carrier. With fallback enabled the server starts a TLS-TCP listener on the same bind IP and numeric port. The auto-enabled FastTCP raw listener binds the separate raw TCP port (default `quicStream.port + 1`), uses the same cover certificate for TLS 1.3 with raw FastTCP record-look and StreamCore admission, reads the shared admission key from `LINGRAN_FASTTCP_ADMISSION_KEY`, and serves bootstrap tokens from the existing cover/token store. If its key, device or permission is unavailable, it is skipped with a warning and the lower tiers start normally; explicit `fastTcpRaw.enabled: true` and explicit raw CLI flags fail closed instead. Clients perform a real UDP readiness probe and fail new flows over to TLS-TCP with bounded backoff/circuit breaker when UDP fails or is lost; existing flows never migrate. `tcpFallback=false` disables the TLS-TCP listener. TLS 1.3 is mandatory; Windows 10 Schannel lacks it, so `auto`/`portable` selects the pure C# backend there. `check-config` prints the selected carrier/TLS backend without binding and reports an auto-enabled raw listener, including a warning when it would be skipped. The server defaults to `fate` rate control; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) override per run, and are rejected for other profiles.
 
 **TLS-TCP direct (`tlsTcp`).** One real TCP listener on `bind:port`, TLS 1.3 with standard HTTPS ALPN `h2` using the cover certificate, StreamCore admission inside TLS, then credit-windowed multiplexed TCP flows (4 MiB default per-flow window). Rejects options that apply only to other profiles, including QUIC-only tuning, look profile, HTTP/3 co-binding and `tcpFallback`. See [Protocols and modes](protocols.md).
 
@@ -146,7 +155,7 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 
 ## Operating notes
 
-- **Ports:** Default StreamCore with fallback needs the cover TCP port (for example 443) and `quicStream` UDP+TCP port (for example 8443); open both protocols on the host firewall. `http3Exit` serves cover and exit on the matching cover port. `tlsTcp` needs TCP only for the exit.
+- **Ports:** Default StreamCore with FastTCP raw and TLS-TCP fallback needs the cover TCP port (for example 443), the `quicStream` UDP+TCP port (for example 8443) and the FastTCP raw TCP port (for example 8444), so open TCP 443, UDP 8443, TCP 8443 and TCP 8444 on the host firewall. If the admission key or raw device is unavailable, the raw listener is skipped and the service still uses 443/8443. `http3Exit` serves cover and exit on the matching cover port; `tlsTcp` needs TCP only for the exit.
 - **No exit DNS:** clients send numeric destinations; the server authorizes and connects to those numbers. Name resolution, when used, happens on the client through custom DNS.
 - **Foreground by default:** extracting an archive installs no service. Optional C# service commands are documented under [Service management](#service-management); Windows accepts `--windows-service <name>` and `--windows-service-log <absolute file>` before `serve` and fails closed outside SCM with `windows_service_unavailable`. Only the configured service manager or supervisor restarts a process. The macOS L3 LaunchDaemon helper is not a general service manager or signed installer.
 - **Fail closed:** a missing or denied allow rule, invalid certificate or token store refuses startup or the flow. There is no open relay or direct fallback. See [Security and trust](security.md) and [Troubleshooting](troubleshooting.md).

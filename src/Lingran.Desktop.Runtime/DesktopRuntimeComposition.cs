@@ -20,7 +20,7 @@ internal sealed record DesktopCompositionResult(DesktopRuntimeComposition? Compo
 
 /// <summary>
 /// Owns everything created for one host: trust anchors, explicit DNS host, resolved secrets (via the host),
-/// and the real ClientHost bound by the configured carrier composer (default StreamCore with TLS-TCP
+/// and the real ClientHost bound by the configured carrier composer (default StreamCore with FastTCP raw and TLS-TCP
 /// fallback, explicit tlsTcp, or explicit opt-in http3Exit). Disposal stops the ClientHost first
 /// (which stops EntryServer and its runtimes), then releases the DNS host and trust anchors.
 /// </summary>
@@ -173,6 +173,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 dnsRuntime = createdDns.Runtime;
             }
 
+            var compositionDiagnostics = new List<DesktopRuntimeDiagnostic>();
             DesktopSecretResolver? resolver = null;
             try
             {
@@ -213,10 +214,6 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 // Bind the configured exits and compose the real ClientHost without the eager native
                 // runtime gate: validation composes without an app-local native runtime and the gate
                 // runs when Connect starts each exit session. The UDP primary probe decides fallback.
-                IReadOnlyList<ClientHostExit> exits;
-                // Explicit opt-in only: an omitted qualityFallback block leaves composite options null and
-                // keeps the historical state-only switching. The three-tier StreamCore hint is supplied
-                // here because a non-null options object replaces the composer's default.
                 ClientHostCompositeExitOptions? qualityCompositeOptions = configured.QualityFallback is { } qualityFallback
                     ? new ClientHostCompositeExitOptions
                     {
@@ -224,60 +221,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                         Quality = ClientHostQualityPolicy.FromConfig(qualityFallback),
                     }
                     : null;
-                // fastTcpFallback: null = legacy raw-only, true = explicit three-tier
-                // StreamCore → FastTCP → TLS-TCP, false = kill switch that skips the raw block and keeps
-                // the ordinary StreamCore/TLS-TCP composition below. The raw block never silently enables a tier.
-                if (configured.FastTcpRaw is { } rawConfig && configured.FastTcpFallback is null or true)
-                {
-                    if (configured.Profile != QuicStreamProfile.StreamCore ||
-                        (configured.FastTcpFallback is null && configured.TcpFallbackEnabled) ||
-                        (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled))
-                    {
-                        return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
-                            "fasttcp.raw.client.bootstrap_invalid", "$.quicStream.fastTcpRaw",
-                            "Raw FastTCP requires quicStream.profile=streamCore; legacy raw-only mode requires tcpFallback=false, while fastTcpFallback=true requires tcpFallback enabled.")]);
-                    }
-                    string? keyText;
-                    if (options.SecretEnvironment is null)
-                    {
-                        keyText = Environment.GetEnvironmentVariable(rawConfig.AdmissionKeyEnv);
-                    }
-                    else
-                    {
-                        keyText = options.SecretEnvironment.TryGetValue(rawConfig.AdmissionKeyEnv, out string? value) ? value : null;
-                    }
-                    if (!FastTcpRawAdmissionKey.TryDecode(keyText, 16, out byte[] admissionKey))
-                    {
-                        return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
-                            "cli.fasttcp_raw_admission_key_invalid", "$.quicStream.fastTcpRaw.admissionKeyEnv",
-                            "The FastTCP raw admission key environment variable is missing or does not decode to at least 16 bytes.")]);
-                    }
-                    StreamCoreTlsBackend tlsBackend = MapTlsBackend(configured.TlsBackend);
-                    if (configured.FastTcpFallbackEnabled)
-                    {
-                        var threeTierPrimaryOptions = new StreamCoreClientOptions { TrustRoots = trustRoots, TlsBackend = tlsBackend };
-                        var threeTierFallbackOptions = new TlsTcpClientOptions
-                        {
-                            TrustRoots = trustRoots,
-                            FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
-                            StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
-                        };
-                        exits = StreamCoreFastTcpTcpFallbackClientHostComposer.Bind(
-                            loaded.Plan, secrets, threeTierPrimaryOptions, rawConfig, admissionKey, threeTierFallbackOptions,
-                            qualityCompositeOptions)
-                            .Select(static binding => binding.Exit).ToArray();
-                        hostOptions = StreamCoreFastTcpTcpFallbackClientHostComposer.ConfigureHostOptions(
-                            loaded.Plan, secrets, threeTierPrimaryOptions, rawConfig, admissionKey, hostOptions);
-                    }
-                    else
-                    {
-                        FastTcpRawNodeBinding rawBinding = FastTcpRawClientHostComposer.Bind(
-                            loaded.Plan, secrets, trustRoots, rawConfig, admissionKey, tlsBackend, hostOptions);
-                        exits = [rawBinding.Exit];
-                        hostOptions = FastTcpRawClientHostComposer.ConfigureHostOptions(hostOptions, rawBinding.Bootstrap);
-                    }
-                }
-                else if (configured.Profile == QuicStreamProfile.StreamCore)
+                IReadOnlyList<ClientHostExit> BindOrdinaryStreamCore()
                 {
                     var primaryOptions = new StreamCoreClientOptions
                     {
@@ -292,38 +236,113 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                             FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
                             StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
                         };
-                        exits = StreamCoreTcpFallbackClientHostComposer.Bind(
+                        return StreamCoreTcpFallbackClientHostComposer.Bind(
                             loaded.Plan, secrets, primaryOptions, fallbackOptions, qualityCompositeOptions)
+                            .Select(static binding => binding.Exit).ToArray();
+                    }
+                    return StreamCoreClientHostComposer.Bind(loaded.Plan, secrets, primaryOptions)
+                        .Select(static binding => binding.Exit).ToArray();
+                }
+
+                IReadOnlyList<ClientHostExit>? exits = null;
+                bool wantsThreeTier = configured.FastTcpFallbackEnabled;
+                bool rawOnly = configured.FastTcpRawOnlyEnabled;
+                if (configured.Profile == QuicStreamProfile.StreamCore && (wantsThreeTier || rawOnly))
+                {
+                    if (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled)
+                    {
+                        return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
+                            "fasttcp.raw.client.bootstrap_invalid", "$.quicStream.fastTcpFallback",
+                            "fastTcpFallback=true requires quicStream.profile=streamCore with tcpFallback enabled.")]);
+                    }
+                    Func<string, string?> environmentAccessor = options.SecretEnvironment is null
+                        ? static name => Environment.GetEnvironmentVariable(name)
+                        : name => options.SecretEnvironment.TryGetValue(name, out string? value) ? value : null;
+                    FastTcpRawClientResolution resolution = await FastTcpRawClientDefaults.ResolveAsync(
+                        loaded.Plan, configured.EffectiveFastTcpRaw, rawOnly,
+                        environment: environmentAccessor, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    if (!resolution.IsAvailable)
+                    {
+                        string reason = resolution.SkipReason ?? "Raw FastTCP is unavailable.";
+                        if (rawOnly)
+                        {
+                            string code = resolution.SkipCode == "fasttcp.raw.client.admission_key_invalid"
+                                ? "cli.fasttcp_raw_admission_key_invalid" : resolution.SkipCode ?? "fasttcp.raw.client.bootstrap_invalid";
+                            return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
+                                code, "$.quicStream.fastTcpRaw", reason)]);
+                        }
+                        compositionDiagnostics.Add(new DesktopRuntimeDiagnostic(
+                            "desktop_runtime.fasttcp_raw_skipped", "$.quicStream.fastTcpRaw", reason, DesktopRuntimeDiagnosticSeverity.Warning));
+                    }
+                    else if (wantsThreeTier)
+                    {
+                        ClientFastTcpRawConfig rawConfig = resolution.Config!;
+                        byte[] admissionKey = resolution.AdmissionKey!;
+                        StreamCoreTlsBackend tlsBackend = MapTlsBackend(configured.TlsBackend);
+                        var threeTierPrimaryOptions = new StreamCoreClientOptions { TrustRoots = trustRoots, TlsBackend = tlsBackend };
+                        var threeTierFallbackOptions = new TlsTcpClientOptions
+                        {
+                            TrustRoots = trustRoots,
+                            FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
+                            StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                        };
+                        try
+                        {
+                            exits = StreamCoreFastTcpTcpFallbackClientHostComposer.Bind(
+                                loaded.Plan, secrets, threeTierPrimaryOptions, rawConfig, admissionKey, threeTierFallbackOptions,
+                                qualityCompositeOptions)
+                                .Select(static binding => binding.Exit).ToArray();
+                            hostOptions = StreamCoreFastTcpTcpFallbackClientHostComposer.ConfigureHostOptions(
+                                loaded.Plan, secrets, threeTierPrimaryOptions, rawConfig, admissionKey, hostOptions);
+                        }
+                        catch (FastTcpRawClientHostBindingException exception)
+                        {
+                            compositionDiagnostics.Add(new DesktopRuntimeDiagnostic(
+                                "desktop_runtime.fasttcp_raw_skipped", "$.quicStream.fastTcpRaw",
+                                "Raw FastTCP could not be bound (" + exception.Code + "); continuing with StreamCore/TLS-TCP without the raw tier.",
+                                DesktopRuntimeDiagnosticSeverity.Warning));
+                        }
+                    }
+                    else
+                    {
+                        ClientFastTcpRawConfig rawConfig = resolution.Config!;
+                        byte[] admissionKey = resolution.AdmissionKey!;
+                        FastTcpRawNodeBinding rawBinding = FastTcpRawClientHostComposer.Bind(
+                            loaded.Plan, secrets, trustRoots, rawConfig, admissionKey,
+                            MapTlsBackend(configured.TlsBackend), hostOptions);
+                        exits = [rawBinding.Exit];
+                        hostOptions = FastTcpRawClientHostComposer.ConfigureHostOptions(hostOptions, rawBinding.Bootstrap);
+                    }
+                }
+                if (exits is null)
+                {
+                    if (configured.Profile == QuicStreamProfile.StreamCore)
+                    {
+                        exits = BindOrdinaryStreamCore();
+                    }
+                    else if (configured.Profile == QuicStreamProfile.TlsTcp)
+                    {
+                        var tlsTcpOptions = new TlsTcpClientOptions
+                        {
+                            TrustRoots = trustRoots,
+                            FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
+                            StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                        };
+                        exits = TlsTcpClientHostComposer.Bind(loaded.Plan, secrets, tlsTcpOptions)
+                            .Select(static binding => binding.Exit).ToArray();
+                    }
+                    else if (configured.Profile == QuicStreamProfile.Http3Exit)
+                    {
+                        quicOptions = BuildHttp3ExitOptions(loaded.Config, trustRoots);
+                        exits = QuicStreamClientHostComposer.Bind(loaded.Plan, secrets, quicOptions)
                             .Select(static binding => binding.Exit).ToArray();
                     }
                     else
                     {
-                        exits = StreamCoreClientHostComposer.Bind(loaded.Plan, secrets, primaryOptions)
-                            .Select(static binding => binding.Exit).ToArray();
+                        return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
+                            "desktop_runtime.host_composition_failed", "$.quicStream.profile",
+                            "The configured carrier profile is not supported by the desktop runtime.")]);
                     }
-                }
-                else if (configured.Profile == QuicStreamProfile.TlsTcp)
-                {
-                    var tlsTcpOptions = new TlsTcpClientOptions
-                    {
-                        TrustRoots = trustRoots,
-                        FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
-                        StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
-                    };
-                    exits = TlsTcpClientHostComposer.Bind(loaded.Plan, secrets, tlsTcpOptions)
-                        .Select(static binding => binding.Exit).ToArray();
-                }
-                else if (configured.Profile == QuicStreamProfile.Http3Exit)
-                {
-                    quicOptions = BuildHttp3ExitOptions(loaded.Config, trustRoots);
-                    exits = QuicStreamClientHostComposer.Bind(loaded.Plan, secrets, quicOptions)
-                        .Select(static binding => binding.Exit).ToArray();
-                }
-                else
-                {
-                    return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
-                        "desktop_runtime.host_composition_failed", "$.quicStream.profile",
-                        "The configured carrier profile is not supported by the desktop runtime.")]);
                 }
                 composedExits = exits.Select(static binding => binding.DirectTcpExit).ToArray();
                 host = global::Lingran.ClientHost.ClientHost.Create(
@@ -367,7 +386,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
 
             var composition = new DesktopRuntimeComposition(host, dnsRuntime, httpTrust, dnsTrust, quicOptions, composedExits!);
             transferred = true;
-            return new DesktopCompositionResult(composition, []);
+            return new DesktopCompositionResult(composition, compositionDiagnostics);
         }
         finally
         {

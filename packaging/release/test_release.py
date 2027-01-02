@@ -227,7 +227,25 @@ class ConvergedCarrierPackagingTests(unittest.TestCase):
                 self.assertNotIn(field, text, f"{relative} still references removed field {field}")
         self.assertIn("StreamCore", (REPO_ROOT / "packaging/release/smoke.py").read_text(encoding="utf-8"))
         self.assertIn("StreamCore", (REPO_ROOT / "packaging/release/release_index.py").read_text(encoding="utf-8"))
-        self.assertIn("StreamCore", (REPO_ROOT / "packaging/release/bundle-readme.template").read_text(encoding="utf-8"))
+        bundle_readme = (REPO_ROOT / "packaging/release/bundle-readme.template").read_text(encoding="utf-8")
+        self.assertIn("StreamCore", bundle_readme)
+
+    def test_templates_enable_three_tier_lossywan_with_matching_raw_ports_and_key_environment(self) -> None:
+        client = json.loads((REPO_ROOT / "packaging/release/templates/client.example.json").read_text(encoding="utf-8"))
+        server = json.loads((REPO_ROOT / "packaging/release/templates/server.example.json").read_text(encoding="utf-8"))
+        client_quic = client["quicStream"]
+        server_quic = server["quicStream"]
+        client_raw = client_quic["fastTcpRaw"]
+        server_raw = server_quic["fastTcpRaw"]
+        self.assertIs(client_quic["fastTcpFallback"], True)
+        self.assertTrue(client_quic["tcpFallback"])
+        self.assertEqual(client_raw["serverPort"], server_raw["port"])
+        self.assertEqual(client_raw["serverPort"], server_quic["port"] + 1)
+        for raw in (client_raw, server_raw):
+            self.assertEqual(raw["protocolProfile"], "lossyWan")
+            self.assertEqual(raw["admissionKeyEnv"], "LINGRAN_FASTTCP_ADMISSION_KEY")
+            self.assertNotIn("winDivertDllPath", raw)
+            self.assertNotIn("linuxTunInterface", raw)
 
     def test_streamcore_port_parser_reads_current_serverhost_lines(self) -> None:
         startup = ("serve: listening\n"
