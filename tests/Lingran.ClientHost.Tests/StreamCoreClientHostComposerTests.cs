@@ -57,23 +57,12 @@ public sealed class StreamCoreClientHostComposerTests
         defaults.Validate();
         Assert.Equal(0, defaults.RelaySocketBufferBytes);
         Assert.Equal(0, defaults.RelayReceiveSocketBufferBytes);
-        Assert.Equal(0, defaults.RelayReceiveSocketBufferSteadyBytes);
-        Assert.Equal(0, defaults.RelayReceiveSocketBufferRampMilliseconds);
-        Assert.Equal(0, defaults.RelayReceiveSocketBufferRampAfterBytes);
         new ClientHostOptions { RelaySocketBufferBytes = 128 << 10 }.Validate();
         new ClientHostOptions { RelayReceiveSocketBufferBytes = 32 << 10 }.Validate();
-        new ClientHostOptions { RelayReceiveSocketBufferBytes = 32 << 10, RelayReceiveSocketBufferSteadyBytes = 128 << 10, RelayReceiveSocketBufferRampMilliseconds = 1000 }.Validate();
-        new ClientHostOptions { RelayReceiveSocketBufferBytes = 32 << 10, RelayReceiveSocketBufferSteadyBytes = 128 << 10, RelayReceiveSocketBufferRampAfterBytes = 8 << 20 }.Validate();
         Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelaySocketBufferBytes = 1024 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelaySocketBufferBytes = (16 << 20) + 1 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelayReceiveSocketBufferBytes = 1024 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelayReceiveSocketBufferBytes = (16 << 20) + 1 }.Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelayReceiveSocketBufferSteadyBytes = 4095, RelayReceiveSocketBufferRampMilliseconds = 100 }.Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelayReceiveSocketBufferRampMilliseconds = 60_001 }.Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelayReceiveSocketBufferRampAfterBytes = 4095 }.Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelayReceiveSocketBufferRampAfterBytes = (256 << 20) + 1 }.Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelayReceiveSocketBufferSteadyBytes = 128 << 10 }.Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelayReceiveSocketBufferBytes = 64 << 10, RelayReceiveSocketBufferSteadyBytes = 32 << 10, RelayReceiveSocketBufferRampMilliseconds = 100 }.Validate());
     }
 
     [Fact]

@@ -33,25 +33,6 @@ internal static class EntryIngressDiagnostics
         lock (Gate) BufferedLines.Add(line);
     }
 
-    internal static void EmitBuffer(string ev, int requestedReceiveBytes, int actualReceiveBytes, int sendBufferBytes)
-    {
-        if (!Enabled) return;
-        var payload = new Dictionary<string, object?>
-        {
-            ["ev"] = ev,
-            ["role"] = "client",
-            ["pid"] = Environment.ProcessId,
-            ["qpc"] = Stopwatch.GetTimestamp(),
-            ["freq"] = Stopwatch.Frequency,
-            ["wallMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            ["requestedReceiveBytes"] = requestedReceiveBytes,
-            ["actualReceiveBytes"] = actualReceiveBytes,
-            ["sendBufferBytes"] = sendBufferBytes,
-        };
-        string line = "LINGRAN_INGRESS_TIMELINE " + JsonSerializer.Serialize(payload);
-        lock (Gate) BufferedLines.Add(line);
-    }
-
     internal static void Flush()
     {
         if (!Enabled) return;

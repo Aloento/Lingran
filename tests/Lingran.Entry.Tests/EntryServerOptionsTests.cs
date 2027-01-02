@@ -27,9 +27,6 @@ public class EntryServerOptionsTests
         Assert.Equal(65507, options.MaxUdpDatagramBytes);
         Assert.Equal(16 * 1024, options.RelayBufferSize);
         Assert.Equal(0, options.AcceptedReceiveBufferBytes);
-        Assert.Equal(0, options.AcceptedReceiveBufferSteadyBytes);
-        Assert.Equal(0, options.AcceptedReceiveBufferRampMilliseconds);
-        Assert.Equal(0, options.AcceptedReceiveBufferRampAfterBytes);
     }
 
     [Fact]
@@ -92,14 +89,6 @@ public class EntryServerOptionsTests
             () => new EntryServerOptions { RelayBufferSize = 511 },
             () => new EntryServerOptions { AcceptedReceiveBufferBytes = 4095 },
             () => new EntryServerOptions { AcceptedReceiveBufferBytes = (16 * 1024 * 1024) + 1 },
-            () => new EntryServerOptions { AcceptedReceiveBufferSteadyBytes = 4095, AcceptedReceiveBufferRampMilliseconds = 100 },
-            () => new EntryServerOptions { AcceptedReceiveBufferSteadyBytes = (16 * 1024 * 1024) + 1, AcceptedReceiveBufferRampMilliseconds = 100 },
-            () => new EntryServerOptions { AcceptedReceiveBufferRampMilliseconds = -1 },
-            () => new EntryServerOptions { AcceptedReceiveBufferRampMilliseconds = 60_001 },
-            () => new EntryServerOptions { AcceptedReceiveBufferRampAfterBytes = 4095 },
-            () => new EntryServerOptions { AcceptedReceiveBufferRampAfterBytes = (256 * 1024 * 1024) + 1 },
-            () => new EntryServerOptions { AcceptedReceiveBufferSteadyBytes = 128 * 1024 },
-            () => new EntryServerOptions { AcceptedReceiveBufferBytes = 64 * 1024, AcceptedReceiveBufferSteadyBytes = 32 * 1024, AcceptedReceiveBufferRampMilliseconds = 100 },
             () => new EntryServerOptions { MaxUploadBytesPerSecond = -1 },
             () => new EntryServerOptions { MaxDownloadBytesPerSecond = -1 },
             () => new EntryServerOptions { HandshakeTimeout = TimeSpan.Zero },
@@ -107,19 +96,5 @@ public class EntryServerOptionsTests
 
         foreach (Func<EntryServerOptions> create in invalid)
             Assert.ThrowsAny<ArgumentException>(() => new EntryServer(create(), new TestDispatcher()));
-    }
-
-    [Fact]
-    public async Task Receive_buffer_ramp_by_forwarded_bytes_is_constructible()
-    {
-        var options = new EntryServerOptions
-        {
-            ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),
-            AcceptedReceiveBufferBytes = 32 * 1024,
-            AcceptedReceiveBufferSteadyBytes = 128 * 1024,
-            AcceptedReceiveBufferRampAfterBytes = 8 * 1024 * 1024,
-        };
-        await using var server = new EntryServer(options, new TestDispatcher());
-        Assert.False(server.IsRunning);
     }
 }

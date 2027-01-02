@@ -1,8 +1,8 @@
 # StreamCoreV1 本地入口分级接收窗实验（2027-01-02，NO-GO，默认关闭）
 
-> 状态：**NO-GO，不申请 A1，不升默认。** 本轮按 lead 指示只在本地验证更靠近应用的入口背压：初始 32 KiB accepted-socket 接收窗、随后放大到 128 KiB；三种触发方式（1 s、2 s、累计转发 8 MiB）均未在 D/F 上得到稳定且无回退的 official/drain 改善，D 多次出现窗口切换期间的严重慢 run。机制保留为显式 opt-in 环境变量 `LINGRAN_STREAMCORE_INGRESS_RECEIVE_RAMP=1`（默认关闭），等待后续决定是否保留或删除。
+> 状态：**NO-GO，不申请 A1，不升默认；该旋钮已被 lead 否决并移除。** 本轮按 lead 指示只在本地验证更靠近应用的入口背压：初始 32 KiB accepted-socket 接收窗、随后放大到 128 KiB；三种触发方式（1 s、2 s、累计转发 8 MiB）均未在 D/F 上得到稳定且无回退的 official/drain 改善，D 多次出现窗口切换期间的严重慢 run。`b9b3f985` 的 opt-in 环境变量（`LINGRAN_STREAMCORE_INGRESS_RECEIVE_RAMP`）、Entry/ClientHost 字段、实现代码与对应测试均已由后续普通提交完整回退；只保留本报告与归档证据，**仓库中不再存在该死开关**。
 
-## 1. 假设与实现
+## 1. 假设与实现（历史记录；相关产品代码已移除）
 
 - 既有诊断：`submit128` 时 8 MiB 中约 5.2 MiB 在 generator→Entry 的本地 TCP/loopback 管道；Entry relay 在途仅 256 KiB。静态 32 KiB receive-only 候选在历史 W2/W3 A1 中未优于 cab62，且本地显示可降低 drain 但有 CPU/吞吐风险。
 - 新机制：`EntryServer` 对 accepted socket 先设 `AcceptedReceiveBufferBytes=32 KiB`（发送侧保持128 KiB），在触发条件满足后执行 `client.ReceiveBufferSize = AcceptedReceiveBufferSteadyBytes(128 KiB)`，随后沿用原 256 KiB relay/无 WAN 改动。
@@ -56,8 +56,8 @@ D seed3 发生严重慢 run（official 45.30、post 68.10、tail 72.58、p95 171
 ## 3. 测试与默认状态
 
 - Entry 聚焦/全量：23/23 focused、全量 **123/123** 通过；ClientHost composer 聚焦 **29/29**；CLI ingress 聚焦 **19/19**。测试覆盖：初始/稳态接收窗范围、必须提供 delay 或 afterBytes 触发、steady不得小于initial、accepted/ramp 实际选项 plumbing、定时与字节触发下 relay 前后数据/半关闭正常。
-- 默认路径（未设置 `LINGRAN_STREAMCORE_INGRESS_RECEIVE_RAMP=1`）与4a0041d7保持一致：不启用 receive-only32KiB、不调度 ramp，仍为 relay256KiB/socket128KiB；不请求 A1。
-- 探针、CLI 开关与 Entry 选项均为显式 opt-in，便于后续复现或回退；若 lead 决定不留此失败机制，可仅回退本报告对应提交。
+- 当前源码已与 `4a0041d7` 的默认入口和探针路径一致：不包含 receive-only32KiB 分级窗、不包含 `LINGRAN_STREAMCORE_INGRESS_RECEIVE_RAMP` 开关或 Entry/ClientHost ramp 字段，仍为 relay256KiB/socket128KiB；不请求 A1。
+- 本报告与共享归档仅作失败证据；无死开关、无运行时可改窗代码。后续机制独立评估，不恢复本旋钮。
 
 ## 4. 结论与下一步
 

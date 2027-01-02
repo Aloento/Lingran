@@ -287,33 +287,6 @@ public sealed partial class EntryServer
             ? new EntryBandwidthLimiter(_options.MaxDownloadBytesPerSecond, _timeProvider)
             : null;
         long totalRead = 0, totalForwarded = 0, readBucket = -1, forwardedBucket = -1;
-        TaskCompletionSource? receiveBufferBytesReached = _options.AcceptedReceiveBufferSteadyBytes > 0
-            && _options.AcceptedReceiveBufferRampAfterBytes > 0
-            ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-            : null;
-        Task? receiveBufferRamp = _options.AcceptedReceiveBufferSteadyBytes > 0
-            ? RampAcceptedReceiveBufferAsync()
-            : null;
-
-        async Task RampAcceptedReceiveBufferAsync()
-        {
-            try
-            {
-                if (_options.AcceptedReceiveBufferRampMilliseconds > 0)
-                    await Task.Delay(TimeSpan.FromMilliseconds(_options.AcceptedReceiveBufferRampMilliseconds), _timeProvider, token).ConfigureAwait(false);
-                if (receiveBufferBytesReached is not null)
-                    await receiveBufferBytesReached.Task.WaitAsync(token).ConfigureAwait(false);
-                if (!token.IsCancellationRequested)
-                {
-                    client.ReceiveBufferSize = _options.AcceptedReceiveBufferSteadyBytes;
-                    EntryIngressDiagnostics.EmitBuffer("ramped_buffer", _options.AcceptedReceiveBufferSteadyBytes,
-                        client.ReceiveBufferSize, _options.AcceptedSocketBufferBytes);
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (SocketException) { }
-        }
 
         async Task PumpClientToFlowAsync()
         {
@@ -340,9 +313,6 @@ public sealed partial class EntryServer
                     }
                     await flow.WriteAsync(clientBuffer.AsMemory(0, read), token).ConfigureAwait(false);
                     totalForwarded += read;
-                    if (receiveBufferBytesReached is not null
-                        && totalForwarded >= _options.AcceptedReceiveBufferRampAfterBytes)
-                        receiveBufferBytesReached.TrySetResult();
                     long forwardedBucketNow = totalForwarded >> 18;
                     if (forwardedBucketNow != forwardedBucket)
                     {
@@ -407,9 +377,6 @@ public sealed partial class EntryServer
             }
             finally
             {
-                relayCancellation.Cancel();
-                if (receiveBufferRamp is not null)
-                    await receiveBufferRamp.ConfigureAwait(false);
                 EntryIngressDiagnostics.Flush();
             }
         }

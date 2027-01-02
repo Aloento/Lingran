@@ -27,15 +27,4 @@ public sealed class StreamCoreIngressTuningTests
         Assert.Equal(256, CliCommandLine.ResolveStreamCoreIngressKib(null, 256, 1, 1024));
         Assert.Equal(128, CliCommandLine.ResolveStreamCoreIngressKib(null, 128, 4, 16384));
     }
-
-    [Theory]
-    [InlineData(null, false)]
-    [InlineData("", false)]
-    [InlineData("0", false)]
-    [InlineData("true", false)]
-    [InlineData("1", true)]
-    public void Receive_ramp_opt_in_requires_exact_one(string? value, bool expected)
-    {
-        Assert.Equal(expected, CliCommandLine.StreamCoreIngressReceiveRampEnabled(value));
-    }
 }

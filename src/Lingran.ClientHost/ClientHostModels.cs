@@ -68,12 +68,6 @@ public sealed class ClientHostOptions
     public int RelaySocketBufferBytes { get; init; } = 0;
     /// <summary>Optional receive-only kernel socket buffer size (bytes) for accepted local proxy TCP sockets; 0 falls back to <see cref="RelaySocketBufferBytes"/>.</summary>
     public int RelayReceiveSocketBufferBytes { get; init; } = 0;
-    /// <summary>Optional steady-state receive buffer (bytes) applied after the local ingress startup ramp; 0 disables the ramp.</summary>
-    public int RelayReceiveSocketBufferSteadyBytes { get; init; } = 0;
-    /// <summary>Delay before applying the steady local ingress receive buffer; required positive when a steady size is set.</summary>
-    public int RelayReceiveSocketBufferRampMilliseconds { get; init; } = 0;
-    /// <summary>Minimum locally forwarded upload bytes before applying the steady receive buffer; 0 disables the byte gate.</summary>
-    public int RelayReceiveSocketBufferRampAfterBytes { get; init; } = 0;
     public int MaxConnections { get; init; } = 512;
     public int MaxConnectionsPerSource { get; init; } = 64;
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(30);
@@ -94,16 +88,6 @@ public sealed class ClientHostOptions
             throw new ArgumentOutOfRangeException(nameof(RelaySocketBufferBytes));
         if (RelayReceiveSocketBufferBytes != 0 && RelayReceiveSocketBufferBytes is < 4096 or > 16 * 1024 * 1024)
             throw new ArgumentOutOfRangeException(nameof(RelayReceiveSocketBufferBytes));
-        if (RelayReceiveSocketBufferSteadyBytes != 0 && RelayReceiveSocketBufferSteadyBytes is < 4096 or > 16 * 1024 * 1024)
-            throw new ArgumentOutOfRangeException(nameof(RelayReceiveSocketBufferSteadyBytes));
-        if (RelayReceiveSocketBufferRampMilliseconds != 0 && RelayReceiveSocketBufferRampMilliseconds is < 1 or > 60_000)
-            throw new ArgumentOutOfRangeException(nameof(RelayReceiveSocketBufferRampMilliseconds));
-        if (RelayReceiveSocketBufferRampAfterBytes != 0 && RelayReceiveSocketBufferRampAfterBytes is < 4096 or > 256 * 1024 * 1024)
-            throw new ArgumentOutOfRangeException(nameof(RelayReceiveSocketBufferRampAfterBytes));
-        if (RelayReceiveSocketBufferSteadyBytes != 0 && RelayReceiveSocketBufferRampMilliseconds == 0 && RelayReceiveSocketBufferRampAfterBytes == 0)
-            throw new ArgumentOutOfRangeException(nameof(RelayReceiveSocketBufferRampMilliseconds), "A receive-buffer ramp trigger (delay or forwarded-byte threshold) is required when a steady receive buffer is configured.");
-        if (RelayReceiveSocketBufferSteadyBytes != 0 && RelayReceiveSocketBufferSteadyBytes < RelayReceiveSocketBufferBytes)
-            throw new ArgumentOutOfRangeException(nameof(RelayReceiveSocketBufferSteadyBytes), "The steady receive buffer must not be smaller than the initial receive buffer.");
         if (MaxConnections is < 1 or > 1_000_000)
             throw new ArgumentOutOfRangeException(nameof(MaxConnections));
         if (MaxConnectionsPerSource is < 1 or > 1_000_000)
