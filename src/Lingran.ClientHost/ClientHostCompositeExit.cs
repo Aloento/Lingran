@@ -11,13 +11,13 @@ namespace Lingran.ClientHost;
 /// generalizes the same contract to StreamCore → FastTCP → TLS-TCP: tiers are tried in preference order, a lower
 /// tier is used only when every better tier is unavailable or lost, and recovery probes (bounded exponential
 /// backoff) switch only subsequent new flows back to the best healthy tier. It changes no ClientHost policy,
-/// DNS or destination checks: OpenTcpExitAsync still receives only the already-authorized TcpExitRequest, and
-/// every carrier applies its own allow-list and SSRF checks. Existing flows are never migrated or replayed:
-/// they remain owned by their original carrier and fail if it dies. There is no per-packet or per-loss
-/// switching and no DIRECT path: when every configured tier is down, the composite reports Unavailable/Faulted
-/// and refuses both TCP and UDP opens.
+/// DNS or destination checks: each open still receives only the already-authorized destination, and every
+/// carrier applies its own allow-list and SSRF checks. Existing flows are never migrated or replayed: TCP,
+/// UDP and ICMP flows remain owned by their original carrier and fail if it dies. There is no per-packet or
+/// per-loss switching and no DIRECT path: when every configured tier is down, the composite reports
+/// Unavailable/Faulted and refuses all new opens.
 /// </summary>
-public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectUdpExit, IClientHostFastTcpCarrier
+public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectUdpExit, IClientHostDirectIcmpExit, IClientHostFastTcpCarrier
 {
     private readonly record struct CarrierStartResult(
         IClientHostDirectTcpExit? Exit, bool Faulted, string Code, ClientCarrierKind? Kind);
@@ -48,6 +48,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     private readonly TaskCompletionSource _closeCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<IClientHostDirectTcpExit> _retired = [];
     private readonly HashSet<TrackedUdpFlow> _udpFlows = [];
+    private readonly HashSet<TrackedIcmpFlow> _icmpFlows = [];
     private IClientHostDirectTcpExit? _activeExit;
     private int _activeTier = -1;
     private int _activeCarrier;
@@ -137,6 +138,10 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     /// <summary>Native UDP datagrams are offered only while the active carrier explicitly supports them.</summary>
     public bool IsUdpEnabled =>
         Volatile.Read(ref _closing) == 0 && Volatile.Read(ref _activeExit) is IClientHostDirectUdpExit udp && udp.IsUdpEnabled;
+
+    /// <summary>ICMP echo is offered only while the active carrier explicitly supports it.</summary>
+    public bool IsIcmpEnabled =>
+        Volatile.Read(ref _closing) == 0 && Volatile.Read(ref _activeExit) is IClientHostDirectIcmpExit icmp && icmp.IsIcmpEnabled;
 
     /// <summary>Retains the FastTCP bootstrap context; raw tiers receive it right before they start.</summary>
     public ValueTask ConfigureFastTcpAsync(ClientHostFastTcpBootstrapContext context, CancellationToken cancellationToken = default)
@@ -531,7 +536,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             FinalizeStateLocked();
         }
         if (lostTier >= 0 || activatedTier >= 0)
-            await CloseTrackedUdpFlowsAsync().ConfigureAwait(false);
+            await CloseTrackedDatagramFlowsAsync().ConfigureAwait(false);
         if (lostTier >= 0) Emit(TierName(lostTier) + "_lost", lostKind, TierName(lostTier) + "_lost");
         if (activatedTier >= 0) Emit("activated", _tiers[activatedTier].Exit?.CarrierKind, TierName(activatedTier) + "_active");
         if (qualityDemotedTier >= 0)
@@ -609,7 +614,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             if (tier.Exit is { State: ClientRuntimeState.Connected })
             {
                 if (switchedExisting)
-                    await CloseTrackedUdpFlowsAsync().ConfigureAwait(false);
+                    await CloseTrackedDatagramFlowsAsync().ConfigureAwait(false);
                 Emit("switch_to_" + TierName(index), tier.Exit.CarrierKind, existingTrial ? TierName(index) + "_quality_trial" : TierName(index) + "_recovered");
                 return true;
             }
@@ -649,7 +654,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                 }
                 FinalizeStateLocked();
             }
-            if (activated) await CloseTrackedUdpFlowsAsync().ConfigureAwait(false);
+            if (activated) await CloseTrackedDatagramFlowsAsync().ConfigureAwait(false);
             if (discard is not null) await SafeDisposeExitAsync(discard).ConfigureAwait(false);
             Emit(activated ? "switch_to_" + TierName(index) : "probe_failed", result.Kind,
                 activated
@@ -707,7 +712,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                 FinalizeStateLocked();
             }
         }
-        if (lostTier >= 0) await CloseTrackedUdpFlowsAsync().ConfigureAwait(false);
+        if (lostTier >= 0) await CloseTrackedDatagramFlowsAsync().ConfigureAwait(false);
         if (report) Emit("failover", expected.CarrierKind, code);
         if (!needAttempts) return;
         for (int index = firstCandidate; index < _tiers.Length; index++)
@@ -767,9 +772,8 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     }
 
     /// <summary>
-    /// Native UDP associations ride only the active carrier. When the active carrier does not support native UDP
-    /// (for example TLS-TCP or FastTCP raw), this fails closed as Unavailable; UDP is never tunnelled over TCP.
-    /// Switching the active carrier closes every UDP association opened through this composite.
+    /// UDP associations ride only the active carrier. When that carrier does not offer UDP, this fails closed
+    /// as Unavailable. Switching the active carrier closes every UDP association opened through this composite.
     /// </summary>
     public async ValueTask<IEntryUdpFlow> OpenUdpExitAsync(UdpExitRequest request, CancellationToken cancellationToken = default)
     {
@@ -834,7 +838,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             {
                 try { await supervisor.ConfigureAwait(false); } catch (Exception) { }
             }
-            await CloseTrackedUdpFlowsAsync().ConfigureAwait(false);
+            await CloseTrackedDatagramFlowsAsync().ConfigureAwait(false);
             List<IClientHostDirectTcpExit> toDispose = [];
             lock (_sync)
             {
@@ -868,16 +872,66 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         try { _lifetimeCts.Dispose(); } catch (Exception) { }
     }
 
-    private async ValueTask CloseTrackedUdpFlowsAsync()
+    /// <summary>
+    /// Opens an ICMP or ICMPv6 echo flow on the active carrier. Switching the active carrier closes every
+    /// echo flow opened through this composite; existing flows are never migrated to another carrier.
+    /// </summary>
+    public async ValueTask<IEntryIcmpFlow> OpenIcmpExitAsync(IcmpExitRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        IClientHostDirectTcpExit? active = Volatile.Read(ref _activeExit);
+        int tier = Volatile.Read(ref _activeTier);
+        if (active is null || tier < 0 || State != ClientRuntimeState.Connected
+            || active is not IClientHostDirectIcmpExit icmp || !icmp.IsIcmpEnabled)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "ICMP is not available on the active composite carrier.");
+        try
+        {
+            IEntryIcmpFlow opened = await icmp.OpenIcmpExitAsync(request, cancellationToken).ConfigureAwait(false);
+            if (active.State != ClientRuntimeState.Connected || !ReferenceEquals(Volatile.Read(ref _activeExit), active) || !icmp.IsIcmpEnabled)
+            {
+                try { await opened.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The active composite carrier changed while opening the ICMP flow.");
+            }
+            var tracked = new TrackedIcmpFlow(this, opened);
+            lock (_sync) _icmpFlows.Add(tracked);
+            return tracked;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (EntryFlowDispatchException)
+        {
+            if (active.State != ClientRuntimeState.Connected)
+                await RequestFailoverAsync(active, TierName(tier) + "_icmp_unavailable").ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            if (active.State != ClientRuntimeState.Connected)
+                await RequestFailoverAsync(active, TierName(tier) + "_icmp_failed").ConfigureAwait(false);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The composite ICMP flow could not be established.", exception);
+        }
+    }
+
+    private async ValueTask CloseTrackedDatagramFlowsAsync()
     {
         List<TrackedUdpFlow> toClose;
+        List<TrackedIcmpFlow> icmpToClose;
         lock (_sync)
         {
-            if (_udpFlows.Count == 0) return;
             toClose = [.. _udpFlows];
             _udpFlows.Clear();
+            icmpToClose = [.. _icmpFlows];
+            _icmpFlows.Clear();
         }
         foreach (TrackedUdpFlow flow in toClose)
+        {
+            try { await flow.CloseInnerAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+        foreach (TrackedIcmpFlow flow in icmpToClose)
         {
             try { await flow.CloseInnerAsync().ConfigureAwait(false); } catch (Exception) { }
         }
@@ -906,6 +960,36 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         {
             if (Interlocked.Exchange(ref _closed, 1) != 0) return;
             lock (_owner._sync) _owner._udpFlows.Remove(this);
+            try { await _inner.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+
+        internal async ValueTask CloseInnerAsync()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            try { await _inner.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+    }
+
+    /// <summary>Associates one ICMP echo flow with the active carrier so a carrier switch closes it.</summary>
+    private sealed class TrackedIcmpFlow : IEntryIcmpFlow
+    {
+        private readonly ClientHostCompositeExit _owner;
+        private readonly IEntryIcmpFlow _inner;
+        private int _closed;
+
+        internal TrackedIcmpFlow(ClientHostCompositeExit owner, IEntryIcmpFlow inner)
+        {
+            _owner = owner;
+            _inner = inner;
+        }
+
+        public ValueTask<ReadOnlyMemory<byte>?> EchoAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+            => _inner.EchoAsync(payload, cancellationToken);
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            lock (_owner._sync) _owner._icmpFlows.Remove(this);
             try { await _inner.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         }
 
