@@ -24,8 +24,17 @@ public static class TlsTcpProtocol
     /// <summary>Standard HTTPS ALPN identifier for TLS-TCP.</summary>
     public const string Alpn = "h2";
 
+    /// <summary>Standard HTTPS HTTP/1.1 ALPN identifier advertised alongside <see cref="Alpn"/> when a real cover fallback is configured.</summary>
+    public const string Http1Alpn = "http/1.1";
+
     /// <summary>Prebuilt ALPN value for <see cref="SslApplicationProtocol"/> options.</summary>
     public static SslApplicationProtocol ApplicationProtocol { get; } = new(Alpn);
+
+    /// <summary>
+    /// Ordered server ALPN list used when TLS-TCP transparently falls back unauthenticated connections to a real
+    /// HTTPS cover listener: the same h2-then-http/1.1 preference a default Kestrel HTTPS listener advertises.
+    /// </summary>
+    public static IReadOnlyList<string> CoverParityApplicationProtocols { get; } = [Alpn, Http1Alpn];
 
     /// <summary>StreamCore admission version reused unchanged inside TLS.</summary>
     public const byte AdmissionVersion = 1;

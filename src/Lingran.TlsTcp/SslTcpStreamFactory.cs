@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 namespace Lingran.TlsTcp;
 
@@ -64,6 +65,7 @@ public sealed class SslTcpStreamFactory : ITlsTcpStreamFactory
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(options);
+        IReadOnlyList<string> applicationProtocols = TlsTcpStreamNegotiation.ValidateServerApplicationProtocols(options.ApplicationProtocols);
         var ssl = new SslStream(transport, leaveInnerStreamOpen: false);
         try
         {
@@ -72,7 +74,7 @@ public sealed class SslTcpStreamFactory : ITlsTcpStreamFactory
                 ServerCertificate = options.ServerCertificate,
                 ServerCertificateContext = options.ServerCertificateContext,
                 EnabledSslProtocols = SslProtocols.Tls13,
-                ApplicationProtocols = [TlsTcpProtocol.ApplicationProtocol],
+                ApplicationProtocols = applicationProtocols.Select(static protocol => new SslApplicationProtocol(protocol)).ToList(),
                 ClientCertificateRequired = false,
                 CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
                 AllowRenegotiation = false,
@@ -80,9 +82,18 @@ public sealed class SslTcpStreamFactory : ITlsTcpStreamFactory
             await ssl.AuthenticateAsServerAsync(authentication, cancellationToken).ConfigureAwait(false);
             if (ssl.SslProtocol != SslProtocols.Tls13)
                 throw new TlsTcpAuthenticationException("tls.version_rejected", "The TLS-TCP peer did not negotiate TLS 1.3.");
-            if (ssl.NegotiatedApplicationProtocol != TlsTcpProtocol.ApplicationProtocol)
+            ReadOnlySpan<byte> negotiatedBytes = ssl.NegotiatedApplicationProtocol.Protocol.Span;
+            string negotiated = negotiatedBytes.IsEmpty ? string.Empty : Encoding.ASCII.GetString(negotiatedBytes);
+            if (negotiated.Length == 0)
+            {
+                if (!options.AllowNoApplicationProtocol)
+                    throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "The TLS-TCP peer did not negotiate an ALPN protocol.");
+            }
+            else if (!applicationProtocols.Contains(negotiated, StringComparer.Ordinal))
+            {
                 throw new TlsTcpAuthenticationException("tls.alpn_mismatch", $"The TLS-TCP peer did not negotiate ALPN {TlsTcpProtocol.Alpn}.");
-            return ssl;
+            }
+            return new TlsTcpNegotiatedStream(ssl, negotiated);
         }
         catch (OperationCanceledException)
         {

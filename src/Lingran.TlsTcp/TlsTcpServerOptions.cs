@@ -47,6 +47,16 @@ public sealed class TlsTcpServerOptions
     public TimeSpan IcmpMinEchoInterval { get; init; } = TimeSpan.FromMilliseconds(50);
     public required Func<CancellationToken, ValueTask<TlsTcpServerCertificate>> CertificateProvider { get; init; }
     public ITlsTcpStreamFactory StreamFactory { get; init; } = SslTcpStreamFactory.Instance;
+    /// <summary>
+    /// Optional real TLS cover listener. When set, connections that are not an authenticated tunnel start (ordinary
+    /// HTTP/1.1 or HTTP/2 browser and curl probes, clients without ALPN, wrong or missing bearer admission and
+    /// replayed non-admitted probes) are relayed byte-for-byte to this real listener so they observe the genuine
+    /// cover site. Only bytes received before authentication are replayed; admitted tunnel payload never reaches
+    /// the cover upstream. Null keeps the bare engine fail-closed without any HTTP fallback.
+    /// </summary>
+    public TlsTcpCoverFallback? CoverFallback { get; init; }
+    /// <summary>Idle timeout of one cover-fallback relay (reset on every forwarded chunk). Default 120 s; 5..600 s.</summary>
+    public TimeSpan CoverFallbackIdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
 
     public void Validate()
     {
@@ -77,5 +87,7 @@ public sealed class TlsTcpServerOptions
         if (IcmpMinEchoInterval < TimeSpan.Zero || IcmpMinEchoInterval > TimeSpan.FromSeconds(5)) throw new ArgumentOutOfRangeException(nameof(IcmpMinEchoInterval));
         if (CertificateProvider is null) throw new ArgumentNullException(nameof(CertificateProvider));
         if (StreamFactory is null) throw new ArgumentNullException(nameof(StreamFactory));
+        if (CoverFallbackIdleTimeout < TimeSpan.FromSeconds(5) || CoverFallbackIdleTimeout > TimeSpan.FromSeconds(600))
+            throw new ArgumentOutOfRangeException(nameof(CoverFallbackIdleTimeout), "The cover fallback idle timeout must be between 5 and 600 seconds.");
     }
 }

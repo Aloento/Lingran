@@ -214,6 +214,28 @@ public sealed class TunnelSessionServer : IAsyncDisposable
             DisposeTransportQuietly(transport);
             throw new InvalidOperationException("This tunnel server only accepts already authenticated StreamCore TLS sessions.");
         }
+        return TryStartCore(transport, admissionRequired: true);
+    }
+
+    /// <summary>
+    /// Admits a transport whose TLS session and bearer credential were already verified by the carrier adapter
+    /// (for example a TLS-TCP connection whose in-TLS StreamCore admission frame was checked before any tunnel
+    /// state was created). The in-band admission exchange is skipped because it already happened; session limits,
+    /// counters, flow multiplexing and cleanup are identical to <see cref="TryStartSession"/>.
+    /// </summary>
+    public bool TryStartPreAdmittedSession(ITunnelByteTransport transport)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        if (_authenticateAsync is null || _authenticator is null)
+        {
+            DisposeTransportQuietly(transport);
+            throw new InvalidOperationException("This tunnel server only accepts already authenticated StreamCore TLS sessions.");
+        }
+        return TryStartCore(transport, admissionRequired: false);
+    }
+
+    private bool TryStartCore(ITunnelByteTransport transport, bool admissionRequired)
+    {
         lock (_admissionGate)
         {
             if (Volatile.Read(ref _disposed) != 0 || _stopCts.IsCancellationRequested)
@@ -230,7 +252,7 @@ public sealed class TunnelSessionServer : IAsyncDisposable
                 return false;
             }
             long id = Interlocked.Increment(ref _nextSessionId);
-            Task task = RunSessionTrackedAsync(id, transport, _stopCts.Token);
+            Task task = RunSessionTrackedAsync(id, transport, admissionRequired, _stopCts.Token);
             _sessions[id] = task;
             if (task.IsCompleted) _sessions.TryRemove(id, out _);
             return true;
@@ -345,11 +367,11 @@ public sealed class TunnelSessionServer : IAsyncDisposable
         try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
     }
 
-    private async Task RunSessionTrackedAsync(long id, ITunnelByteTransport transport, CancellationToken stoppingToken)
+    private async Task RunSessionTrackedAsync(long id, ITunnelByteTransport transport, bool admissionRequired, CancellationToken stoppingToken)
     {
         try
         {
-            await RunSessionAsync(transport, stoppingToken).ConfigureAwait(false);
+            await RunSessionAsync(transport, admissionRequired, stoppingToken).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -362,7 +384,7 @@ public sealed class TunnelSessionServer : IAsyncDisposable
         }
     }
 
-    private async Task RunSessionAsync(ITunnelByteTransport transport, CancellationToken stoppingToken)
+    private async Task RunSessionAsync(ITunnelByteTransport transport, bool admissionRequired, CancellationToken stoppingToken)
     {
         Stream? tlsStream = null;
         TunnelFlowMuxConnection? mux = null;
@@ -386,21 +408,24 @@ public sealed class TunnelSessionServer : IAsyncDisposable
                     return;
                 }
             }
-            using (var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
+            if (admissionRequired)
             {
-                admissionCts.CancelAfter(_admissionTimeout);
-                try
+                using (var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
                 {
-                    _ = await StreamCoreTlsAdmission.AcceptAsync(tlsStream, _authenticator!, admissionCts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception)
-                {
-                    Interlocked.Increment(ref _admissionFailures);
-                    return;
+                    admissionCts.CancelAfter(_admissionTimeout);
+                    try
+                    {
+                        _ = await StreamCoreTlsAdmission.AcceptAsync(tlsStream, _authenticator!, admissionCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        Interlocked.Increment(ref _admissionFailures);
+                        return;
+                    }
                 }
             }
             Interlocked.Increment(ref _acceptedSessions);

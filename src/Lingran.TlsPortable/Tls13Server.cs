@@ -11,22 +11,26 @@ namespace Lingran.TlsPortable;
 /// </summary>
 internal sealed class Tls13Server : DefaultTlsServer
 {
-    private readonly byte[] _alpnProtocol;
+    private readonly byte[][] _alpnProtocols;
+    private readonly bool _allowNoApplicationProtocol;
     private readonly Certificate _certificateChain;
     private readonly BcTlsCrypto _crypto;
     private readonly AsymmetricKeyParameter _privateKey;
     private readonly SignatureAndHashAlgorithm[] _signatureCandidates;
+    private IList<ProtocolName>? _offeredClientProtocolNames;
 
     public Tls13Server(
         BcTlsCrypto crypto,
-        byte[] alpnProtocol,
+        byte[][] alpnProtocols,
+        bool allowNoApplicationProtocol,
         Certificate certificateChain,
         AsymmetricKeyParameter privateKey,
         SignatureAndHashAlgorithm[] signatureCandidates)
         : base(crypto)
     {
         _crypto = crypto;
-        _alpnProtocol = alpnProtocol;
+        _alpnProtocols = alpnProtocols;
+        _allowNoApplicationProtocol = allowNoApplicationProtocol;
         _certificateChain = certificateChain;
         _privateKey = privateKey;
         _signatureCandidates = signatureCandidates;
@@ -41,22 +45,63 @@ internal sealed class Tls13Server : DefaultTlsServer
     protected override int[] GetSupportedCipherSuites() => (int[])Tls13Policy.SupportedCipherSuites.Clone();
 
     protected override IList<ProtocolName> GetProtocolNames()
-        => [ProtocolName.AsRawBytes(_alpnProtocol)];
+    {
+        var names = new List<ProtocolName>(_alpnProtocols.Length);
+        foreach (byte[] protocol in _alpnProtocols) names.Add(ProtocolName.AsRawBytes(protocol));
+        return names;
+    }
+
+    // BouncyCastle selects the protocol early through the parameterless overload when the server exposes ALPN
+    // protocols; the two-argument overload is also kept for the late-selection path. Both use the server's configured
+    // preference order, and the client's offered list is captured from the ClientHello extension.
+    protected override ProtocolName SelectProtocolName()
+        => SelectProtocolName(GetProtocolNames(), _offeredClientProtocolNames!);
+
+    protected override ProtocolName SelectProtocolName(IList<ProtocolName> serverProtocolNames, IList<ProtocolName> clientProtocolNames)
+    {
+        if (clientProtocolNames is null || clientProtocolNames.Count == 0)
+        {
+            if (_allowNoApplicationProtocol) return null!;
+            throw new TlsFatalAlert(AlertDescription.no_application_protocol, "ALPN is required.");
+        }
+        foreach (ProtocolName serverProtocol in serverProtocolNames)
+        {
+            foreach (ProtocolName clientProtocol in clientProtocolNames)
+            {
+                if (serverProtocol.Equals(clientProtocol)) return serverProtocol;
+            }
+        }
+        throw new TlsFatalAlert(AlertDescription.no_application_protocol, "No mutually supported ALPN protocol was offered.");
+    }
 
     public override void ProcessClientExtensions(IDictionary<int, byte[]> clientExtensions)
     {
-        if (clientExtensions is null)
-            throw new TlsFatalAlert(AlertDescription.no_application_protocol, "ALPN is required.");
+        if (clientExtensions is null) clientExtensions = new Dictionary<int, byte[]>();
         if (clientExtensions.ContainsKey(ExtensionType.early_data))
             throw new TlsFatalAlert(AlertDescription.illegal_parameter, "Early data is not supported.");
         if (clientExtensions.ContainsKey(ExtensionType.pre_shared_key))
             throw new TlsFatalAlert(AlertDescription.handshake_failure, "Session resumption and pre-shared keys are not supported.");
 
         IList<ProtocolName> clientProtocols = TlsExtensionsUtilities.GetAlpnExtensionClient(clientExtensions);
+        _offeredClientProtocolNames = clientProtocols;
         if (clientProtocols is null || clientProtocols.Count == 0)
-            throw new TlsFatalAlert(AlertDescription.no_application_protocol, "ALPN is required.");
-        if (!clientProtocols.Contains(ProtocolName.AsRawBytes(_alpnProtocol)))
-            throw new TlsFatalAlert(AlertDescription.no_application_protocol, "The required ALPN protocol was not offered.");
+        {
+            if (!_allowNoApplicationProtocol)
+                throw new TlsFatalAlert(AlertDescription.no_application_protocol, "ALPN is required.");
+            base.ProcessClientExtensions(clientExtensions);
+            return;
+        }
+        bool overlap = false;
+        foreach (ProtocolName clientProtocol in clientProtocols)
+        {
+            foreach (byte[] configured in _alpnProtocols)
+            {
+                if (clientProtocol.Equals(ProtocolName.AsRawBytes(configured))) { overlap = true; break; }
+            }
+            if (overlap) break;
+        }
+        if (!overlap)
+            throw new TlsFatalAlert(AlertDescription.no_application_protocol, "No mutually supported ALPN protocol was offered.");
 
         base.ProcessClientExtensions(clientExtensions);
     }

@@ -35,14 +35,16 @@ public sealed class PortableTls13Stream : Stream
         _adapter = adapter;
         _leaveTransportOpen = leaveTransportOpen;
         NegotiatedTlsVersion = Tls13Policy.NegotiatedTlsVersion;
-        NegotiatedApplicationProtocol = Encoding.ASCII.GetString(securityParameters.ApplicationProtocol!.GetBytes());
+        NegotiatedApplicationProtocol = securityParameters.IsApplicationProtocolSet && securityParameters.ApplicationProtocol is not null
+            ? Encoding.ASCII.GetString(securityParameters.ApplicationProtocol.GetBytes())
+            : string.Empty;
         NegotiatedCipherSuite = Tls13Policy.GetCipherSuiteName(securityParameters.CipherSuite);
     }
 
     /// <summary>The negotiated TLS version; always 1.3 for a successfully created stream.</summary>
     public Version NegotiatedTlsVersion { get; }
 
-    /// <summary>The negotiated ALPN protocol, equal to the configured protocol.</summary>
+    /// <summary>The negotiated ALPN protocol, or empty when both peers omitted ALPN by explicit option.</summary>
     public string NegotiatedApplicationProtocol { get; }
 
     /// <summary>The negotiated TLS 1.3 cipher suite name.</summary>

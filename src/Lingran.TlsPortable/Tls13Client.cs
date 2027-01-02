@@ -7,17 +7,17 @@ namespace Lingran.TlsPortable;
 /// <summary>TLS 1.3-only BouncyCastle client: no versions below 1.3, no PSK, no early data, no tickets.</summary>
 internal sealed class Tls13Client : DefaultTlsClient
 {
-    private readonly byte[] _alpnProtocol;
+    private readonly byte[][] _alpnProtocols;
     private readonly bool _isIpLiteral;
     private readonly string _targetHost;
     private readonly ServerCertificateValidator _validator;
     private AuthenticationException? _authenticationFailure;
 
-    public Tls13Client(BcTlsCrypto crypto, string targetHost, byte[] alpnProtocol, bool isIpLiteral, ServerCertificateValidator validator)
+    public Tls13Client(BcTlsCrypto crypto, string targetHost, byte[][] alpnProtocols, bool isIpLiteral, ServerCertificateValidator validator)
         : base(crypto)
     {
         _targetHost = targetHost;
-        _alpnProtocol = alpnProtocol;
+        _alpnProtocols = alpnProtocols;
         _isIpLiteral = isIpLiteral;
         _validator = validator;
     }
@@ -34,7 +34,12 @@ internal sealed class Tls13Client : DefaultTlsClient
     protected override int[] GetSupportedCipherSuites() => (int[])Tls13Policy.SupportedCipherSuites.Clone();
 
     protected override IList<ProtocolName> GetProtocolNames()
-        => [ProtocolName.AsRawBytes(_alpnProtocol)];
+    {
+        if (_alpnProtocols.Length == 0) return null!;
+        var names = new List<ProtocolName>(_alpnProtocols.Length);
+        foreach (byte[] protocol in _alpnProtocols) names.Add(ProtocolName.AsRawBytes(protocol));
+        return names;
+    }
 
     protected override IList<ServerName> GetSniServerNames()
         => _isIpLiteral

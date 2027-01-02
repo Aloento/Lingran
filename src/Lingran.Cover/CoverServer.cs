@@ -45,6 +45,8 @@ public sealed class CoverServer : IAsyncDisposable
 {
     internal const string Tls12CompatibilityWarning =
         "TLS 1.2 is explicitly enabled for legacy or test compatibility. Public HTTPS requires TLS 1.3 only; this configuration is not anti-detection eligible.";
+    /// <summary>HSTS header value sent on public HTTPS responses when the active certificate is publicly trusted and TLS 1.2 is disabled.</summary>
+    internal const string HstsHeaderValue = "max-age=31536000";
     private const string JsonContentType = "application/json; charset=utf-8";
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly JsonSerializerOptions StatusJsonOptions = new(JsonSerializerDefaults.Web)
@@ -612,6 +614,19 @@ public sealed class CoverServer : IAsyncDisposable
                     },
                     (context.Response, altSvc));
                 if (!context.Response.HasStarted) context.Response.Headers["Alt-Svc"] = altSvc;
+            }
+            // Announce HSTS only for a genuinely public HTTPS deployment: a publicly trusted certificate and
+            // TLS 1.3-only listeners. Self-signed/private-CA deployments and explicit TLS 1.2 compatibility mode
+            // must not pin a host that browsers would then refuse to reach past a certificate warning.
+            bool tls12Enabled = (_options.TlsProtocols & SslProtocols.Tls12) != 0;
+            if (context.Request.IsHttps && !tls12Enabled
+                && _certificates.Status.TrustLevel == CertificateTrustLevel.PubliclyTrusted)
+            {
+                context.Response.OnStarting(static state =>
+                {
+                    ((HttpResponse)state).Headers["Strict-Transport-Security"] = HstsHeaderValue;
+                    return Task.CompletedTask;
+                }, context.Response);
             }
             if (_options.Preprocessor is not null)
             {

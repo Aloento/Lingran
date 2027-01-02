@@ -126,8 +126,9 @@ internal sealed class TlsTcpCoverCertificateSource : IAsyncDisposable
 
 /// <summary>
 /// Explicit opt-in host composition of the real cover <see cref="ServerHostType"/> with a real TCP listener
-/// carrying TLS 1.3 TLS-TCP flows (standard ALPN h2, StreamCore admission inside TLS). The listener is separate from the cover
-/// HTTPS endpoint: no HTTP/3 cover, no QUIC, no UDP exit, no DATAGRAM, no FEC. Each admitted TLS session
+/// carrying TLS 1.3 TLS-TCP flows (standard ALPN h2 for tunnel clients, StreamCore admission inside TLS). Unauthenticated
+/// connections on this listener transparently fall back to the real cover HTTPS endpoint so browser and curl probes
+/// observe the genuine cover site; no HTTP/3 cover, no QUIC, no UDP exit, no DATAGRAM, no FEC. Each admitted TLS session
 /// multiplexes TCP exit flows mapped to existing bearer authentication, destination allow-list and TCP connector.
 /// TLS-TCP carries TCP exit flows only. The ordinary server host never starts this listener implicitly.
 /// </summary>
@@ -200,6 +201,7 @@ public sealed class TlsTcpServerHost : IAsyncDisposable
                 RelayBufferSize = settings.RelayBufferSize,
                 CertificateProvider = async token => (await certificateSource.GetCurrentAsync(token).ConfigureAwait(false)).Material,
                 StreamFactory = hostOptions.TlsTcpStreamFactory ?? PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                CoverFallback = TlsTcpCoverUpstream.TryCreate(host.CoverServer),
                 UdpAuthorizer = settings.UdpAuthorizer,
                 UdpConnector = settings.UdpConnector,
                 IcmpAuthorizer = settings.IcmpAuthorizer,

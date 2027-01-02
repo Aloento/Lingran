@@ -390,6 +390,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                     RelayBufferSize = 256 * 1024,
                     CertificateProvider = async token => (await tlsTcpCertificateSource.GetCurrentAsync(token).ConfigureAwait(false)).Material,
                     StreamFactory = hostOptions.TlsTcpStreamFactory ?? PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                    CoverFallback = TlsTcpCoverUpstream.TryCreate(host.CoverServer),
                     UdpAuthorizer = settings.UdpAuthorizer,
                     UdpConnector = settings.UdpConnector,
                     IcmpAuthorizer = settings.IcmpAuthorizer,

@@ -72,15 +72,21 @@ public sealed class PortableTlsTcpStreamFactory : ITlsTcpStreamFactory
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(options);
+        IReadOnlyList<string> applicationProtocols = TlsTcpStreamNegotiation.ValidateServerApplicationProtocols(options.ApplicationProtocols);
         try
         {
-            return await PortableTls13.AcceptAsync(transport, new PortableTls13ServerOptions
+            Stream stream = await PortableTls13.AcceptAsync(transport, new PortableTls13ServerOptions
             {
                 ServerCertificate = options.ServerCertificate,
                 IntermediateCertificates = options.IntermediateCertificates,
-                AlpnProtocol = TlsTcpProtocol.Alpn,
+                AlpnProtocols = applicationProtocols.ToArray(),
+                AllowNoApplicationProtocol = options.AllowNoApplicationProtocol,
                 LeaveTransportOpen = false,
             }, cancellationToken).ConfigureAwait(false);
+            string negotiated = stream is PortableTls13Stream portable
+                ? portable.NegotiatedApplicationProtocol
+                : throw new InvalidOperationException("The portable TLS 1.3 backend returned an unexpected stream type.");
+            return new TlsTcpNegotiatedStream(stream, negotiated);
         }
         catch (AuthenticationException exception)
         {

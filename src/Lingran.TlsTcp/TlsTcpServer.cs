@@ -1,9 +1,10 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
-using System.Collections.Concurrent;
 using System.Globalization;
 using Lingran.Auth;
 using Lingran.Exit;
+using Lingran.StreamCore.Security;
 using Lingran.TunnelCore;
 
 namespace Lingran.TlsTcp;
@@ -27,23 +28,36 @@ public sealed record TlsTcpServerStats(
     public long FlowWindowStalls { get; init; }
     /// <summary>Total sender wait time for peer flow-window credit in milliseconds, summed over sessions.</summary>
     public double FlowWindowStallMilliseconds { get; init; }
+    /// <summary>Unauthenticated connections relayed to the configured real TLS cover listener.</summary>
+    public long CoverFallbacks { get; init; }
+    /// <summary>Cover-fallback relays that could not reach or authenticate the real cover upstream.</summary>
+    public long CoverFallbackFailures { get; init; }
 }
 
 /// <summary>
-/// Explicit TLS-TCP server engine: a real TCP listener whose connections are authenticated by TLS 1.3 with ALPN
-/// the standard HTTPS ALPN h2 (through the injected <see cref="ITlsTcpStreamFactory"/>), admitted once with the existing StreamCore admission
-/// bearer protocol inside TLS, and multiplexed with the shared <see cref="TunnelFlowMuxConnection"/>. Each admitted
-/// flow is authorized by the existing <see cref="ITcpExitAuthorizer"/> and connected by the existing
-/// <see cref="ITcpExitConnector"/> with the unchanged TcpExit request format through the shared
-/// <see cref="TunnelSessionServer"/>. This class owns only the TCP listener and accept loop; TLS/admission/mux/relay
-/// and all flow statistics are owned by the shared core.
+/// Explicit TLS-TCP server engine: a real TCP listener whose connections are authenticated by TLS 1.3 with the standard HTTPS ALPN
+/// (h2 for tunnel clients; the same ALPN list as the real cover listener when a cover fallback is configured), admitted once
+/// with the existing StreamCore admission bearer protocol inside TLS, and multiplexed with the shared
+/// <see cref="TunnelFlowMuxConnection"/>. Each admitted flow is authorized by the existing <see cref="ITcpExitAuthorizer"/>
+/// and connected by the existing <see cref="ITcpExitConnector"/> with the unchanged TcpExit request format through the
+/// shared <see cref="TunnelSessionServer"/>. This class owns only the TCP listener and accept loop; TLS/admission/mux/relay
+/// and all flow statistics are owned by the shared core. One protocol is supported: the current LTB1 carrier preamble
+/// followed by one StreamCore admission frame. When a <see cref="TlsTcpCoverFallback"/> is configured, every connection
+/// that is not an authenticated tunnel (ordinary HTTP/1.1 or HTTP/2 probes, clients without ALPN, wrong or missing
+/// bearer, malformed or partial preambles) is transparently relayed to the real cover listener instead of being closed
+/// or answered with tunnel protocol bytes; a connection only enters the tunnel engine after its bearer credential has
+/// been verified.
 /// </summary>
 public sealed class TlsTcpServer : IAsyncDisposable
 {
     private readonly TlsTcpServerOptions _options;
     private readonly TunnelSessionServer _sessions;
-    private readonly ConcurrentDictionary<Guid, ServerBundle> _bundles = new();
+    private readonly BearerTokenService _authenticator;
+    private readonly IReadOnlyList<string> _serverApplicationProtocols;
     private long _handshakeFailures;
+    private long _admissionFailures;
+    private long _coverFallbacks;
+    private long _coverFallbackFailures;
     private readonly CancellationTokenSource _stopCts = new();
     private TcpListener? _listener;
     private Task? _acceptTask;
@@ -59,8 +73,11 @@ public sealed class TlsTcpServer : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(connector);
         options.Validate();
         _options = options;
+        _authenticator = authenticator;
+        _serverApplicationProtocols = options.CoverFallback is null
+            ? [TlsTcpProtocol.Alpn]
+            : TlsTcpProtocol.CoverParityApplicationProtocols;
         int receiveWindowBytes = TlsTcpFlowTuning.FlowReceiveWindowBytes(options.FlowReceiveWindowBytes, Environment.GetEnvironmentVariable, log: true, out _);
-        // Auto-high HB tier uses 24 MiB windows; cap both server flow limits at 8 so 8 x 24 MiB = 192 MiB <= 256 MiB.
         int maxConcurrentFlows = TlsTcpFlowTuning.ServerMaxConcurrentFlows(options.MaxConcurrentFlows, Environment.GetEnvironmentVariable, log: true, out _);
         int maxConcurrentFlowsPerConnection = TlsTcpFlowTuning.ServerMaxConcurrentFlows(options.MaxConcurrentFlowsPerConnection, Environment.GetEnvironmentVariable, log: true, out _);
         TlsTcpFlowTuning.ValidateServerReceiveWindowBudget(receiveWindowBytes, maxConcurrentFlows, options.MaxConcurrentSessions, maxConcurrentFlowsPerConnection);
@@ -74,7 +91,7 @@ public sealed class TlsTcpServer : IAsyncDisposable
         };
         _sessions = new TunnelSessionServer(new TunnelServerSessionOptions
         {
-            // TLS 1.3 and bundle assembly happen in the accept loop before a session slot or admission is used.
+            // TLS 1.3, the LTB1 carrier preamble and bearer admission happen in the accept loop before a session slot is used.
             AuthenticateAsync = static (transport, _) => ValueTask.FromResult(transport.Stream),
             Authenticator = authenticator,
             Authorizer = authorizer,
@@ -146,11 +163,19 @@ public sealed class TlsTcpServer : IAsyncDisposable
                 if (token.IsCancellationRequested) return;
                 continue;
             }
-            // Handle each connection independently so a primary bundle carrier waiting for its siblings cannot
-            // block the accept loop from accepting those siblings.
             _ = HandleAcceptedConnectionAsync(client, token);
         }
     }
+
+    private TlsTcpServerAuthenticationOptions BuildServerAuthenticationOptions(TlsTcpServerCertificate material)
+        => new()
+        {
+            ServerCertificate = material.Certificate,
+            IntermediateCertificates = material.IntermediateCertificates ?? [],
+            ServerCertificateContext = material.ServerCertificateContext,
+            ApplicationProtocols = _serverApplicationProtocols,
+            AllowNoApplicationProtocol = _options.CoverFallback is not null,
+        };
 
     private async Task HandleAcceptedConnectionAsync(TcpClient client, CancellationToken token)
     {
@@ -159,18 +184,39 @@ public sealed class TlsTcpServer : IAsyncDisposable
             client.NoDelay = true;
             TlsTcpSocketTuning.Apply(client);
             Stream raw = client.GetStream();
-            Stream? stream;
+            TlsTcpServerCertificate material = await _options.CertificateProvider(token).ConfigureAwait(false);
+            ArgumentNullException.ThrowIfNull(material);
+            if (material.Certificate is null || !material.Certificate.HasPrivateKey)
+                throw new TlsTcpAuthenticationException("server.certificate_invalid", "The TLS-TCP server certificate lacks its private key.");
+
             using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
                 handshakeCts.CancelAfter(_options.HandshakeTimeout);
-                stream = await AcceptTlsCarrierAsync(raw, client, handshakeCts.Token).ConfigureAwait(false);
+                Stream tls = await _options.StreamFactory.AuthenticateAsServerAsync(raw, BuildServerAuthenticationOptions(material), handshakeCts.Token).ConfigureAwait(false);
+                CarrierAcceptance acceptance = await ClassifyCarrierAsync(tls, token, handshakeCts.Token).ConfigureAwait(false);
+                if (acceptance.Cover is { } cover)
+                {
+                    try
+                    {
+                        await RelayCoverAsync(cover, material, token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        try { await tls.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                        try { client.Dispose(); } catch (Exception) { }
+                    }
+                    return;
+                }
+                if (acceptance.TunnelStream is null)
+                {
+                    try { await tls.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                    try { client.Dispose(); } catch (Exception) { }
+                    return;
+                }
+                TcpClient tunnelClient = client;
+                var transport = new StreamTunnelByteTransport(acceptance.TunnelStream, disposeAsync: () => { tunnelClient.Dispose(); return ValueTask.CompletedTask; });
+                _sessions.TryStartPreAdmittedSession(transport);
             }
-            // A non-primary bundle carrier was attached to a bundle and is owned by that bundle's striped stream:
-            // it never consumes a TunnelSessionServer session slot or admission attempt.
-            if (stream is null) return;
-            TcpClient ownedClient = client;
-            var transport = new StreamTunnelByteTransport(stream, disposeAsync: () => { ownedClient.Dispose(); return ValueTask.CompletedTask; });
-            _sessions.TryStartSession(transport);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -183,146 +229,180 @@ public sealed class TlsTcpServer : IAsyncDisposable
         }
     }
 
-    private async ValueTask<Stream?> AcceptTlsCarrierAsync(Stream raw, TcpClient client, CancellationToken cancellationToken)
-    {
-        TlsTcpServerCertificate material = await _options.CertificateProvider(cancellationToken).ConfigureAwait(false);
-        ArgumentNullException.ThrowIfNull(material);
-        if (material.Certificate is null || !material.Certificate.HasPrivateKey)
-            throw new TlsTcpAuthenticationException("server.certificate_invalid", "The TLS-TCP server certificate lacks its private key.");
-        Stream tls = await _options.StreamFactory.AuthenticateAsServerAsync(raw,
-            new TlsTcpServerAuthenticationOptions
-            {
-                ServerCertificate = material.Certificate,
-                IntermediateCertificates = material.IntermediateCertificates ?? [],
-                ServerCertificateContext = material.ServerCertificateContext,
-            }, cancellationToken).ConfigureAwait(false);
-        return await AcceptCarrierStreamAsync(tls, client, cancellationToken).ConfigureAwait(false);
-    }
+    private readonly record struct CarrierAcceptance(Stream? TunnelStream, bool PreAdmitted, CoverRelayRequest? Cover);
+    private sealed record CoverRelayRequest(Stream TlsStream, byte[] BufferedPrefix, string NegotiatedAlpn);
 
-    private sealed class ServerBundle
+    private CarrierAcceptance Unauthenticated(Stream tls, byte[] bufferedPrefix, string negotiatedAlpn)
     {
-        public int ExpectedCount;
-        public bool PrimaryStarted;
-        public readonly object Gate = new();
-        public readonly List<(Stream Stream, Action? Release)> Carriers = new();
-        public readonly TaskCompletionSource AllAttached = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public readonly TaskCompletionSource SessionEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
-
-    private static async ValueTask ReadExactlyAsync(Stream stream, Memory<byte> buffer, CancellationToken cancellationToken)
-    {
-        int offset = 0;
-        while (offset < buffer.Length)
-        {
-            int read = await stream.ReadAsync(buffer[offset..], cancellationToken).ConfigureAwait(false);
-            if (read <= 0) throw new EndOfStreamException("The carrier stream ended before the bundle preamble was complete.");
-            offset += read;
-        }
-    }
-
-    private async Task ExpireBundleAsync(Guid bundleId, ServerBundle bundle)
-    {
-        try { await Task.Delay(TimeSpan.FromSeconds(30), _stopCts.Token).ConfigureAwait(false); } catch (Exception) { return; }
-        bool expired = false;
-        lock (bundle.Gate) expired = !bundle.PrimaryStarted && ReferenceEquals(bundle, _bundles.TryGetValue(bundleId, out ServerBundle? current) ? current : null);
-        if (!expired) return;
-        _bundles.TryRemove(bundleId, out _);
-        DisposeBundleCarriers(bundle);
-    }
-
-    private static void DisposeBundleCarriers(ServerBundle bundle)
-    {
-        (Stream Stream, Action? Release)[] carriers;
-        lock (bundle.Gate)
-        {
-            carriers = bundle.Carriers.ToArray();
-            bundle.Carriers.Clear();
-        }
-        bundle.SessionEnded.TrySetResult();
-        foreach ((Stream Stream, Action? Release) carrier in carriers)
-        {
-            try { carrier.Release?.Invoke(); } catch (Exception) { }
-            try { carrier.Stream.Dispose(); } catch (Exception) { }
-        }
+        if (_options.CoverFallback is null) return default;
+        return new CarrierAcceptance(null, false, new CoverRelayRequest(tls, bufferedPrefix, negotiatedAlpn));
     }
 
     /// <summary>
-    /// After the per-connection TLS 1.3 handshake, reads the in-TLS bundle preamble. A legacy peer (no magic) keeps
-    /// the historical single-connection path via a replay wrapper. For a bundle preamble each carrier attaches once;
-    /// when all are present the primary connection receives the ordered striped stream for admission/mux, while
-    /// non-primary connections return null immediately (their TLS stream and socket are owned by the bundle).
-    /// Incomplete bundles are failed closed after a short timeout. Any failure fails closed.
+    /// Classifies one TLS connection using the single current protocol. Only a complete 24-byte LTB1 preamble
+    /// followed by a valid StreamCore admission frame with a valid bearer credential enters the tunnel; the Accepted
+    /// byte is written here and the session engine is started pre-admitted. Every other outcome (HTTP/1.1 or HTTP/2
+    /// probes, wrong, malformed, partial or missing preamble/admission, wrong, missing or replayed credentials) is
+    /// returned as a cover relay request that replays at most the recorded prefix (24-byte preamble plus at most one
+    /// 51-byte admission frame) and then streams live bytes, or closed when no cover fallback is configured.
     /// </summary>
-    private async ValueTask<Stream?> AcceptCarrierStreamAsync(Stream tls, TcpClient client, CancellationToken cancellationToken)
+    private async ValueTask<CarrierAcceptance> ClassifyCarrierAsync(Stream tls, CancellationToken stopToken, CancellationToken cancellationToken)
     {
-        byte[] magic = new byte[4];
-        await ReadExactlyAsync(tls, magic, cancellationToken).ConfigureAwait(false);
-        if (!magic.AsSpan().SequenceEqual(TlsTcpBundleProtocol.Magic))
-            return new TlsTcpPrefixedStream(tls, magic);
-        byte[] tail = new byte[TlsTcpBundleProtocol.PreambleLength - 4];
-        await ReadExactlyAsync(tls, tail, cancellationToken).ConfigureAwait(false);
-        byte[] preamble = new byte[TlsTcpBundleProtocol.PreambleLength];
-        magic.CopyTo(preamble, 0);
-        tail.CopyTo(preamble, 4);
-        if (!TlsTcpBundleProtocol.TryDecodePreamble(preamble, out int index, out int count, out Guid bundleId, out int version))
-            throw new IOException("The TLS-TCP bundle preamble is invalid.");
-        Console.Error.WriteLine("tls-tcp-bundle: count=" + count.ToString(CultureInfo.InvariantCulture) + " index=" + index.ToString(CultureInfo.InvariantCulture));
-        if (version == TlsTcpBundleProtocol.RawSingleCarrierVersion)
-            return tls;
-        if (count == 1)
-            return new TlsTcpStripedStream([(tls, (Action?)(() => client.Dispose()))]);
-
-        ServerBundle fresh = new() { ExpectedCount = count };
-        ServerBundle bundle = _bundles.GetOrAdd(bundleId, fresh);
-        if (ReferenceEquals(bundle, fresh))
-            _ = ExpireBundleAsync(bundleId, bundle);
-        if (!ReferenceEquals(bundle, fresh) && bundle.ExpectedCount != count)
-            throw new IOException("The TLS-TCP bundle carrier count does not match the other carriers.");
-        Action? release = index == 0 ? null : () => client.Dispose();
-        lock (bundle.Gate)
+        string negotiatedAlpn = TlsTcpStreamNegotiation.NegotiatedApplicationProtocol(tls);
+        byte[] preamble = new byte[TlsTcpCarrierPreamble.Length];
+        int preambleRead = 0;
+        try
         {
-            if (bundle.SessionEnded.Task.IsCompleted || bundle.Carriers.Count >= bundle.ExpectedCount)
-                throw new IOException("The TLS-TCP bundle is already complete or closed.");
-            bundle.Carriers.Add((tls, release));
-            if (bundle.Carriers.Count == bundle.ExpectedCount)
-                bundle.AllAttached.TrySetResult();
+            while (preambleRead < preamble.Length)
+            {
+                int read = await tls.ReadAsync(preamble.AsMemory(preambleRead, preamble.Length - preambleRead), cancellationToken).ConfigureAwait(false);
+                if (read <= 0) break;
+                preambleRead += read;
+            }
         }
-
-        if (index == 0)
+        catch (OperationCanceledException) when (!stopToken.IsCancellationRequested)
         {
+            return preambleRead == 0 ? default : Unauthenticated(tls, preamble.AsSpan(0, preambleRead).ToArray(), negotiatedAlpn);
+        }
+        if (preambleRead == 0) return default;
+        if (preambleRead < preamble.Length) return Unauthenticated(tls, preamble.AsSpan(0, preambleRead).ToArray(), negotiatedAlpn);
+        if (!TlsTcpCarrierPreamble.TryDecode(preamble, out _)) return Unauthenticated(tls, preamble, negotiatedAlpn);
+
+        int recordingLimit = preamble.Length + StreamCoreTlsAdmission.MaximumFrameBytes;
+        var recording = new TlsTcpRecordingReadStream(tls, recordingLimit, preamble);
+        try
+        {
+            string token = await StreamCoreTlsAdmission.ReadRequestAsync(recording, cancellationToken).ConfigureAwait(false);
+            if (await AuthenticateTokenAsync(token, cancellationToken).ConfigureAwait(false))
+            {
+                await StreamCoreTlsAdmission.WriteResponseAsync(tls, StreamCoreTlsAdmission.Accepted, cancellationToken).ConfigureAwait(false);
+                return new CarrierAcceptance(tls, PreAdmitted: true, Cover: null);
+            }
+            Interlocked.Increment(ref _admissionFailures);
+            return Unauthenticated(tls, recording.GetRecordedBytes(), negotiatedAlpn);
+        }
+        catch (OperationCanceledException) when (!stopToken.IsCancellationRequested)
+        {
+            Interlocked.Increment(ref _admissionFailures);
+            return Unauthenticated(tls, recording.GetRecordedBytes(), negotiatedAlpn);
+        }
+        catch (Exception exception) when (exception is StreamCoreTlsException or IOException or EndOfStreamException)
+        {
+            Interlocked.Increment(ref _admissionFailures);
+            return Unauthenticated(tls, recording.GetRecordedBytes(), negotiatedAlpn);
+        }
+    }
+
+    private async ValueTask<bool> AuthenticateTokenAsync(string token, CancellationToken cancellationToken)
+    {
+        try
+        {
+            BearerTokenAuthenticationResult result = await _authenticator.AuthenticateAsync(token, cancellationToken).ConfigureAwait(false);
+            return result.Succeeded && result.Identity is not null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private async Task RelayCoverAsync(CoverRelayRequest request, TlsTcpServerCertificate material, CancellationToken stopToken)
+    {
+        Interlocked.Increment(ref _coverFallbacks);
+        Stream? upstream = null;
+        try
+        {
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
+            connectCts.CancelAfter(_options.HandshakeTimeout);
             try
             {
-                await bundle.AllAttached.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                upstream = await _options.CoverFallback!.ConnectAsync(material.Certificate, request.NegotiatedAlpn, connectCts.Token).ConfigureAwait(false);
             }
-            catch
+            catch (Exception)
             {
-                _bundles.TryRemove(bundleId, out _);
-                DisposeBundleCarriers(bundle);
-                throw;
+                Interlocked.Increment(ref _coverFallbackFailures);
+                return;
             }
-            (Stream Stream, Action? Release)[] carriers;
-            lock (bundle.Gate)
+
+            using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
+            long lastActivityTicks = Environment.TickCount64;
+            long idleMilliseconds = (long)_options.CoverFallbackIdleTimeout.TotalMilliseconds;
+            Task watchdog = Task.Run(async () =>
             {
-                if (bundle.SessionEnded.Task.IsCompleted)
+                try
                 {
-                    carriers = [];
+                    while (!relayCts.IsCancellationRequested)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(2), relayCts.Token).ConfigureAwait(false);
+                        if (Environment.TickCount64 - Volatile.Read(ref lastActivityTicks) > idleMilliseconds)
+                        {
+                            try { relayCts.Cancel(); } catch (ObjectDisposedException) { }
+                            return;
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+            });
+            try
+            {
+                if (request.BufferedPrefix.Length > 0)
+                {
+                    await upstream.WriteAsync(request.BufferedPrefix, relayCts.Token).ConfigureAwait(false);
+                    await upstream.FlushAsync(relayCts.Token).ConfigureAwait(false);
+                    Volatile.Write(ref lastActivityTicks, Environment.TickCount64);
+                }
+                byte[] clientToCover = new byte[16 * 1024];
+                byte[] coverToClient = new byte[16 * 1024];
+                Task toUpstream = PumpAsync(request.TlsStream, upstream, clientToCover, () => Volatile.Write(ref lastActivityTicks, Environment.TickCount64), relayCts.Token);
+                Task toClient = PumpAsync(upstream, request.TlsStream, coverToClient, () => Volatile.Write(ref lastActivityTicks, Environment.TickCount64), relayCts.Token);
+                Task firstCompleted = await Task.WhenAny(toUpstream, toClient).ConfigureAwait(false);
+                if (ReferenceEquals(firstCompleted, toUpstream) && !firstCompleted.IsFaulted && !firstCompleted.IsCanceled)
+                {
+                    // The client finished sending its request: signal end-of-stream to the real cover listener and
+                    // keep relaying the response (HTTP/1.1 Connection: close and half-closed probes included).
+                    try { if (upstream is SslStream sslUpstream) await sslUpstream.ShutdownAsync().ConfigureAwait(false); } catch (Exception) { }
+                    try { await Task.WhenAny(toClient, Task.Delay(Timeout.InfiniteTimeSpan, relayCts.Token)).ConfigureAwait(false); } catch (Exception) { }
                 }
                 else
                 {
-                    bundle.PrimaryStarted = true;
-                    carriers = bundle.Carriers.ToArray();
+                    // The real cover closed its response side, or a pump failed: stop the opposite direction so the
+                    // client observes the real response followed by close, never a half-open dangling relay.
+                    try { relayCts.Cancel(); } catch (ObjectDisposedException) { }
                 }
+                try { await Task.WhenAll(toUpstream, toClient).ConfigureAwait(false); } catch (Exception) { }
             }
-            if (carriers.Length == 0) throw new IOException("The TLS-TCP bundle closed while its session was starting.");
-            return new TlsTcpStripedStream(carriers, onDispose: () =>
+            catch (Exception)
             {
-                _bundles.TryRemove(bundleId, out _);
-                bundle.SessionEnded.TrySetResult();
-            });
+            }
+            finally
+            {
+                try { relayCts.Cancel(); } catch (ObjectDisposedException) { }
+                try { await watchdog.ConfigureAwait(false); } catch (Exception) { }
+            }
         }
+        finally
+        {
+            if (upstream is not null)
+            {
+                try { await upstream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
+    }
 
-        // Non-primary carrier: attached; its TLS stream and socket are owned by the bundle's striped stream.
-        return null;
+    private static async Task PumpAsync(Stream source, Stream destination, byte[] buffer, Action onActivity, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            int read = await source.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false);
+            if (read <= 0) return;
+            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            onActivity();
+        }
     }
 
     /// <summary>Returns a consistent snapshot of engine-owned counters.</summary>
@@ -334,7 +414,7 @@ public sealed class TlsTcpServer : IAsyncDisposable
             stats.ActiveSessions,
             stats.RefusedSessions,
             stats.HandshakeFailures + Interlocked.Read(ref _handshakeFailures),
-            stats.AdmissionFailures,
+            stats.AdmissionFailures + Interlocked.Read(ref _admissionFailures),
             stats.ProtocolViolations,
             stats.TransportFailures,
             stats.FlowsOpened,
@@ -345,6 +425,8 @@ public sealed class TlsTcpServer : IAsyncDisposable
         {
             FlowWindowStalls = stats.FlowWindowStalls,
             FlowWindowStallMilliseconds = stats.FlowWindowStallMilliseconds,
+            CoverFallbacks = Interlocked.Read(ref _coverFallbacks),
+            CoverFallbackFailures = Interlocked.Read(ref _coverFallbackFailures),
         };
     }
 

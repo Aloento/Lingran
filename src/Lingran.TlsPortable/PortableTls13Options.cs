@@ -14,6 +14,19 @@ public sealed class PortableTls13ClientOptions
     /// <summary>Required ALPN protocol identifier; the negotiated protocol must match it byte for byte.</summary>
     public string AlpnProtocol { get; init; } = string.Empty;
 
+    /// <summary>
+    /// Optional ordered list of ALPN protocol identifiers offered in the ClientHello. When non-empty it supersedes
+    /// <see cref="AlpnProtocol"/>; the server must select one of them (or, when <see cref="OmitApplicationProtocol"/>
+    /// is not set, the handshake fails). May be combined with <see cref="OmitApplicationProtocol"/> only when empty.
+    /// </summary>
+    public IReadOnlyList<string> AlpnProtocols { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Offer no ALPN extension at all (for example a plain browser-style probe) and accept a server that does not
+    /// select an ALPN protocol. A server that selects an unsolicited protocol still fails the handshake.
+    /// </summary>
+    public bool OmitApplicationProtocol { get; init; }
+
     /// <summary>Bounded deadline for the TLS 1.3 handshake. Default 10 seconds; maximum 5 minutes.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = PortableTls13.DefaultHandshakeTimeout;
 
@@ -39,6 +52,17 @@ public sealed class PortableTls13ServerOptions
 
     /// <summary>Required ALPN protocol identifier; clients must offer this exact protocol.</summary>
     public string AlpnProtocol { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Optional ordered list (server preference order) of ALPN protocol identifiers the server accepts. When
+    /// non-empty it supersedes <see cref="AlpnProtocol"/>. Clients offering an overlapping protocol negotiate the
+    /// first server-preferred match; clients offering no ALPN are rejected unless <see cref="AllowNoApplicationProtocol"/>
+    /// is set. Clients offering an ALPN list with no overlap always receive the standard no_application_protocol alert.
+    /// </summary>
+    public IReadOnlyList<string> AlpnProtocols { get; init; } = Array.Empty<string>();
+
+    /// <summary>Allow clients that omit ALPN entirely to complete the handshake without a selected protocol.</summary>
+    public bool AllowNoApplicationProtocol { get; init; }
 
     /// <summary>Bounded deadline for the TLS 1.3 handshake. Default 10 seconds; maximum 5 minutes.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = PortableTls13.DefaultHandshakeTimeout;

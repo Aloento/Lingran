@@ -2,6 +2,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -57,6 +58,42 @@ internal static class NativeOpenSsl
     internal static readonly byte[] AlpnExpected;
     internal static readonly GCHandle AlpnPinned;
     internal static readonly AlpnSelectCb AlpnCallback;
+
+    internal sealed class AlpnPinning
+    {
+        public AlpnPinning(byte[] wire)
+        {
+            Wire = wire;
+            Handle = GCHandle.Alloc(wire, GCHandleType.Pinned);
+        }
+
+        public byte[] Wire { get; }
+        public GCHandle Handle { get; }
+        public IntPtr HandlePtr => GCHandle.ToIntPtr(Handle);
+        public IntPtr Addr => Handle.AddrOfPinnedObject();
+    }
+
+    private static readonly ConcurrentDictionary<string, AlpnPinning> AlpnPins = new(StringComparer.Ordinal);
+
+    // Server ALPN lists are pinned for the process lifetime (bounded: the TLS-TCP engine uses at most the single
+    // protocol h2 list and the shared h2+http/1.1 cover-parity list). OpenSSL keeps a pointer into the selected
+    // protocol bytes for the lifetime of the SSL object, so the pin must outlive every handshake.
+    internal static AlpnPinning PinAlpnList(IReadOnlyList<string> protocols)
+    {
+        string key = string.Join("\n", protocols);
+        return AlpnPins.GetOrAdd(key, static (_, list) =>
+        {
+            var bytes = new List<byte>();
+            foreach (string protocol in list)
+            {
+                byte[] text = Encoding.ASCII.GetBytes(protocol);
+                if (text.Length is 0 or > 255) throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "Invalid server ALPN protocol identifier.");
+                bytes.Add((byte)text.Length);
+                bytes.AddRange(text);
+            }
+            return new AlpnPinning(bytes.ToArray());
+        }, protocols);
+    }
 
     private static byte[] BuildAlpnWire(string protocol)
     {
@@ -257,7 +294,14 @@ internal static class NativeOpenSsl
 
     private static int SelectAlpn(IntPtr ssl, IntPtr outputPointer, IntPtr outlenPointer, IntPtr input, uint inlen, IntPtr arg)
     {
-        int selected = SSL_select_next_proto(outputPointer, outlenPointer, input, inlen, AlpnPinned.AddrOfPinnedObject(), (uint)AlpnWire.Length);
+        IntPtr serverWire = AlpnPinned.AddrOfPinnedObject();
+        uint serverWireLength = (uint)AlpnWire.Length;
+        if (arg != IntPtr.Zero && GCHandle.FromIntPtr(arg).Target is AlpnPinning pinning)
+        {
+            serverWire = pinning.Addr;
+            serverWireLength = (uint)pinning.Wire.Length;
+        }
+        int selected = SSL_select_next_proto(outputPointer, outlenPointer, input, inlen, serverWire, serverWireLength);
         Debug("alpn callback inlen=" + inlen + " selected=" + selected);
         return selected == 1 ? 0 : 2;
     }
@@ -317,6 +361,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
 {
     private readonly Stream _transport;
     private readonly Socket _socket;
+    private readonly string _negotiatedApplicationProtocol;
     private IntPtr _ctx;
     private IntPtr _ssl;
     private int _disposed;
@@ -330,10 +375,13 @@ internal sealed class NativeOpenSslTlsStream : Stream
     private int _ktlsTxLogged;
     private int _ktlsRxLogged;
 
-    private NativeOpenSslTlsStream(Stream transport, Socket socket, IntPtr ctx, IntPtr ssl, bool ktls, bool isServer)
+    private NativeOpenSslTlsStream(Stream transport, Socket socket, IntPtr ctx, IntPtr ssl, bool ktls, bool isServer, string negotiatedApplicationProtocol)
     {
         _transport = transport; _socket = socket; _ctx = ctx; _ssl = ssl; _ktls = ktls; _isServer = isServer;
+        _negotiatedApplicationProtocol = negotiatedApplicationProtocol;
     }
+
+    internal string NegotiatedApplicationProtocol => _negotiatedApplicationProtocol;
 
     internal static NativeOpenSslTlsStream Handshake(Stream transport, Socket socket, bool server, TlsTcpClientAuthenticationOptions? clientOptions, TlsTcpServerAuthenticationOptions? serverOptions, bool ktls, CancellationToken cancellationToken)
     {
@@ -361,12 +409,14 @@ internal sealed class NativeOpenSslTlsStream : Stream
             if (NativeOpenSsl.SSL_CTX_set_max_early_data(ctx, 0) != 1)
                 throw new TlsTcpAuthenticationException("tls.handshake_failed", "OpenSSL could not disable early data.");
             NativeOpenSsl.SSL_CTX_set_verify(ctx, 0, IntPtr.Zero);
+            TlsTcpServerAuthenticationOptions? requiredServer = server ? serverOptions ?? throw new ArgumentNullException(nameof(serverOptions)) : null;
             if (server)
             {
-                TlsTcpServerAuthenticationOptions required = serverOptions ?? throw new ArgumentNullException(nameof(serverOptions));
-                InstallServerCertificate(ctx, required);
+                InstallServerCertificate(ctx, requiredServer!);
                 NativeOpenSsl.Debug("server cert installed");
-                NativeOpenSsl.SSL_CTX_set_alpn_select_cb(ctx, NativeOpenSsl.AlpnCallback, IntPtr.Zero);
+                IReadOnlyList<string> serverProtocols = TlsTcpStreamNegotiation.ValidateServerApplicationProtocols(requiredServer!.ApplicationProtocols);
+                NativeOpenSsl.AlpnPinning pinning = NativeOpenSsl.PinAlpnList(serverProtocols);
+                NativeOpenSsl.SSL_CTX_set_alpn_select_cb(ctx, NativeOpenSsl.AlpnCallback, pinning.HandlePtr);
             }
             ssl = NativeOpenSsl.SSL_new(ctx);
             NativeOpenSsl.Debug("ssl=" + ssl.ToString("X"));
@@ -400,7 +450,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
             }
             if (NativeOpenSsl.SSL_version(ssl) != NativeOpenSsl.Tls13Version)
                 throw new TlsTcpAuthenticationException("tls.version_rejected", "The TLS-TCP peer did not negotiate TLS 1.3.");
-            VerifyAlpn(ssl);
+            string negotiatedAlpn = VerifyAlpn(ssl, server, requiredServer);
             NativeOpenSsl.Debug("version+alpn ok");
             if (!server)
             {
@@ -413,7 +463,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
                 ? "ktls_option=0x" + ktlsOption.ToString("x") + " " + NativeOpenSsl.DescribeKtlsState(socket.Handle)
                 : "ktls_tx=not_requested ktls_rx=not_requested";
             Console.Error.WriteLine("tls-tcp-native-tls: backend=openssl version=" + versionText.Replace(' ', '_') + " ktls_requested=" + (ktls ? 1 : 0) + " " + ktlsState);
-            var stream = new NativeOpenSslTlsStream(transport, socket, ctx, ssl, ktls, server);
+            var stream = new NativeOpenSslTlsStream(transport, socket, ctx, ssl, ktls, server, negotiatedAlpn);
             ctx = IntPtr.Zero; ssl = IntPtr.Zero;
             return stream;
         }
@@ -485,15 +535,32 @@ internal sealed class NativeOpenSslTlsStream : Stream
         NativeOpenSsl.Debug("server certificate setup complete");
     }
 
-    private static void VerifyAlpn(IntPtr ssl)
+    private static string VerifyAlpn(IntPtr ssl, bool server, TlsTcpServerAuthenticationOptions? serverOptions)
     {
         NativeOpenSsl.SSL_get0_alpn_selected(ssl, out IntPtr data, out uint length);
+        if (length == 0 || data == IntPtr.Zero)
+        {
+            if (server && serverOptions is not null && serverOptions.AllowNoApplicationProtocol) return string.Empty;
+            throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "The TLS-TCP peer did not negotiate an ALPN protocol.");
+        }
         if (length != (uint)NativeOpenSsl.AlpnExpected.Length || data == IntPtr.Zero)
-            throw new TlsTcpAuthenticationException("tls.alpn_mismatch", $"The TLS-TCP peer did not negotiate ALPN {TlsTcpProtocol.Alpn}.");
+        {
+            // A server negotiating a longer browser ALPN (for example http/1.1) is valid; continue with the list check.
+            if (!server) throw new TlsTcpAuthenticationException("tls.alpn_mismatch", $"The TLS-TCP peer did not negotiate ALPN {TlsTcpProtocol.Alpn}.");
+        }
         byte[] selected = new byte[length];
         Marshal.Copy(data, selected, 0, (int)length);
+        if (server)
+        {
+            foreach (string protocol in serverOptions!.ApplicationProtocols)
+            {
+                if (selected.AsSpan().SequenceEqual(Encoding.ASCII.GetBytes(protocol))) return protocol;
+            }
+            throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "The TLS-TCP peer negotiated an ALPN protocol that was not offered by the server.");
+        }
         if (!selected.AsSpan().SequenceEqual(NativeOpenSsl.AlpnExpected))
             throw new TlsTcpAuthenticationException("tls.alpn_mismatch", $"The TLS-TCP peer did not negotiate ALPN {TlsTcpProtocol.Alpn}.");
+        return TlsTcpProtocol.Alpn;
     }
 
     private static void VerifyPeerCertificate(IntPtr ssl, TlsTcpClientAuthenticationOptions options)
@@ -806,7 +873,9 @@ public sealed class NativeOpenSslTcpStreamFactory : ITlsTcpStreamFactory
         ArgumentNullException.ThrowIfNull(options);
         Socket socket = RequireSocket(transport);
         bool ktls = NativeOpenSsl.KtlsRequested();
-        return await Task.Run(() => NativeOpenSslTlsStream.Handshake(transport, socket, server: true, null, options, ktls, cancellationToken), CancellationToken.None).ConfigureAwait(false);
+        Stream stream = await Task.Run(() => NativeOpenSslTlsStream.Handshake(transport, socket, server: true, null, options, ktls, cancellationToken), CancellationToken.None).ConfigureAwait(false);
+        string negotiated = stream is NativeOpenSslTlsStream native ? native.NegotiatedApplicationProtocol : string.Empty;
+        return new TlsTcpNegotiatedStream(stream, negotiated);
     }
 
     private static Socket RequireSocket(Stream transport)

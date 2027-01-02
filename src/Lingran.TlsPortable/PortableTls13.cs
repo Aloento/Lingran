@@ -82,7 +82,17 @@ public static class PortableTls13
         ValidateTransport(transport);
 
         string targetHost = Tls13Policy.NormalizeTargetHost(options.TargetHost);
-        byte[] alpnProtocol = Tls13Policy.EncodeAlpnProtocol(options.AlpnProtocol);
+        byte[][] alpnProtocols;
+        if (options.OmitApplicationProtocol
+            && (!string.IsNullOrEmpty(options.AlpnProtocol) || (options.AlpnProtocols is { Count: > 0 })))
+            throw new ArgumentException("OmitApplicationProtocol cannot be combined with an ALPN protocol identifier.", nameof(options));
+        if (options.AlpnProtocols is { Count: > 0 } configuredProtocols)
+            alpnProtocols = Tls13Policy.EncodeAlpnProtocols(configuredProtocols);
+        else if (options.OmitApplicationProtocol)
+            alpnProtocols = Array.Empty<byte[]>();
+        else
+            alpnProtocols = [Tls13Policy.EncodeAlpnProtocol(options.AlpnProtocol)];
+        bool acceptNoAlpn = alpnProtocols.Length == 0 && options.OmitApplicationProtocol;
         IReadOnlyList<X509Certificate2> trustRoots = options.TrustRoots;
         if (trustRoots is null || trustRoots.Count == 0)
             throw new ArgumentException("At least one explicit trust root is required; system trust is never used.", nameof(options));
@@ -97,7 +107,7 @@ public static class PortableTls13
 
         var crypto = new BcTlsCrypto();
         var validator = new ServerCertificateValidator(targetHost, trustRoots, timeProvider);
-        var client = new Tls13Client(crypto, targetHost, alpnProtocol, Tls13Policy.IsIpLiteral(targetHost), validator);
+        var client = new Tls13Client(crypto, targetHost, alpnProtocols, Tls13Policy.IsIpLiteral(targetHost), validator);
 
         return await RunHandshakeAsync(
             transport,
@@ -107,7 +117,7 @@ public static class PortableTls13
             adapter => new PortableTlsClientProtocol(adapter),
             protocol => ((TlsClientProtocol)protocol).Connect(client),
             () => client.SecurityParameters,
-            securityParameters => Tls13Policy.ValidateNegotiated(securityParameters, alpnProtocol, isServer: false),
+            securityParameters => Tls13Policy.ValidateNegotiated(securityParameters, alpnProtocols, acceptNoAlpn, isServer: false),
             getAuthenticationFailure: () => client.AuthenticationFailure)
             .ConfigureAwait(false);
     }
@@ -159,7 +169,9 @@ public static class PortableTls13
         ArgumentNullException.ThrowIfNull(options);
         ValidateTransport(transport);
 
-        byte[] alpnProtocol = Tls13Policy.EncodeAlpnProtocol(options.AlpnProtocol);
+        byte[][] alpnProtocols = options.AlpnProtocols is { Count: > 0 } configuredProtocols
+            ? Tls13Policy.EncodeAlpnProtocols(configuredProtocols)
+            : [Tls13Policy.EncodeAlpnProtocol(options.AlpnProtocol)];
         TimeSpan timeout = Tls13Policy.ValidateHandshakeTimeout(options.HandshakeTimeout);
         X509Certificate2 serverCertificate = options.ServerCertificate
             ?? throw new ArgumentException("ServerCertificate is required.", nameof(options));
@@ -168,7 +180,8 @@ public static class PortableTls13
         ServerCredentials credentials = PrepareServerCredentials(crypto, serverCertificate, options.IntermediateCertificates);
         var server = new Tls13Server(
             crypto,
-            alpnProtocol,
+            alpnProtocols,
+            options.AllowNoApplicationProtocol,
             credentials.Chain,
             credentials.PrivateKey,
             credentials.SignatureAlgorithms);
@@ -181,7 +194,7 @@ public static class PortableTls13
             adapter => new PortableTlsServerProtocol(adapter),
             protocol => ((TlsServerProtocol)protocol).Accept(server),
             () => server.SecurityParameters,
-            securityParameters => Tls13Policy.ValidateNegotiated(securityParameters, alpnProtocol, isServer: true))
+            securityParameters => Tls13Policy.ValidateNegotiated(securityParameters, alpnProtocols, options.AllowNoApplicationProtocol, isServer: true))
             .ConfigureAwait(false);
     }
 

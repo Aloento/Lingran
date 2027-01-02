@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Lingran.StreamCore.Security;
@@ -63,6 +64,10 @@ public sealed class TlsTcpActiveProbeTests
     {
         try { await stream.DisposeAsync(); } catch (Exception) { }
     }
+
+    private static byte[] CurrentCarrierPreamble() => TlsTcpCarrierPreamble.Encode(RandomNumberGenerator.GetBytes(16));
+
+    private static byte[] AdmissionFrame(string token) => [.. CurrentCarrierPreamble(), .. StreamCoreTlsAdmission.EncodeRequest(token)];
 
     [Fact]
     public async Task Plaintext_HTTP_probe_receives_no_HTTP_response_and_never_reaches_admission_or_exit()
@@ -169,7 +174,7 @@ public sealed class TlsTcpActiveProbeTests
     }
 
     [Fact]
-    public async Task Malformed_admission_gets_no_reply_while_wrong_canonical_bearer_gets_one_rejection_byte()
+    public async Task Malformed_preamble_admission_and_wrong_canonical_bearer_close_without_any_reply()
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PortableTlsTcpStreamFactory.Instance);
@@ -177,7 +182,7 @@ public sealed class TlsTcpActiveProbeTests
 
         using TcpClient malformedTcp = await ConnectTcpAsync(server.EndPoint, timeout.Token);
         Stream malformedTls = await ConnectTlsAsync(malformedTcp, cert, timeout.Token);
-        byte[] malformed = [0x4e, 0x4f, 0x50, 0x45, 0x01, 0x00, 0x00, 0x01, 0x41];
+        byte[] malformed = [.. CurrentCarrierPreamble(), 0x4e, 0x4f, 0x50, 0x45, 0x01, 0x00, 0x00, 0x01, 0x41];
         await malformedTls.WriteAsync(malformed, timeout.Token);
         await malformedTls.FlushAsync(timeout.Token);
         byte[] reply = new byte[1];
@@ -187,11 +192,9 @@ public sealed class TlsTcpActiveProbeTests
 
         using TcpClient wrongTcp = await ConnectTcpAsync(server.EndPoint, timeout.Token);
         Stream wrongTls = await ConnectTlsAsync(wrongTcp, cert, timeout.Token);
-        byte[] request = StreamCoreTlsAdmission.EncodeRequest(new string('A', 43));
+        byte[] request = AdmissionFrame(new string('A', 43));
         await wrongTls.WriteAsync(request, timeout.Token);
         await wrongTls.FlushAsync(timeout.Token);
-        byte[] rejection = await TlsTcpTestData.ReadExactlyAsync(wrongTls, 1, timeout.Token);
-        Assert.Equal(StreamCoreTlsAdmission.Rejected, rejection[0]);
         int afterRejection = await TryReadAsync(wrongTls, reply, timeout.Token);
         Assert.True(afterRejection <= 0, "A rejected TLS-TCP admission must close without further bytes.");
         await DisposeQuietlyAsync(wrongTls);
@@ -214,13 +217,14 @@ public sealed class TlsTcpActiveProbeTests
         using TcpClient tcp = await ConnectTcpAsync(server.EndPoint, timeout.Token);
         Stream tls = await ConnectTlsAsync(tcp, cert, timeout.Token);
         byte[] request = StreamCoreTlsAdmission.EncodeRequest(server.Token);
-        await tls.WriteAsync(request, timeout.Token);
+        byte[] admissionWithPreamble = [.. CurrentCarrierPreamble(), .. request];
+        await tls.WriteAsync(admissionWithPreamble, timeout.Token);
         await tls.FlushAsync(timeout.Token);
         byte[] accepted = await TlsTcpTestData.ReadExactlyAsync(tls, 1, timeout.Token);
         Assert.Equal(StreamCoreTlsAdmission.Accepted, accepted[0]);
         Assert.True(await TlsTcpTestData.WaitUntilAsync(() => server.Server.GetStats().AcceptedSessions == 1, TimeSpan.FromSeconds(5)));
 
-        await tls.WriteAsync(request, timeout.Token);
+        await tls.WriteAsync(admissionWithPreamble, timeout.Token);
         await tls.FlushAsync(timeout.Token);
         int read = await TryReadAsync(tls, new byte[1], timeout.Token);
         Assert.True(read <= 0, "A replayed StreamCore admission frame inside the mux must not receive further application bytes.");
@@ -248,11 +252,13 @@ public sealed class TlsTcpActiveProbeTests
             first = await ConnectTlsAsync(firstTcp, cert, timeout.Token);
             second = await ConnectTlsAsync(secondTcp, cert, timeout.Token);
             byte[] request = StreamCoreTlsAdmission.EncodeRequest(server.Token);
-            await first.WriteAsync(request, timeout.Token);
+            byte[] firstFrame = [.. CurrentCarrierPreamble(), .. request];
+            byte[] secondFrame = [.. CurrentCarrierPreamble(), .. request];
+            await first.WriteAsync(firstFrame, timeout.Token);
             await first.FlushAsync(timeout.Token);
             byte[] firstAccepted = await TlsTcpTestData.ReadExactlyAsync(first, 1, timeout.Token);
             Assert.Equal(StreamCoreTlsAdmission.Accepted, firstAccepted[0]);
-            await second.WriteAsync(request, timeout.Token);
+            await second.WriteAsync(secondFrame, timeout.Token);
             await second.FlushAsync(timeout.Token);
             byte[] secondAccepted = await TlsTcpTestData.ReadExactlyAsync(second, 1, timeout.Token);
             Assert.Equal(StreamCoreTlsAdmission.Accepted, secondAccepted[0]);

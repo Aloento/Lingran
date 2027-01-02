@@ -216,7 +216,8 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
         IUdpExitAuthorizer? udpAuthorizer = null, IUdpExitConnector? udpConnector = null,
         IIcmpExitAuthorizer? icmpAuthorizer = null, IIcmpExitConnector? icmpConnector = null,
         TimeSpan? datagramIdleTimeout = null, TimeSpan? datagramLifetimeTimeout = null,
-        TimeSpan? icmpEchoTimeout = null, int icmpMaxConcurrentEchoes = 64, TimeSpan? icmpMinEchoInterval = null)
+        TimeSpan? icmpEchoTimeout = null, int icmpMaxConcurrentEchoes = 64, TimeSpan? icmpMinEchoInterval = null,
+        TlsTcpCoverFallback? coverFallback = null, TimeSpan? coverFallbackIdleTimeout = null)
     {
         var store = new InMemoryBearerTokenStore();
         var tokens = new BearerTokenService(store);
@@ -245,6 +246,8 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
             IcmpEchoTimeout = icmpEchoTimeout ?? TimeSpan.FromSeconds(5),
             IcmpMaxConcurrentEchoes = icmpMaxConcurrentEchoes,
             IcmpMinEchoInterval = icmpMinEchoInterval ?? TimeSpan.FromMilliseconds(50),
+            CoverFallback = coverFallback,
+            CoverFallbackIdleTimeout = coverFallbackIdleTimeout ?? TimeSpan.FromSeconds(120),
         }, tokens, auth, serverConnector);
         await server.StartAsync();
         return new TlsTcpTestServer { Server = server, Tokens = tokens, Token = token, Authorizer = auth, Connector = conn, UdpConnector = udpConnector, IcmpConnector = icmpConnector };

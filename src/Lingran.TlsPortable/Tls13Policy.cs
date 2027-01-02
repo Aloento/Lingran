@@ -52,6 +52,25 @@ internal static class Tls13Policy
         return Encoding.ASCII.GetBytes(alpnProtocol);
     }
 
+    /// <summary>Validates and encodes an ordered ALPN protocol list (1..16 unique identifiers).</summary>
+    public static byte[][] EncodeAlpnProtocols(IReadOnlyList<string>? protocols, string parameterName = "alpnProtocols")
+    {
+        if (protocols is null || protocols.Count == 0)
+            throw new ArgumentException("At least one ALPN protocol identifier is required.", parameterName);
+        if (protocols.Count > 16)
+            throw new ArgumentException("At most 16 ALPN protocol identifiers are supported.", parameterName);
+        var encoded = new byte[protocols.Count][];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (int index = 0; index < protocols.Count; index++)
+        {
+            string? protocol = protocols[index];
+            if (string.IsNullOrEmpty(protocol) || !seen.Add(protocol))
+                throw new ArgumentException("ALPN protocol identifiers must be non-empty and unique.", parameterName);
+            encoded[index] = EncodeAlpnProtocol(protocol, parameterName);
+        }
+        return encoded;
+    }
+
     /// <summary>Normalizes a DNS name (IDN to ASCII, lower case, no trailing dot) or IP literal.</summary>
     public static string NormalizeTargetHost(string? targetHost)
     {
@@ -108,6 +127,14 @@ internal static class Tls13Policy
 
     /// <summary>Checks the actual handshake result rather than trusting the offered extensions.</summary>
     public static void ValidateNegotiated(SecurityParameters securityParameters, byte[] expectedAlpn, bool isServer)
+        => ValidateNegotiated(securityParameters, [expectedAlpn], allowNoApplicationProtocol: false, isServer);
+
+    /// <summary>
+    /// Checks the actual handshake result against the accepted ALPN list. When <paramref name="allowNoApplicationProtocol"/>
+    /// is true a peer that offered no ALPN may finish without a selected protocol; a selected protocol must always be
+    /// one of <paramref name="expectedAlpn"/> (an unsolicited selection is rejected even in that mode).
+    /// </summary>
+    public static void ValidateNegotiated(SecurityParameters securityParameters, IReadOnlyList<byte[]> expectedAlpn, bool allowNoApplicationProtocol, bool isServer)
     {
         if (securityParameters.NegotiatedVersion is null
             || !ProtocolVersion.TLSv13.Equals(securityParameters.NegotiatedVersion))
@@ -128,13 +155,26 @@ internal static class Tls13Policy
             throw new AuthenticationException("Pre-shared key authentication is not supported.");
 
         if (!securityParameters.IsApplicationProtocolSet || securityParameters.ApplicationProtocol is null)
-            throw Failure(PortableTls13FailureKind.AlpnMismatch, "The peer did not negotiate the required ALPN protocol.");
-
-        byte[] actualAlpn = securityParameters.ApplicationProtocol.GetBytes();
-        if (!actualAlpn.AsSpan().SequenceEqual(expectedAlpn))
         {
-            throw Failure(PortableTls13FailureKind.AlpnMismatch,
-                $"The peer negotiated ALPN protocol '{SanitizeProtocolName(actualAlpn)}'; expected '{Encoding.ASCII.GetString(expectedAlpn)}'.");
+            if (!allowNoApplicationProtocol)
+                throw Failure(PortableTls13FailureKind.AlpnMismatch, "The peer did not negotiate the required ALPN protocol.");
+        }
+        else
+        {
+            byte[] actualAlpn = securityParameters.ApplicationProtocol.GetBytes();
+            bool matched = false;
+            foreach (byte[] expected in expectedAlpn)
+            {
+                if (actualAlpn.AsSpan().SequenceEqual(expected)) { matched = true; break; }
+            }
+            if (!matched)
+            {
+                string expectedText = expectedAlpn.Count == 0
+                    ? "<none>"
+                    : string.Join(", ", expectedAlpn.Select(static item => Encoding.ASCII.GetString(item)));
+                throw Failure(PortableTls13FailureKind.AlpnMismatch,
+                    $"The peer negotiated ALPN protocol '{SanitizeProtocolName(actualAlpn)}'; accepted: {expectedText}.");
+            }
         }
 
         if (!isServer && (securityParameters.PeerCertificate is null || securityParameters.PeerCertificate.IsEmpty))
