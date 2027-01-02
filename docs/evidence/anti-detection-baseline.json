@@ -1,0 +1,1339 @@
+﻿{
+  "schemaVersion": 1,
+  "evidenceKind": "offline-loopback-static-baseline",
+  "generatedAtUtc": "2027-01-02T20:24:46.5292918+00:00",
+  "repository": {
+    "branch": "v1/agent/anti-evidence",
+    "commit": "3b13a1c1926b360c680bcac8d4384ba35579122d",
+    "dirtyTrackedFiles": false
+  },
+  "environment": {
+    "osDescription": "Microsoft Windows 10.0.19045",
+    "osArchitecture": "X64",
+    "processArchitecture": "X64",
+    "runtimeVersion": ".NET 11.0.1",
+    "processTlsBackend": "Windows SslStream/Schannel (platform client)",
+    "nativeTls13Expected": false,
+    "coverTls12FallbackForHarness": true,
+    "publicNetworkUsed": false,
+    "rawPacketDeviceUsed": false
+  },
+  "harness": {
+    "name": "Lingran.AntiDetection.Harness",
+    "toolVersion": "1.0.0.0",
+    "productVersion": "1.0.0\u002Be6f613a6fda1167b27d634117bf5ec1eb6bc8cf9",
+    "defaultProbeTimeoutMs": 1500,
+    "command": "dotnet run --project tests/Lingran.AntiDetection.Harness -- --out docs/evidence/anti-detection-baseline.json"
+  },
+  "scope": "Offline local loopback Kestrel/TLS-TCP/FastTcpAppearance/StreamCore UDP probe matrix plus static byte checks. No public-network traffic, no raw packet capture device, no long-duration passive capture, no external Hysteria2/VLESS/REALITY binaries. Failures marked as parity gaps are known architecture/detection gaps, not security bypasses. This is not a public red-team result and does not claim C1.",
+  "summary": {
+    "total": 39,
+    "passed": 31,
+    "failed": 7,
+    "unknown": 1,
+    "securityGateChecks": 17,
+    "securityGateFailures": 0,
+    "securityGateUnknown": 0,
+    "parityChecks": 10,
+    "parityMatches": 2,
+    "parityGaps": 7,
+    "parityUnknown": 1,
+    "observations": 12,
+    "observationUnknown": 0
+  },
+  "checks": [
+    {
+      "id": "STAT-01",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "static",
+      "gate": "observation",
+      "title": "Current baseline StreamCore wire constants (v2 legacy path and v3 compact header)",
+      "expected": "Record public wire constants",
+      "status": "pass",
+      "observed": "Current code still exposes v2 TS/0x02/40-byte header and v3 compact header 27 bytes; target contract removes the legacy v2 path",
+      "details": {
+        "v2MagicAscii": "TS",
+        "v2Version": 2,
+        "v2HeaderBytes": 40,
+        "v3Version": 3,
+        "v3HeaderBytes": 27,
+        "handshakeKinds": "Hello=0x30 Retry=0x31 Accept=0x32"
+      },
+      "evidenceRefs": [
+        "src/Lingran.StreamCore/StreamCorePublicTypes.cs:183-190",
+        "src/Lingran.StreamCore/WireFormat.cs:72-90",
+        "src/Lingran.StreamCore/HandshakePublicTypes.cs:96-158"
+      ]
+    },
+    {
+      "id": "STAT-02",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "static",
+      "gate": "security",
+      "title": "StreamCore TLS constants require TLS 1.3 and negotiate h3 ALPN",
+      "expected": "TLS 1.3 only; ALPN h3",
+      "status": "pass",
+      "observed": "ALPN=h3; required=Tls13",
+      "details": {
+        "alpn": "h3",
+        "requiredTls": "Tls13"
+      },
+      "evidenceRefs": [
+        "src/Lingran.StreamCore.Security/StreamCoreTlsProtocol.cs:6-16"
+      ]
+    },
+    {
+      "id": "STAT-03",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "static",
+      "gate": "observation",
+      "title": "Current baseline gap: native LRUD datagram exposes a fixed plaintext header outside TLS",
+      "expected": "Record public datagram constants",
+      "status": "pass",
+      "observed": "magic LRUD (4 bytes) \u002B direction(1) \u002B association id(8) \u002B counter(8) \u002B length(2) then AES-GCM tag(16); header is authenticated only as AAD",
+      "details": {
+        "magicAscii": "LRUD",
+        "magicHex": "4c525544",
+        "headerBytes": 23,
+        "authTagBytes": 16,
+        "insideTls": false
+      },
+      "evidenceRefs": [
+        "src/Lingran.Exit/UdpAssociationProtocol.cs:100-110",
+        "src/Lingran.Exit/UdpAssociationProtocol.cs:379-380",
+        "src/Lingran.ServerHost/StreamCoreServerHost.cs:366",
+        "src/Lingran.ServerHost/StreamCoreUdpAssociationServer.cs:276-287"
+      ]
+    },
+    {
+      "id": "STAT-04",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "static",
+      "gate": "observation",
+      "title": "Current baseline TLS-TCP configured ALPN constant",
+      "expected": "Record current dedicated-port ALPN; target contract aligns cover and tunnel ALPN negotiation",
+      "status": "pass",
+      "observed": "Current TlsTcpProtocol.Alpn=h2",
+      "details": {
+        "alpn": "h2"
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpProtocol.cs:22-31"
+      ]
+    },
+    {
+      "id": "STAT-05",
+      "carrier": "FastTCP",
+      "transport": "TCP",
+      "category": "static",
+      "gate": "observation",
+      "title": "FastTCP record-look is an outer TLS application-data-shaped prefix, not a TLS record layer",
+      "expected": "Record encoded prefix and sizes",
+      "status": "pass",
+      "observed": "prefix=1703030064 for 100-byte inner datagram; total 105 bytes; first 27 inner bytes XOR-masked with a per-flow ChaCha20 stream; no handshake/certificate/ALPN records",
+      "details": {
+        "magicAscii": "LFDG",
+        "datagramHeaderBytes": 26,
+        "authTagBytes": 16,
+        "recordHeaderHex": "1703030064",
+        "encodedLength": 105,
+        "innerBytesMasked": 27,
+        "recordShapeMatches": true
+      },
+      "evidenceRefs": [
+        "src/Lingran.FastTcp/Datagram/FastTcpDatagramProtocol.cs:165-179",
+        "src/Lingran.FastTcp/Appearance/FastTcpTlsRecordLook.cs:20-43",
+        "src/Lingran.FastTcp/Appearance/FastTcpTlsRecordLook.cs:90-96"
+      ]
+    },
+    {
+      "id": "STAT-06",
+      "carrier": "FastTCP",
+      "transport": "TCP",
+      "category": "static",
+      "gate": "security",
+      "title": "FastTCP public profile requires a real cover backend and keyed record-look",
+      "expected": "RequireRealCoverBackend=true, EnableTlsRecordLook=true, RequireAdmission=false, EnableCover=true",
+      "status": "pass",
+      "observed": "RequireRealCoverBackend=True; EnableTlsRecordLook=True; RequireAdmission=False; EnableCover=True; coverBackend=TcpFastTcpCoverBackend",
+      "details": {
+        "osTemplate": 0,
+        "requireRealCoverBackend": true,
+        "enableTlsRecordLook": true,
+        "requireAdmission": false,
+        "enableCover": true,
+        "symbolBytes": 1408,
+        "coverBackend": "TcpFastTcpCoverBackend"
+      },
+      "evidenceRefs": [
+        "src/Lingran.FastTcp/Appearance/FastTcpAppearancePublicProfile.cs:6-68"
+      ]
+    },
+    {
+      "id": "STAT-07",
+      "carrier": "cross",
+      "transport": "TCP/UDP",
+      "category": "static-source-audit",
+      "gate": "observation",
+      "title": "Current host topology uses distinct listener ports for public cover, UDP/TCP tunnel fallback and raw FastTCP",
+      "expected": "Record topology from ServerHost source",
+      "status": "pass",
+      "observed": "cover listener is independent; StreamCore UDP and TLS-TCP fallback share quicStream.port; FastTCP raw requires a distinct TCP port (default port\u002B1) and its own TUN/WinDivert device",
+      "details": {
+        "udpAndTlsTcpShareNumericPort": true,
+        "rawFastTcpDistinctPortEnforced": true,
+        "rawRequiresDevice": true,
+        "evidenceType": "source-audit-only"
+      },
+      "evidenceRefs": [
+        "src/Lingran.ServerHost/StreamCoreServerHost.cs:317-327",
+        "src/Lingran.ServerHost/StreamCoreServerHost.cs:357-399",
+        "docs/en/protocols.md:44-54"
+      ]
+    },
+    {
+      "id": "STAT-08",
+      "carrier": "cross",
+      "transport": "TCP/UDP/PING",
+      "category": "static-source-audit",
+      "gate": "observation",
+      "title": "Current protocol documentation already discloses dedicated ports and missing HTTP/2/HTTP/3 cover behavior",
+      "expected": "Record existing disclosure",
+      "status": "pass",
+      "observed": "docs declare StreamCore/TLS-TCP bind their own port, handshake completes before admission, TCP listener does not implement HTTP/2, StreamCore is not HTTP/3, and no alternate cover client stack exists",
+      "details": {
+        "enProtocols": "docs/en/protocols.md:62-64",
+        "enSecurity": "docs/en/security.md:44",
+        "zhProtocols": "docs/zh-CN/protocols.md:62-64"
+      },
+      "evidenceRefs": [
+        "docs/en/protocols.md:62-64",
+        "docs/en/security.md:44",
+        "docs/zh-CN/protocols.md:62-64"
+      ]
+    },
+    {
+      "id": "INFRA-COVER-01",
+      "carrier": "cross",
+      "transport": "TCP",
+      "category": "cover-baseline",
+      "gate": "observation",
+      "title": "Real loopback Kestrel CoverServer answers TLS plus HTTP/2 GET / with the cover site",
+      "expected": "TLS handshake with cert validation; HTTP/2 status 200; body contains Example Studio",
+      "status": "pass",
+      "observed": "status=200; body=4931B; marker=True; tls=Tls12; alpn=h2",
+      "details": {
+        "endpoint": "127.0.0.1:62385",
+        "clientKind": "platform-sslstream",
+        "tlsVersion": "Tls12",
+        "alpn": "h2",
+        "observedLeafSha256": "d528c5044e863940c553cb6431d943af4818a240dfa50efaf727597ace6e9407",
+        "configuredLeafSha256": "d528c5044e863940c553cb6431d943af4818a240dfa50efaf727597ace6e9407",
+        "coverReportedFingerprint": "d528c5044e863940c553cb6431d943af4818a240dfa50efaf727597ace6e9407",
+        "outcome": "completed",
+        "status": "200",
+        "bodyLength": 4931,
+        "bodySha256": "360a06af752fbf49b9973807c4f9eeacad9efa7845e728c63b67b710e0f133de",
+        "containsCoverMarker": true,
+        "frameTypes": [
+          "4:0",
+          "8:0",
+          "4:0",
+          "1:1",
+          "0:1",
+          "0:1"
+        ]
+      },
+      "evidenceRefs": [
+        "src/Lingran.Cover/CoverServer.cs:184-230",
+        "docs/en/protocols.md:1-14"
+      ],
+      "note": "Host lacks native TLS 1.3 (Windows 10 Schannel); harness enables TLS 1.2\u002B1.3 on the real Kestrel cover listener as test fallback. CoverServer AntiDetectionEligible is false in this mode."
+    },
+    {
+      "id": "PAR-TLS-01",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "cover-parity",
+      "gate": "parity",
+      "title": "Public cover and TLS-TCP port present the same certificate to a peer",
+      "expected": "Observed leaf certificate SHA-256 is identical on both ports",
+      "status": "unknown",
+      "observed": "tunnel peer certificate not observable through portable TLS client on this host (platform TLS 1.3 probe error: AuthenticationException)",
+      "details": {
+        "coverObservedLeafSha256": "d528c5044e863940c553cb6431d943af4818a240dfa50efaf727597ace6e9407",
+        "configuredLeafSha256": "d528c5044e863940c553cb6431d943af4818a240dfa50efaf727597ace6e9407",
+        "tunnelClientError": "AuthenticationException"
+      },
+      "evidenceRefs": [
+        "src/Lingran.ServerHost/StreamCoreServerHost.cs:374-399",
+        "src/Lingran.TlsTcp/TlsTcpServer.cs:186-199"
+      ],
+      "note": "UNKNOWN: Win10 Schannel cannot perform a TLS 1.3 client handshake; portable TLS client verifies trust but does not expose the peer leaf. Both servers are fed the same TestPki leaf in this offline harness."
+    },
+    {
+      "id": "PAR-ALPN-01",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "cover-parity",
+      "gate": "parity",
+      "title": "Cover listener and TLS-TCP port accept the same ALPN set",
+      "expected": "Both accept or both reject an http/1.1-only ClientHello",
+      "status": "fail",
+      "observed": "cover accepted=True (none, alpn=http/1.1); tunnel accepted=False (AuthenticationException)",
+      "details": {
+        "coverAccepted": true,
+        "coverAlpn": "http/1.1",
+        "coverError": "none",
+        "tunnelAccepted": false,
+        "tunnelError": "AuthenticationException"
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpProtocol.cs:22-28",
+        "docs/en/protocols.md:62-64"
+      ],
+      "note": "GAP: cover prefers/accepts h2\u002Bhttp/1.1 while dedicated TLS-TCP port requires h2 only."
+    },
+    {
+      "id": "PAR-PLAIN-01",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "cover-parity",
+      "gate": "parity",
+      "title": "Plaintext HTTP/1.1 sent to the cover port and TLS-TCP port gets the same response class",
+      "expected": "Both answer HTTP or both stay silent/close",
+      "status": "pass",
+      "observed": "cover http=False bytes=0; tunnel http=False bytes=0",
+      "details": {
+        "cover": {
+          "connected": true,
+          "receivedBytes": 0,
+          "asciiPrefix": "",
+          "eof": true,
+          "timedOut": false
+        },
+        "tunnel": {
+          "connected": true,
+          "receivedBytes": 0,
+          "asciiPrefix": "",
+          "eof": true,
+          "timedOut": false,
+          "errorType": "IOException"
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpServer.cs:155-199",
+        "docs/en/protocols.md:62-64"
+      ]
+    },
+    {
+      "id": "PAR-H2-01",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "cover-parity",
+      "gate": "parity",
+      "title": "Unauthenticated TLS1.3 ALPN h2 client issuing HTTP/2 GET / receives the cover site on both ports",
+      "expected": "Cover returns HTTP/2 200 with cover marker; tunnel behaves equivalently",
+      "status": "fail",
+      "observed": "cover: outcome=completed status=200 body=4931B; tunnel: outcome=eof_without_http2 status=none body=0B",
+      "details": {
+        "cover": {
+          "outcome": "completed",
+          "status": "200",
+          "bodyLength": 4931,
+          "bodySha256": "360a06af752fbf49b9973807c4f9eeacad9efa7845e728c63b67b710e0f133de",
+          "containsCoverMarker": true,
+          "frameTypes": [
+            "4:0",
+            "8:0",
+            "4:0",
+            "1:1",
+            "0:1",
+            "0:1"
+          ]
+        },
+        "tunnel": {
+          "outcome": "eof_without_http2",
+          "status": "none",
+          "bodyLength": 0,
+          "containsCoverMarker": false,
+          "frameTypes": []
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpServer.cs:249-273",
+        "docs/en/protocols.md:62-64"
+      ],
+      "note": "GAP: real cover serves HTTP/2 200; dedicated TLS-TCP port closes on the HTTP/2 preface without serving HTTP/2 or a cover response."
+    },
+    {
+      "id": "PAR-H2-02",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "cover-parity",
+      "gate": "parity",
+      "title": "Unauthenticated TLS1.3 ALPN h2 client requesting an unknown path receives the cover 404 on both ports",
+      "expected": "Cover returns HTTP/2 404; tunnel behaves equivalently",
+      "status": "fail",
+      "observed": "cover: outcome=completed status=404; tunnel: outcome=eof_without_http2 status=none",
+      "details": {
+        "path": "/__anti_probe_missing",
+        "cover": {
+          "outcome": "completed",
+          "status": "404",
+          "bodyLength": 1706,
+          "bodySha256": "47d0104b5e3e1834348a13ea3a57f2891464a2b1d7d0013175b4d379b60b7e4e",
+          "containsCoverMarker": true,
+          "frameTypes": [
+            "4:0",
+            "8:0",
+            "4:0",
+            "1:1",
+            "0:1"
+          ]
+        },
+        "tunnel": {
+          "outcome": "eof_without_http2",
+          "status": "none",
+          "bodyLength": 0,
+          "containsCoverMarker": false,
+          "frameTypes": []
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpServer.cs:249-273",
+        "docs/en/protocols.md:62-64"
+      ],
+      "note": "GAP: cover returns HTTP/2 404 for unknown path; tunnel returns no HTTP response."
+    },
+    {
+      "id": "PAR-H1-01",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "cover-parity",
+      "gate": "parity",
+      "title": "After negotiating ALPN h2, an HTTP/1.1 request gets the same response class on cover and tunnel ports",
+      "expected": "Both return HTTP bytes or both return none",
+      "status": "fail",
+      "observed": "cover bytes=17 hex=0000080700000000000000000000000001; tunnel bytes=0 hex=",
+      "details": {
+        "cover": {
+          "receivedBytes": 17,
+          "prefixHex": "0000080700000000000000000000000001",
+          "eof": false,
+          "timedOut": false
+        },
+        "tunnel": {
+          "receivedBytes": 0,
+          "prefixHex": "",
+          "eof": true,
+          "timedOut": false
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpServer.cs:249-273"
+      ],
+      "note": "GAP: cover emits a 17-byte HTTP/2 GOAWAY frame for HTTP/1.1 bytes after h2 negotiation while the tunnel port returns zero bytes and closes."
+    },
+    {
+      "id": "PAR-POST-TLS-01",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "cover-parity",
+      "gate": "parity",
+      "title": "Arbitrary post-TLS bytes get identical behavior on the cover port and the tunnel port before authentication",
+      "expected": "Both ports answer or close equivalently (no protocol-specific application reject byte)",
+      "status": "fail",
+      "observed": "cover bytes=17 hex=00000807000000000000000000000000; tunnel bytes=0 hex=",
+      "details": {
+        "probeFrame": {
+          "length": 51,
+          "prefixHex": "4141414141414141"
+        },
+        "cover": {
+          "bytes": 17,
+          "hex": "00000807000000000000000000000000",
+          "eof": false,
+          "timedOut": false
+        },
+        "tunnel": {
+          "bytes": 0,
+          "hex": "",
+          "eof": true,
+          "timedOut": false
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpServer.cs:249-273",
+        "docs/en/protocols.md:62-64"
+      ],
+      "note": "GAP: unauthenticated post-TLS bytes receive different responses on cover and dedicated tunnel ports (application-specific reject oracle)."
+    },
+    {
+      "id": "SEC-TCP-01",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Plaintext HTTP/1.1 probe against TLS-TCP is rejected before admission or exit",
+      "expected": "No HTTP response; zero accepted sessions/flows; zero authorizer/connector calls; handshake failure counted",
+      "status": "pass",
+      "observed": "http=False; bytes=0; handshakeFailuresDelta=1; acceptedDelta=0",
+      "details": {
+        "probe": {
+          "connected": true,
+          "receivedBytes": 0,
+          "asciiPrefix": "",
+          "eof": true,
+          "timedOut": false,
+          "errorType": "IOException"
+        },
+        "statsDelta": {
+          "acceptedSessions": 0,
+          "activeSessions": 0,
+          "handshakeFailures": 1,
+          "admissionFailures": 0,
+          "protocolViolations": 0,
+          "flowsOpened": 0,
+          "refusedSessions": 0,
+          "transportFailures": 0
+        },
+        "authorizerCallsDelta": 0,
+        "connectorCallsDelta": 0
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpServer.cs:155-199",
+        "src/Lingran.TlsTcp/SslTcpStreamFactory.cs:63-86"
+      ]
+    },
+    {
+      "id": "SEC-TCP-02",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "TLS 1.2-only ClientHello is rejected by the TLS 1.3-only tunnel listener",
+      "expected": "Handshake fails; zero accepted sessions; zero exit calls",
+      "status": "pass",
+      "observed": "handshakeFailed=True (AuthenticationException); acceptedDelta=0",
+      "details": {
+        "failed": true,
+        "error": "AuthenticationException",
+        "statsDelta": {
+          "acceptedSessions": 0,
+          "activeSessions": 0,
+          "handshakeFailures": 1,
+          "admissionFailures": 0,
+          "protocolViolations": 0,
+          "flowsOpened": 0,
+          "refusedSessions": 0,
+          "transportFailures": 0
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/SslTcpStreamFactory.cs:7-12",
+        "src/Lingran.TlsTcp.Portable/PortableTlsTcpStreamFactory.cs:49-68"
+      ]
+    },
+    {
+      "id": "SEC-TCP-03",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "TLS 1.3 client offering ALPN http/1.1 is rejected before admission",
+      "expected": "Handshake fails; zero accepted sessions; zero exit calls",
+      "status": "pass",
+      "observed": "handshakeFailed=True (AuthenticationException); acceptedDelta=0",
+      "details": {
+        "failed": true,
+        "error": "AuthenticationException",
+        "statsDelta": {
+          "acceptedSessions": 0,
+          "activeSessions": 0,
+          "handshakeFailures": 1,
+          "admissionFailures": 0,
+          "protocolViolations": 0,
+          "flowsOpened": 0,
+          "refusedSessions": 0,
+          "transportFailures": 0
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpProtocol.cs:24-28",
+        "src/Lingran.TlsTcp.Portable/PortableTlsTcpStreamFactory.cs:71-84"
+      ]
+    },
+    {
+      "id": "SEC-TCP-04",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Canonical wrong bearer after TLS receives exactly one 0x01 rejection byte then close",
+      "expected": "One reject byte; no further bytes; admission failure counted; no accepted session",
+      "status": "pass",
+      "observed": "first=01 secondBytes=0 eof=True; admissionFailuresDelta=1",
+      "details": {
+        "first": {
+          "bytes": 1,
+          "hex": "01",
+          "eof": false,
+          "timedOut": false
+        },
+        "second": {
+          "bytes": 0,
+          "eof": true,
+          "timedOut": false
+        },
+        "statsDelta": {
+          "acceptedSessions": 0,
+          "activeSessions": 0,
+          "handshakeFailures": 0,
+          "admissionFailures": 1,
+          "protocolViolations": 0,
+          "flowsOpened": 0,
+          "refusedSessions": 0,
+          "transportFailures": 0
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.StreamCore.Security/StreamCoreTlsAdmission.cs:34-38",
+        "tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs:171-206"
+      ]
+    },
+    {
+      "id": "SEC-TCP-05",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Malformed admission frame after TLS gets zero reply bytes and fails closed",
+      "expected": "No acceptance/rejection byte; admission failure counted; zero accepted sessions",
+      "status": "pass",
+      "observed": "replyBytes=0; eof=True; admissionFailuresDelta=1",
+      "details": {
+        "read": {
+          "bytes": 0,
+          "hex": "",
+          "eof": true,
+          "timedOut": false
+        },
+        "statsDelta": {
+          "acceptedSessions": 0,
+          "activeSessions": 0,
+          "handshakeFailures": 0,
+          "admissionFailures": 1,
+          "protocolViolations": 0,
+          "flowsOpened": 0,
+          "refusedSessions": 0,
+          "transportFailures": 0
+        }
+      },
+      "evidenceRefs": [
+        "tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs:171-206",
+        "src/Lingran.StreamCore.Security/StreamCoreTlsAdmission.cs:84-130"
+      ]
+    },
+    {
+      "id": "SEC-TCP-06",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Arbitrary garbage after TLS handshake gets no acceptance byte and no session",
+      "expected": "Zero reply bytes; zero accepted sessions/flows; zero exit calls",
+      "status": "pass",
+      "observed": "replyBytes=0; eof=True; acceptedDelta=0",
+      "details": {
+        "read": {
+          "bytes": 0,
+          "hex": "",
+          "eof": true,
+          "timedOut": false
+        },
+        "statsDelta": {
+          "acceptedSessions": 0,
+          "activeSessions": 0,
+          "handshakeFailures": 0,
+          "admissionFailures": 1,
+          "protocolViolations": 0,
+          "flowsOpened": 0,
+          "refusedSessions": 0,
+          "transportFailures": 0
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpServer.cs:249-273"
+      ]
+    },
+    {
+      "id": "SEC-TCP-07",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Eight concurrent post-TLS wrong-bearer probes are each rejected without creating sessions",
+      "expected": "All eight receive exactly one 0x01 byte; zero accepted sessions/flows; zero exit calls",
+      "status": "pass",
+      "observed": "rejections=8/8; errors=0; acceptedDelta=0; admissionFailuresDelta=8",
+      "details": {
+        "probes": 8,
+        "rejections": 8,
+        "errors": [],
+        "statsDelta": {
+          "acceptedSessions": 0,
+          "activeSessions": 0,
+          "handshakeFailures": 0,
+          "admissionFailures": 8,
+          "protocolViolations": 0,
+          "flowsOpened": 0,
+          "refusedSessions": 0,
+          "transportFailures": 0
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp/TlsTcpServer.cs:130-153",
+        "src/Lingran.TlsTcp/TlsTcpServerOptions.cs:20-29"
+      ]
+    },
+    {
+      "id": "SEC-TCP-08",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Valid bearer is accepted once with 0x00 and replaying the admission frame inside the mux closes without a flow",
+      "expected": "First frame accepted (0x00); replay gets no further bytes; protocol violation counted; zero flows/exit calls",
+      "status": "pass",
+      "observed": "accepted=00; replayBytes=0; acceptedDelta=1; protocolViolationsDelta=1; flowsOpenedDelta=0",
+      "details": {
+        "accepted": {
+          "bytes": 1,
+          "hex": "00",
+          "eof": false,
+          "timedOut": false
+        },
+        "replay": {
+          "bytes": 0,
+          "hex": "",
+          "eof": true,
+          "timedOut": false
+        },
+        "statsDelta": {
+          "acceptedSessions": 1,
+          "activeSessions": 1,
+          "handshakeFailures": 0,
+          "admissionFailures": 0,
+          "protocolViolations": 1,
+          "flowsOpened": 0,
+          "refusedSessions": 0,
+          "transportFailures": 0
+        }
+      },
+      "evidenceRefs": [
+        "tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs:208-234",
+        "src/Lingran.StreamCore.Security/StreamCoreTlsAdmission.cs:34-38"
+      ]
+    },
+    {
+      "id": "SEC-COVER-01",
+      "carrier": "cross",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Cover listener remains healthy and serves the real cover site after the probe batch",
+      "expected": "HTTP/2 GET / still returns 200 with Example Studio",
+      "status": "pass",
+      "observed": "status=200; outcome=completed; marker=True",
+      "details": {
+        "outcome": "completed",
+        "status": "200",
+        "bodyLength": 4931,
+        "bodySha256": "360a06af752fbf49b9973807c4f9eeacad9efa7845e728c63b67b710e0f133de",
+        "containsCoverMarker": true
+      },
+      "evidenceRefs": [
+        "src/Lingran.Cover/CoverServer.cs:184-230"
+      ]
+    },
+    {
+      "id": "OBS-TLS-01",
+      "carrier": "TLS-TCP",
+      "transport": "TCP",
+      "category": "environment",
+      "gate": "observation",
+      "title": "TLS negotiation details observed for cover and tunnel probes on this host",
+      "expected": "Record host TLS capability without claiming public-network evidence",
+      "status": "pass",
+      "observed": "cover=Tls12 via platform-sslstream; tunnel uses portable TLS 1.3; host fallback=True",
+      "details": {
+        "coverTlsVersion": "Tls12",
+        "coverClientKind": "platform-sslstream",
+        "coverFallback": true,
+        "tunnelServerTlsBackend": "portable-tls13",
+        "hostOsBuild": 19045
+      },
+      "evidenceRefs": [
+        "src/Lingran.TlsTcp.Portable/PortableTlsTcpStreamFactory.cs:20-41",
+        "tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs:138-169"
+      ]
+    },
+    {
+      "id": "SEC-UDP-01",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Plaintext HTTP bytes and a short non-protocol datagram to the StreamCore UDP port get no response and create no session",
+      "expected": "Both datagrams time out with zero replies; SessionsAccepted=0",
+      "status": "pass",
+      "observed": "httpResponse=False; shortResponse=False; sessionsAccepted=0",
+      "details": {
+        "http": {
+          "gotResponse": false,
+          "bytes": 0,
+          "elapsedMs": 501,
+          "errorType": "TimedOut"
+        },
+        "shortDatagram": {
+          "gotResponse": false,
+          "bytes": 0,
+          "elapsedMs": 513,
+          "errorType": "TimedOut"
+        },
+        "stats": {
+          "rxDatagrams": 2,
+          "rxBytes": 42,
+          "txDatagrams": 0,
+          "txBytes": 0,
+          "txFailures": 0,
+          "receiveSocketErrors": 0,
+          "activeSessions": 0,
+          "pendingSessions": 0,
+          "peakActiveSessions": 0,
+          "peakPendingSessions": 0,
+          "queuedDatagrams": 0,
+          "queuedBytes": 0,
+          "outboundQueuedDatagrams": 0,
+          "outboundQueuedBytes": 0,
+          "outboundBackpressureEvents": 0,
+          "outboundDiscardedClosedDatagrams": 0,
+          "outboundDiscardedClosedBytes": 0,
+          "outboundRejectedCanceledDatagrams": 0,
+          "sessionsAccepted": 0,
+          "sessionsCompleted": 0,
+          "sessionsFaulted": 0,
+          "sessionsCancelled": 0,
+          "sessionsForcedClosed": 0,
+          "pendingExpirations": 0,
+          "handshakeRetryResponses": 0,
+          "handshakeAcceptResponses": 0,
+          "handshakeAcceptRetransmits": 0,
+          "handshakeResponseFailures": 0,
+          "handshakeProtocolViolations": 0,
+          "handshakeProcessorErrors": 0,
+          "droppedTooShort": 2,
+          "droppedBadMagic": 0,
+          "droppedBadVersion": 0,
+          "droppedBadKind": 0,
+          "droppedBadDirection": 0,
+          "droppedBadLength": 0,
+          "droppedMalformed": 0,
+          "droppedForeignSession": 0,
+          "droppedWrongDirection": 0,
+          "droppedDuplicateSession": 0,
+          "droppedActiveLimit": 0,
+          "droppedPendingLimit": 0,
+          "droppedPendingExpired": 0,
+          "droppedHandshake": 0,
+          "droppedHandshakeRejected": 0,
+          "droppedQueueFullPackets": 0,
+          "droppedQueueFullBytes": 0,
+          "droppedClosed": 0,
+          "udpIoMode": "managed",
+          "udpGsoEnabled": false,
+          "udpGroEnabled": false,
+          "udpRecvmmsgCalls": 0,
+          "udpSendmmsgCalls": 0,
+          "udpGsoSendmsgCalls": 0,
+          "udpGroDatagrams": 0,
+          "udpTruncatedDatagrams": 0,
+          "udpOffloadFallbacks": 0
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.StreamCore.Carrier/StreamCoreUdpDemux.cs:372-435",
+        "docs/en/protocols.md:26,52"
+      ]
+    },
+    {
+      "id": "SEC-UDP-02",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Bad version or bad handshake kind with a TS header is silently dropped before allocations",
+      "expected": "No reply; SessionsAccepted=0",
+      "status": "pass",
+      "observed": "badVersionResponse=False; badKindResponse=False; sessionsAccepted=0",
+      "details": {
+        "badVersion": {
+          "gotResponse": false,
+          "bytes": 0,
+          "elapsedMs": 501,
+          "errorType": "TimedOut"
+        },
+        "badKind": {
+          "gotResponse": false,
+          "bytes": 0,
+          "elapsedMs": 514,
+          "errorType": "TimedOut"
+        },
+        "stats": {
+          "rxDatagrams": 4,
+          "rxBytes": 154,
+          "txDatagrams": 0,
+          "txBytes": 0,
+          "txFailures": 0,
+          "receiveSocketErrors": 0,
+          "activeSessions": 0,
+          "pendingSessions": 0,
+          "peakActiveSessions": 0,
+          "peakPendingSessions": 0,
+          "queuedDatagrams": 0,
+          "queuedBytes": 0,
+          "outboundQueuedDatagrams": 0,
+          "outboundQueuedBytes": 0,
+          "outboundBackpressureEvents": 0,
+          "outboundDiscardedClosedDatagrams": 0,
+          "outboundDiscardedClosedBytes": 0,
+          "outboundRejectedCanceledDatagrams": 0,
+          "sessionsAccepted": 0,
+          "sessionsCompleted": 0,
+          "sessionsFaulted": 0,
+          "sessionsCancelled": 0,
+          "sessionsForcedClosed": 0,
+          "pendingExpirations": 0,
+          "handshakeRetryResponses": 0,
+          "handshakeAcceptResponses": 0,
+          "handshakeAcceptRetransmits": 0,
+          "handshakeResponseFailures": 0,
+          "handshakeProtocolViolations": 0,
+          "handshakeProcessorErrors": 0,
+          "droppedTooShort": 2,
+          "droppedBadMagic": 0,
+          "droppedBadVersion": 1,
+          "droppedBadKind": 1,
+          "droppedBadDirection": 0,
+          "droppedBadLength": 0,
+          "droppedMalformed": 0,
+          "droppedForeignSession": 0,
+          "droppedWrongDirection": 0,
+          "droppedDuplicateSession": 0,
+          "droppedActiveLimit": 0,
+          "droppedPendingLimit": 0,
+          "droppedPendingExpired": 0,
+          "droppedHandshake": 0,
+          "droppedHandshakeRejected": 0,
+          "droppedQueueFullPackets": 0,
+          "droppedQueueFullBytes": 0,
+          "droppedClosed": 0,
+          "udpIoMode": "managed",
+          "udpGsoEnabled": false,
+          "udpGroEnabled": false,
+          "udpRecvmmsgCalls": 0,
+          "udpSendmmsgCalls": 0,
+          "udpGsoSendmsgCalls": 0,
+          "udpGroDatagrams": 0,
+          "udpTruncatedDatagrams": 0,
+          "udpOffloadFallbacks": 0
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.StreamCore/HandshakePublicTypes.cs:96-158",
+        "src/Lingran.StreamCore/HandshakePublicTypes.cs:118-125",
+        "src/Lingran.StreamCore.Carrier/StreamCoreUdpDemux.cs:372-435",
+        "docs/en/protocols.md:26"
+      ]
+    },
+    {
+      "id": "SEC-UDP-03",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Hello carrying a forged 16-byte cookie is silently dropped",
+      "expected": "No reply; SessionsAccepted=0; zero session callbacks",
+      "status": "pass",
+      "observed": "forgedCookieResponse=False; sessionsAccepted=0; sessionCallbacks=0",
+      "details": {
+        "forged": {
+          "gotResponse": false,
+          "bytes": 0,
+          "elapsedMs": 500,
+          "errorType": "TimedOut"
+        },
+        "stats": {
+          "rxDatagrams": 5,
+          "rxBytes": 226,
+          "txDatagrams": 0,
+          "txBytes": 0,
+          "txFailures": 0,
+          "receiveSocketErrors": 0,
+          "activeSessions": 0,
+          "pendingSessions": 0,
+          "peakActiveSessions": 0,
+          "peakPendingSessions": 0,
+          "queuedDatagrams": 0,
+          "queuedBytes": 0,
+          "outboundQueuedDatagrams": 0,
+          "outboundQueuedBytes": 0,
+          "outboundBackpressureEvents": 0,
+          "outboundDiscardedClosedDatagrams": 0,
+          "outboundDiscardedClosedBytes": 0,
+          "outboundRejectedCanceledDatagrams": 0,
+          "sessionsAccepted": 0,
+          "sessionsCompleted": 0,
+          "sessionsFaulted": 0,
+          "sessionsCancelled": 0,
+          "sessionsForcedClosed": 0,
+          "pendingExpirations": 0,
+          "handshakeRetryResponses": 0,
+          "handshakeAcceptResponses": 0,
+          "handshakeAcceptRetransmits": 0,
+          "handshakeResponseFailures": 0,
+          "handshakeProtocolViolations": 0,
+          "handshakeProcessorErrors": 0,
+          "droppedTooShort": 2,
+          "droppedBadMagic": 0,
+          "droppedBadVersion": 1,
+          "droppedBadKind": 1,
+          "droppedBadDirection": 0,
+          "droppedBadLength": 0,
+          "droppedMalformed": 0,
+          "droppedForeignSession": 0,
+          "droppedWrongDirection": 0,
+          "droppedDuplicateSession": 0,
+          "droppedActiveLimit": 0,
+          "droppedPendingLimit": 0,
+          "droppedPendingExpired": 0,
+          "droppedHandshake": 1,
+          "droppedHandshakeRejected": 0,
+          "droppedQueueFullPackets": 0,
+          "droppedQueueFullBytes": 0,
+          "droppedClosed": 0,
+          "udpIoMode": "managed",
+          "udpGsoEnabled": false,
+          "udpGroEnabled": false,
+          "udpRecvmmsgCalls": 0,
+          "udpSendmmsgCalls": 0,
+          "udpGsoSendmsgCalls": 0,
+          "udpGroDatagrams": 0,
+          "udpTruncatedDatagrams": 0,
+          "udpOffloadFallbacks": 0
+        },
+        "sessionCallbacks": 0
+      },
+      "evidenceRefs": [
+        "src/Lingran.StreamCore/HandshakePublicTypes.cs:96-158",
+        "src/Lingran.StreamCore/HandshakePublicTypes.cs:118-125",
+        "src/Lingran.StreamCore.Carrier/StreamCoreUdpDemux.cs:372-435",
+        "docs/en/protocols.md:26"
+      ]
+    },
+    {
+      "id": "OBS-UDP-01",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "passive-dpi",
+      "gate": "observation",
+      "title": "Pre-cookie StreamCore Hello elicits a plaintext 56-byte TS Retry before any TLS bytes",
+      "expected": "56-byte reply with TS 0x02 magic, kind 0x31, responder direction, 16-byte cookie",
+      "status": "pass",
+      "observed": "replyBytes=56; plaintextTSRetry=True; headerHex=545302318a3f5963704315f18867b0f85bd0be6f01001000",
+      "details": {
+        "requestBytes": 56,
+        "responseBytes": 56,
+        "first24Hex": "545302318a3f5963704315f18867b0f85bd0be6f01001000",
+        "isRetry": true,
+        "cookieHex": "4957cc2bf628d42027ad6529013e5aa4"
+      },
+      "evidenceRefs": [
+        "src/Lingran.StreamCore/HandshakePublicTypes.cs:96-158",
+        "src/Lingran.StreamCore/HandshakePublicTypes.cs:118-125",
+        "src/Lingran.StreamCore.Carrier/StreamCoreUdpDemux.cs:372-435",
+        "docs/en/protocols.md:26"
+      ],
+      "note": "Passive DPI can match TS 0x02 / kind 0x31 in the first four bytes of a 56-byte UDP datagram; no TLS record precedes this reply."
+    },
+    {
+      "id": "OBS-UDP-02",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "passive-dpi",
+      "gate": "observation",
+      "title": "Valid-cookie Hello elicits a plaintext 88-byte TS Accept and creates a session before TLS",
+      "expected": "56-byte Retry then 88-byte Accept (TS 0x02 kind 0x32); SessionsAccepted\u003E=1, session callback fired",
+      "status": "pass",
+      "observed": "retry=56B; accept=88B; plaintextTSAccept=True; sessionsAccepted=1; sessionCallbacks=1",
+      "details": {
+        "retryBytes": 56,
+        "acceptBytes": 88,
+        "first24Hex": "54530232f32c8c74e4806e539cefd29507c1667d01003000",
+        "nonceEcho": true,
+        "cookieEcho": true,
+        "sessionsAccepted": 1,
+        "handshakeRetryResponses": 2,
+        "handshakeAcceptResponses": 1,
+        "sessionCallbacks": 1
+      },
+      "evidenceRefs": [
+        "src/Lingran.StreamCore/HandshakePublicTypes.cs:96-158",
+        "src/Lingran.StreamCore/HandshakePublicTypes.cs:118-125",
+        "src/Lingran.StreamCore.Carrier/StreamCoreUdpDemux.cs:372-435",
+        "docs/en/protocols.md:26"
+      ],
+      "note": "DPI observes an extra plaintext admission round trip and the TS 0x02/0x32 magic before any TLS handshake. Later data may be TLS, but the admission layer is not QUIC/HTTP3-shaped."
+    },
+    {
+      "id": "OBS-UDP-03",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "active-probe",
+      "gate": "observation",
+      "title": "A TLS ClientHello-shaped UDP datagram to the StreamCore port receives no QUIC/HTTP3 or DTLS response",
+      "expected": "No response (not a QUIC Version Negotiation/Retry or HTTP/3 ServerHello)",
+      "status": "pass",
+      "observed": "tlsClientHelloDatagram=523B; gotResponse=False; receivedBytes=0; errorType=TimedOut",
+      "details": {
+        "sentBytes": 523,
+        "result": {
+          "gotResponse": false,
+          "bytes": 0,
+          "elapsedMs": 714,
+          "errorType": "TimedOut"
+        },
+        "receiveSocketErrors": 0,
+        "rxDatagrams": 9
+      },
+      "evidenceRefs": [
+        "docs/en/protocols.md:62-64",
+        "src/Lingran.StreamCore/HandshakePublicTypes.cs:104-108"
+      ],
+      "note": "StreamCore is TLS-over-UDP with its own plaintext pre-TLS admission, not QUIC/HTTP3: a QUIC endpoint would answer Version Negotiation or drop without magic; here no encrypted QUIC shape exists."
+    },
+    {
+      "id": "PAR-UDP-01",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "cover-parity",
+      "gate": "parity",
+      "title": "UDP transport appearance matches an encrypted QUIC/HTTP3 or DTLS endpoint for an unauth Chan probe",
+      "expected": "No plaintext magic bytes or extra admission round trip before cryptographic handshake",
+      "status": "fail",
+      "observed": "plaintext TS 0x02 Retry/control handshake is observable on the UDP port; no QUIC version negotiation or TLS/DTLS record before it (gotResponse=True)",
+      "details": {
+        "expected": "encrypted-first handshake",
+        "observed": "TS magic \u002B 56-byte plaintext Retry (see OBS-UDP-01/02)",
+        "gotResponse": true
+      },
+      "evidenceRefs": [
+        "docs/en/protocols.md:26,52,62-64"
+      ],
+      "note": "GAP (known, architecture-level): StreamCore native UDP/ICMP datagrams carry plaintext LRUD magic; the StreamCore UDP session begins with plaintext TS handshake before TLS. This test gate is expected to fail until the UDP carrier is wrapped in an indistinguishable transport (e.g. QUIC/HTTP3-style) or moved behind an existing encrypted channel."
+    },
+    {
+      "id": "PAR-UDP-02",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "cover-parity",
+      "gate": "parity",
+      "title": "Valid-cookie UDP handshake requires no extra plaintext control round trip beyond the encrypted transport",
+      "expected": "One indistinguishable handshake exchange with no plaintext TS Accept frame",
+      "status": "fail",
+      "observed": "retry=56B; accept=88B; plaintextTSAccept=True",
+      "details": {
+        "retryBytes": 56,
+        "acceptBytes": 88,
+        "acceptFirst8Hex": "54530232916f214e",
+        "hasPlaintextAccept": true
+      },
+      "evidenceRefs": [
+        "docs/en/protocols.md:26,52,62-64",
+        "src/Lingran.StreamCore.Carrier/StreamCoreUdpDemux.cs:372-435"
+      ],
+      "note": "GAP (known, architecture-level): two plaintext TS control datagrams (Hello -\u003E Retry -\u003E Hello\u002Bcookie -\u003E Accept) precede the TLS layer."
+    },
+    {
+      "id": "SEC-UDP-04",
+      "carrier": "StreamCore",
+      "transport": "UDP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Native LRUD datagram with unknown association reaches the native matcher but produces no reply and no StreamCore session",
+      "expected": "NativeDatagramMatcher recognizes LRUD magic; no reply (unknown association); SessionsAccepted=0",
+      "status": "pass",
+      "observed": "nativeMatcherCallsDelta=1; reply=False; sessionsAcceptedDelta=0",
+      "details": {
+        "datagramBytes": 32,
+        "nativeMatcherCallsDelta": 1,
+        "replyBytes": 0,
+        "errorType": "TimedOut",
+        "sessionsAcceptedDelta": 0
+      },
+      "evidenceRefs": [
+        "src/Lingran.Exit/UdpAssociationProtocol.cs:100-110,379",
+        "src/Lingran.ServerHost/StreamCoreServerHost.cs:357-373"
+      ],
+      "note": "Harness wires the real UdpAssociationProtocol.HasDatagramMagic matcher to a counting handler; the full exit association service is not started. Plaintext LRUD magic appears before any AEAD check."
+    },
+    {
+      "id": "OBS-FTCP-01",
+      "carrier": "FastTCP",
+      "transport": "TCP",
+      "category": "active-probe",
+      "gate": "observation",
+      "title": "FastTCP SYN-ACK uses standard OS-shaped SYN options with no custom admission option",
+      "expected": "SYN\u002BACK, ack=client ISN\u002B1, option kinds subset {NOP,MSS,WS,SACK,TS}, IP TTL 64, IPv4 ID 0, DF set",
+      "status": "pass",
+      "observed": "Linux and Windows templates captured; see details (TTL=64, IP ID=0, DF set, no unknown options)",
+      "details": {
+        "templates": {
+          "Linux": {
+            "flags": "Syn, Ack",
+            "tcpWindow": 43200,
+            "checksumValid": true,
+            "mss": 1440,
+            "windowScale": 9,
+            "sackPermitted": true,
+            "tcpOptionKinds": [
+              2,
+              4,
+              3
+            ],
+            "tcpOptionsHex": "020405a00402030309010101",
+            "ipVersionIhlHex": "45",
+            "ipTtl": 64,
+            "ipIdentification": 0,
+            "ipFlagsFragmentHex": "4000",
+            "ipDontFragment": true,
+            "totalBytes": 52
+          },
+          "Windows": {
+            "flags": "Syn, Ack",
+            "tcpWindow": 65535,
+            "checksumValid": true,
+            "mss": 1460,
+            "windowScale": 8,
+            "sackPermitted": true,
+            "tcpOptionKinds": [
+              2,
+              4,
+              3
+            ],
+            "tcpOptionsHex": "020405b40402030308010101",
+            "ipVersionIhlHex": "45",
+            "ipTtl": 64,
+            "ipIdentification": 0,
+            "ipFlagsFragmentHex": "4000",
+            "ipDontFragment": true,
+            "totalBytes": 52
+          }
+        }
+      },
+      "evidenceRefs": [
+        "src/Lingran.FastTcp/Appearance/FastTcpAppearancePublicProfile.cs:6-68",
+        "src/Lingran.FastTcp/Appearance/FastTcpAppearanceOsProfile.cs:1-23",
+        "src/Lingran.FastTcp/FastTcpPacketCodec.cs:620-647",
+        "src/Lingran.FastTcp/FastTcpPacketCodec.cs:676-724"
+      ],
+      "note": "These OS-shaped template values are static/synthetic; user-space TCP timing and congestion fingerprint were not measured."
+    },
+    {
+      "id": "SEC-FTCP-01",
+      "carrier": "FastTCP",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "ACK-bearing payload for an unknown flow gets RST and creates no session",
+      "expected": "One RST packet; zero accepted sessions",
+      "status": "pass",
+      "observed": "replies=1; rst=True; acceptedSessions=0",
+      "details": {
+        "replies": 1,
+        "rst": true,
+        "unknownResets": 1,
+        "acceptedSessions": 0
+      },
+      "evidenceRefs": [
+        "tests/Lingran.FastTcp.Tests/FastTcpAppearanceActiveProbeTests.cs:492-502",
+        "src/Lingran.FastTcp/Appearance/FastTcpAppearanceServer.cs:14-60"
+      ]
+    },
+    {
+      "id": "PAR-FTCP-01",
+      "carrier": "FastTCP",
+      "transport": "TCP",
+      "category": "cover-parity",
+      "gate": "parity",
+      "title": "Unauthenticated TLS/HTTP2 flow through FastTCP appearance engine reaches the real Kestrel cover byte-for-byte",
+      "expected": "TLS validation succeeds; HTTP/2 GET / status 200 with same body hash as direct cover; zero tunnel sessions",
+      "status": "pass",
+      "observed": "flow status=200 outcome=completed body=4931B sameHash=True; coverBackendConnections=1; acceptedSessions=0",
+      "details": {
+        "directStatus": "200",
+        "directTls": "TLS1.2 fallback host",
+        "flow": {
+          "outcome": "completed",
+          "status": "200",
+          "bodyLength": 4931,
+          "bodySha256": "360a06af752fbf49b9973807c4f9eeacad9efa7845e728c63b67b710e0f133de",
+          "containsCoverMarker": true,
+          "frameTypes": [
+            "4:0",
+            "8:0",
+            "4:0",
+            "1:1",
+            "0:1",
+            "0:1"
+          ]
+        },
+        "segmentsWritten": 6,
+        "coverBackendConnections": 1,
+        "coverBackendResponses": 0,
+        "acceptedSessions": 0
+      },
+      "evidenceRefs": [
+        "src/Lingran.FastTcp/Appearance/FastTcpAppearancePublicProfile.cs:6-12",
+        "tests/Lingran.FastTcp.Tests/FastTcpAppearanceRealCoverTests.cs:132-153"
+      ]
+    },
+    {
+      "id": "SEC-FTCP-02",
+      "carrier": "FastTCP",
+      "transport": "TCP",
+      "category": "negative-control",
+      "gate": "security",
+      "title": "Wrong-key TLS-record-shaped payload is relayed to the cover backend and creates no accepted tunnel session",
+      "expected": "CoverBackendConnections increases; AcceptedSessions=0; BootstrapTokensAccepted=0",
+      "status": "pass",
+      "observed": "coverBackendConnections=1; acceptedSessions=0; bootstrapTokensAccepted=0",
+      "details": {
+        "fakeRecordBytes": 53,
+        "coverBackendConnections": 1,
+        "acceptedSessions": 0,
+        "bootstrapTokensAccepted": 0,
+        "segmentsWritten": 1
+      },
+      "evidenceRefs": [
+        "src/Lingran.FastTcp/Appearance/FastTcpAppearanceServer.cs:111-119",
+        "src/Lingran.FastTcp/Appearance/FastTcpTlsRecordLook.cs:20-27"
+      ]
+    }
+  ]
+}
