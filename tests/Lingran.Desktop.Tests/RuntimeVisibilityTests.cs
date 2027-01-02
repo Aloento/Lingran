@@ -252,7 +252,7 @@ public sealed class RuntimeVisibilityTests
     {
         using TempDirectory temp = new();
         const string credentialHandle = "LINGRAN_UI_FLUENT_OPTIONS_TEST_TOKEN";
-        string token = Ts1TokenFormat.Encode(SHA256.HashData(Encoding.UTF8.GetBytes("lingran-ui-fluent-options-test-seed")));
+        string token = LingranTokenFormat.Encode(SHA256.HashData(Encoding.UTF8.GetBytes("lingran-ui-fluent-options-test-seed")));
         string? previous = Environment.GetEnvironmentVariable(credentialHandle);
         Environment.SetEnvironmentVariable(credentialHandle, token);
         AppLocalizer text = new(AppLanguage.English);
@@ -566,7 +566,7 @@ public sealed class RuntimeVisibilityTests
             {
                 State = DesktopRuntimeState.Connected,
                 Revision = 3,
-                Carrier = new DesktopRuntimeCarrier { Name = "streamcore-v1", TlsVersion = "tls1.3" },
+                Carrier = new DesktopRuntimeCarrier { Name = "streamcore", TlsVersion = "tls1.3" },
                 LocalProxy = new DesktopRuntimeLocalProxy { Address = "127.0.0.1", Port = 7890 },
             });
             Assert.True(shell.IsRuntimeConnected);
@@ -610,7 +610,7 @@ public sealed class RuntimeVisibilityTests
 
     private static string BuildEnvironmentCredentialConfig(string credentialHandle) =>
         "{\"version\":1,\"localProxy\":{\"bind\":\"127.0.0.1\",\"port\":7890}," +
-        "\"nodes\":[{\"id\":\"edge-a\",\"name\":\"Edge A\",\"endpoint\":\"https://edge-a.example.com:8443/ts1\",\"serverName\":\"edge-a.example.com\"," +
+        "\"nodes\":[{\"id\":\"edge-a\",\"name\":\"Edge A\",\"endpoint\":\"https://edge-a.example.com:8443/lingran\",\"serverName\":\"edge-a.example.com\"," +
         "\"credential\":{\"kind\":\"environment\",\"name\":\"" + credentialHandle + "\"}}]," +
         "\"pools\":[{\"id\":\"primary\",\"members\":[\"edge-a\"],\"selector\":\"auto\"}],\"policy\":{\"defaultPool\":\"primary\"}}";
 }

@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/quick-start.md) · [Documentation index](index.md)
 
-This is the shortest working path: one exit server and one client using the default **StreamCoreV1 over UDP with T1/TLS-TCP fallback**. The server serves an HTTPS cover page on TCP 443 and accepts StreamCoreV1 on UDP 8443 plus T1 fallback on the same TCP 8443 port. The client opens a loopback HTTP/SOCKS5 proxy on `127.0.0.1:7890` and, in this example, only the numeric placeholder `203.0.113.10:443` is allowed through the exit. The same JSON and commands apply on Windows x64, Linux x64/arm64 and macOS x64/arm64; use `lingran.exe` / `Lingran.ServerHost.exe` on Windows and the names without `.exe` elsewhere.
+This is the shortest working path: one exit server and one client using the default **StreamCore over UDP with TLS-TCP fallback**. The server serves an HTTPS cover page on TCP 443 and accepts StreamCore on UDP 8443 plus TLS-TCP fallback on the same TCP 8443 port. The client opens a loopback HTTP/SOCKS5 proxy on `127.0.0.1:7890` and, in this example, only the numeric placeholder `203.0.113.10:443` is allowed through the exit. The same JSON and commands apply on Windows x64, Linux x64/arm64 and macOS x64/arm64; use `lingran.exe` / `Lingran.ServerHost.exe` on Windows and the names without `.exe` elsewhere.
 
 ## At a glance
 
@@ -20,7 +20,7 @@ This is the shortest working path: one exit server and one client using the defa
 - Get the portable archive for Windows x64, Linux x64/arm64 or macOS x64/arm64 from [Install and runtime requirements](install.md), or build the same layout with `packaging/release/build.py`. Every desktop archive contains `cli/`, `server/`, `desktop/`, `config/`, `licenses/`, `smoke.py`, `manifest.json`, `sbom.cdx.json` and `SHA256SUMS`. Run `python smoke.py` inside the extracted folder to verify the bundle; it uses temporary synthetic PKI and makes no external network request.
 - Linux archives need the system packages `libssl3t64` and `libnuma1` (Ubuntu 24.04 names). The matching app-local MsQuic files are already in each archive; do not replace them.
 - Have TLS files ready under `/etc/lingran/pki/` (Linux/macOS) or `C:\ProgramData\Lingran\pki\` (Windows): `ca.pem` (the CA bundle the client trusts), `server.pem` (leaf certificate for `edge.example.com`, with `subjectAltName=DNS:edge.example.com` and `extendedKeyUsage=serverAuth`), and `server-key.pem` (matching private key). A private CA is fine as long as `ca.pem` contains its root. This walkthrough uses `manualPem` and does not require ACME.
-- Open TCP 443, plus UDP 8443 and TCP 8443 on the server firewall if clients connect from another machine. UDP 8443 is the StreamCoreV1 primary; TCP 8443 is the default T1 fallback on the same port.
+- Open TCP 443, plus UDP 8443 and TCP 8443 on the server firewall if clients connect from another machine. UDP 8443 is the StreamCore primary; TCP 8443 is the default TLS-TCP fallback on the same port.
 
 ## Protect the TLS files
 
@@ -77,7 +77,7 @@ In an elevated PowerShell on Windows use `New-Item -ItemType Directory -Force C:
 
 The config validator requires every path to be absolute; edit these three paths if you use another directory. The `quicStream.tokenStoreDirectory` and the `token issue --store` path must be identical.
 
-`listeners` is the HTTPS cover on TCP 443; `quicStream` binds the StreamCoreV1 UDP listener on 8443 and, because `profile` defaults to `streamCoreV1` and `tcpFallback` defaults to `true`, the T1 TLS listener on TCP 8443 as well. `allow` is a numeric TCP allowlist and default-deny (here only the documentation placeholder `203.0.113.10:443`). There is no UDP exit.
+`listeners` is the HTTPS cover on TCP 443; `quicStream` binds the StreamCore UDP listener on 8443 and, because `profile` defaults to `streamCore` and `tcpFallback` defaults to `true`, the TLS-TCP listener on TCP 8443 as well. `allow` is a numeric TCP allowlist and default-deny (here only the documentation placeholder `203.0.113.10:443`). There is no UDP exit.
 
 ## 2. Issue a token and start the server
 
@@ -101,7 +101,7 @@ $env:LINGRAN_EDGE_A_TOKEN = '<paste-token>'
 .\server\Lingran.ServerHost.exe serve --config C:\ProgramData\Lingran\server.json --allow-external-certificate-files
 ```
 
-`token issue` creates the store directory if needed, prints the credential descriptor, and shows the plaintext token once; it cannot be recovered from the store later. Put the plaintext only in the client environment (or your secret manager), never in JSON. `--allow-external-certificate-files` is required for `manualPem` and `manualPfx`. Expected `check-config` lines include `check-config: accepted`, `carrier: StreamCoreV1`, a cover listener line for `0.0.0.0:443`, and the StreamCoreV1 configuration (`profile: streamCoreV1`, standard ALPN `h3`, TLS 1.3, fallback enabled). A warning that a private certificate chain is untrusted is expected. `serve` prints `serve: listening ...` and stays in the foreground until Ctrl+C.
+`token issue` creates the store directory if needed, prints the credential descriptor, and shows the plaintext token once; it cannot be recovered from the store later. Put the plaintext only in the client environment (or your secret manager), never in JSON. `--allow-external-certificate-files` is required for `manualPem` and `manualPfx`. Expected `check-config` lines include `check-config: accepted`, `carrier: StreamCore`, a cover listener line for `0.0.0.0:443`, and the StreamCore configuration (`profile: streamCore`, standard ALPN `h3`, TLS 1.3, fallback enabled). A warning that a private certificate chain is untrusted is expected. `serve` prints `serve: listening ...` and stays in the foreground until Ctrl+C.
 
 > If `check-config` reports `config.path_not_absolute`, fix the three paths in `server.json`. If it reports `host.quic_stream_credential_store_unavailable`, issue the token first and make sure `tokenStoreDirectory` points at that same absolute store directory. For permission failures, recheck the certificate/key ACL or mode. See [Troubleshooting](troubleshooting.md).
 
@@ -113,7 +113,7 @@ Open a second terminal in the same archive folder:
 cp config/client.example.json client.json
 ```
 
-Edit `client.json`: replace `edge.example.com` in `nodes[0].endpoint` with your server hostname; keep port **8443** (the shared StreamCoreV1 UDP/T1 TCP port, not the cover TCP port 443). If you connect by IP, add `"serverName": "edge.example.com"` to the node. Omitting `quicStream` uses the default `streamCoreV1` profile and `tcpFallback: true`; the template contains:
+Edit `client.json`: replace `edge.example.com` in `nodes[0].endpoint` with your server hostname; keep port **8443** (the shared StreamCore UDP/TLS-TCP TCP port, not the cover TCP port 443). If you connect by IP, add `"serverName": "edge.example.com"` to the node. Omitting `quicStream` uses the default `streamCore` profile and `tcpFallback: true`; the template contains:
 
 ```json
 {
@@ -140,7 +140,7 @@ With `LINGRAN_EDGE_A_TOKEN` set in the second terminal:
 ./cli/lingran run --config client.json --trust-root /etc/lingran/pki/ca.pem
 ```
 
-On Windows use `.\cli\lingran.exe` in place of `./cli/lingran` and `C:\ProgramData\Lingran\pki\ca.pem` for the trust root. Plain `check-config` validates the document without resolving credentials or binding sockets. `--check-secrets` resolves the environment token and composes the client host; it requires `--trust-root`. The trust-root file replaces platform trust for the QUIC connection and is never read from the config. `run` prints `run: listening on 127.0.0.1:7890` and `carrier: StreamCoreV1`; keep it in the foreground. StreamCoreV1 runs a real UDP readiness probe; if UDP fails or is lost, only new flows move to T1 on TCP 8443, and existing flows never migrate.
+On Windows use `.\cli\lingran.exe` in place of `./cli/lingran` and `C:\ProgramData\Lingran\pki\ca.pem` for the trust root. Plain `check-config` validates the document without resolving credentials or binding sockets. `--check-secrets` resolves the environment token and composes the client host; it requires `--trust-root`. The trust-root file replaces platform trust for the QUIC connection and is never read from the config. `run` prints `run: listening on 127.0.0.1:7890` and `carrier: StreamCore`; keep it in the foreground. StreamCore runs a real UDP readiness probe; if UDP fails or is lost, only new flows move to TLS-TCP on TCP 8443, and existing flows never migrate.
 
 ## 5. Send traffic through the proxy
 
@@ -158,7 +158,7 @@ Press Ctrl+C in each terminal. The client stops its listener and ServerHost stop
 
 ## Optional Desktop app
 
-Start `./desktop/Lingran.Desktop` (macOS/Linux) or `.\desktop\Lingran.Desktop.exe` (Windows) from a graphical session. Desktop supports the default StreamCoreV1 + T1 fallback host, direct `tlsTcpV1` and explicit `http3Exit` (optionally `u2Look`); see [Protocols and modes](protocols.md).
+Start `./desktop/Lingran.Desktop` (macOS/Linux) or `.\desktop\Lingran.Desktop.exe` (Windows) from a graphical session. Desktop supports the default StreamCore + TLS-TCP fallback host, direct `tlsTcp` and explicit `http3Exit` (optionally `u2Look`); see [Protocols and modes](protocols.md).
 
 ## Next steps
 

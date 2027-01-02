@@ -12,7 +12,7 @@ public sealed class FastTcpRawCliConfigTests
         JsonObject document = CliTestConfig.SingleNode();
         document["quicStream"] = new JsonObject
         {
-            ["profile"] = "streamCoreV1",
+            ["profile"] = "streamCore",
             ["tcpFallback"] = false,
             ["fastTcpRaw"] = new JsonObject
             {
@@ -37,7 +37,7 @@ public sealed class FastTcpRawCliConfigTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StandardError);
         Assert.Contains("check-config: accepted", result.StandardOutput);
-        Assert.Contains("carrier: StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore over FastTCP raw packet carrier (explicit; no TLS-TCP fallback)", result.StandardOutput);
     }
 
     [Fact]

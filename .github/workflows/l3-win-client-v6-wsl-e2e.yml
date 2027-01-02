@@ -2,7 +2,7 @@ name: Windows L3 dual-stack client host end-to-end (WSL2 Linux gateway)
 # privacy-scan: allow-file ip.public reason="Pins the Azure host-service reserved prefix 168.63.129.16/32 for the full-tunnel Windows E2E fixture; not a deployed endpoint"
 
 # Elevated windows-latest gate. Real Windows client Wintun + production L3TunHost + Windows client
-# TUN platform + MsQuic QUIC-L3/1 -> WSL2 Linux kernel gateway (netns + TUN + nftables NAT44/NAT66 + L3QuicServer)
+# TUN platform + MsQuic QUIC-L3 -> WSL2 Linux kernel gateway (netns + TUN + nftables NAT44/NAT66 + L3QuicServer)
 # -> Linux target namespace, dual-stack. The matrix runs both the target/denied split capture and production
 # CaptureConfiguration.FullTunnel (compact 0.0.0.0/0 + ::/0 Wintun defaults with explicit protected bypass routes
 # outside TUN and full route/rollback readback; the test pins Azure host-service 168.63.129.16/32 through the

@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Lingran.TunnelCore;
 
-/// <summary>Optional transport-health signal exposed by a carrier stream (for example the striped T1 stream).</summary>
+/// <summary>Optional transport-health signal exposed by a carrier stream (for example the striped TLS-TCP stream).</summary>
 public interface ITunnelCarrierHealth
 {
     /// <summary>Cumulative number of receiver-side ordered-delivery reorder stall episodes.</summary>
@@ -35,25 +35,25 @@ internal sealed record TunnelEffectiveWindowSettings(
 
 /// <summary>
 /// Optional sender-side effective flow-window tuning; defaults are unchanged (Off).
-/// LINGRAN_T1_EFFECTIVE_WINDOW_BYTES forces a fixed send window; LINGRAN_T1_ADAPTIVE_WINDOW=1 enables a BDP-based
-/// adaptive window (Fixed takes precedence). LINGRAN_T1_ADAPTIVE_WINDOW_FLOOR_BYTES and
-/// LINGRAN_T1_ADAPTIVE_WINDOW_START_BYTES set adaptive bounds (default 512 KiB).
-/// LINGRAN_T1_ADAPTIVE_WINDOW_HEADROOM_PERCENT (default 100, 0..1600) and
-/// LINGRAN_T1_ADAPTIVE_WINDOW_MIN_HEADROOM_BYTES (default 1 MiB, 0 disables the floor) bound temporary recovery headroom;
-/// LINGRAN_T1_ADAPTIVE_WINDOW_DEADBAND_PERCENT (default 15, 0..50) suppresses grow/shrink churn.
-/// LINGRAN_T1_AUTO_HB=1 with a valid LINGRAN_T1_INITIAL_PROBE_MBPS selects a fixed high-bandwidth window
-/// (24 MiB, or LINGRAN_T1_HB_WINDOW_BYTES) or the adaptive low-bandwidth window, unless a manual fixed/adaptive
+/// LINGRAN_TLS_TCP_EFFECTIVE_WINDOW_BYTES forces a fixed send window; LINGRAN_TLS_TCP_ADAPTIVE_WINDOW=1 enables a BDP-based
+/// adaptive window (Fixed takes precedence). LINGRAN_TLS_TCP_ADAPTIVE_WINDOW_FLOOR_BYTES and
+/// LINGRAN_TLS_TCP_ADAPTIVE_WINDOW_START_BYTES set adaptive bounds (default 512 KiB).
+/// LINGRAN_TLS_TCP_ADAPTIVE_WINDOW_HEADROOM_PERCENT (default 100, 0..1600) and
+/// LINGRAN_TLS_TCP_ADAPTIVE_WINDOW_MIN_HEADROOM_BYTES (default 1 MiB, 0 disables the floor) bound temporary recovery headroom;
+/// LINGRAN_TLS_TCP_ADAPTIVE_WINDOW_DEADBAND_PERCENT (default 15, 0..50) suppresses grow/shrink churn.
+/// LINGRAN_TLS_TCP_AUTO_HB=1 with a valid LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS selects a fixed high-bandwidth window
+/// (24 MiB, or LINGRAN_TLS_TCP_HB_WINDOW_BYTES) or the adaptive low-bandwidth window, unless a manual fixed/adaptive
 /// window setting is present.
 /// </summary>
 internal static class TunnelEffectiveWindowTuning
 {
-    internal const string FixedVariable = "LINGRAN_T1_EFFECTIVE_WINDOW_BYTES";
-    internal const string AdaptiveVariable = "LINGRAN_T1_ADAPTIVE_WINDOW";
-    internal const string FloorVariable = "LINGRAN_T1_ADAPTIVE_WINDOW_FLOOR_BYTES";
-    internal const string StartVariable = "LINGRAN_T1_ADAPTIVE_WINDOW_START_BYTES";
-    internal const string HeadroomPercentVariable = "LINGRAN_T1_ADAPTIVE_WINDOW_HEADROOM_PERCENT";
-    internal const string MinHeadroomVariable = "LINGRAN_T1_ADAPTIVE_WINDOW_MIN_HEADROOM_BYTES";
-    internal const string DeadbandVariable = "LINGRAN_T1_ADAPTIVE_WINDOW_DEADBAND_PERCENT";
+    internal const string FixedVariable = "LINGRAN_TLS_TCP_EFFECTIVE_WINDOW_BYTES";
+    internal const string AdaptiveVariable = "LINGRAN_TLS_TCP_ADAPTIVE_WINDOW";
+    internal const string FloorVariable = "LINGRAN_TLS_TCP_ADAPTIVE_WINDOW_FLOOR_BYTES";
+    internal const string StartVariable = "LINGRAN_TLS_TCP_ADAPTIVE_WINDOW_START_BYTES";
+    internal const string HeadroomPercentVariable = "LINGRAN_TLS_TCP_ADAPTIVE_WINDOW_HEADROOM_PERCENT";
+    internal const string MinHeadroomVariable = "LINGRAN_TLS_TCP_ADAPTIVE_WINDOW_MIN_HEADROOM_BYTES";
+    internal const string DeadbandVariable = "LINGRAN_TLS_TCP_ADAPTIVE_WINDOW_DEADBAND_PERCENT";
     internal const int DefaultFloorBytes = 512 * 1024;
     internal const int DefaultStartBytes = 512 * 1024;
     internal const int DefaultHeadroomPercent = 100;
@@ -72,7 +72,7 @@ internal static class TunnelEffectiveWindowTuning
         int forced = ParseBytes(environment(FixedVariable));
         if (forced > 0)
         {
-            if (log) Console.Error.WriteLine("t1-effective-window: mode=fixed bytes=" + forced.ToString(CultureInfo.InvariantCulture));
+            if (log) Console.Error.WriteLine("tls-tcp-effective-window: mode=fixed bytes=" + forced.ToString(CultureInfo.InvariantCulture));
             return TunnelEffectiveWindowSettings.Fixed(forced);
         }
         string? adaptiveValue = environment(AdaptiveVariable)?.Trim();
@@ -89,7 +89,7 @@ internal static class TunnelEffectiveWindowTuning
             int minHeadroom = ParseBytesAllowZero(environment(MinHeadroomVariable), DefaultMinHeadroomBytes);
             int deadband = ParseRange(environment(DeadbandVariable), 0, 50, DefaultDeadbandPercent);
             if (log)
-                Console.Error.WriteLine("t1-effective-window: mode=adaptive floor=" + floor.ToString(CultureInfo.InvariantCulture)
+                Console.Error.WriteLine("tls-tcp-effective-window: mode=adaptive floor=" + floor.ToString(CultureInfo.InvariantCulture)
                     + " start=" + start.ToString(CultureInfo.InvariantCulture) + " bdpMultiplier=2"
                     + " headroomPercent=" + headroomPercent.ToString(CultureInfo.InvariantCulture)
                     + " minHeadroom=" + minHeadroom.ToString(CultureInfo.InvariantCulture)
@@ -104,7 +104,7 @@ internal static class TunnelEffectiveWindowTuning
             if (auto.WindowMode == TunnelEffectiveWindowMode.Fixed)
             {
                 if (log)
-                    Console.Error.WriteLine("t1-effective-window: mode=fixed bytes=" + auto.FixedWindowBytes.ToString(CultureInfo.InvariantCulture) + " auto=high");
+                    Console.Error.WriteLine("tls-tcp-effective-window: mode=fixed bytes=" + auto.FixedWindowBytes.ToString(CultureInfo.InvariantCulture) + " auto=high");
                 return TunnelEffectiveWindowSettings.Fixed(auto.FixedWindowBytes);
             }
             if (floor <= 0) floor = DefaultFloorBytes;
@@ -113,7 +113,7 @@ internal static class TunnelEffectiveWindowTuning
             int minHeadroom = ParseBytesAllowZero(environment(MinHeadroomVariable), DefaultMinHeadroomBytes);
             int deadband = ParseRange(environment(DeadbandVariable), 0, 50, DefaultDeadbandPercent);
             if (log)
-                Console.Error.WriteLine("t1-effective-window: mode=adaptive floor=" + floor.ToString(CultureInfo.InvariantCulture)
+                Console.Error.WriteLine("tls-tcp-effective-window: mode=adaptive floor=" + floor.ToString(CultureInfo.InvariantCulture)
                     + " start=" + start.ToString(CultureInfo.InvariantCulture) + " bdpMultiplier=2"
                     + " headroomPercent=" + headroomPercent.ToString(CultureInfo.InvariantCulture)
                     + " minHeadroom=" + minHeadroom.ToString(CultureInfo.InvariantCulture)

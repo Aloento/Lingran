@@ -86,7 +86,7 @@ public sealed class FastTcpRawServerHostTests
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: coverPort), store, "127.0.0.1", rawPort, exitPort);
         JsonObject quic = document["quicStream"]!.AsObject();
-        quic["profile"] = "streamCoreV1";
+        quic["profile"] = "streamCore";
         quic["tcpFallback"] = false;
         quic["tlsBackend"] = "portable";
         quic["maxConcurrentFlows"] = 16;
@@ -364,7 +364,7 @@ public sealed class FastTcpRawServerHostTests
         };
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: 18443), store, "127.0.0.1", 4443, 443);
-        document["quicStream"]!["profile"] = "streamCoreV1";
+        document["quicStream"]!["profile"] = "streamCore";
         document["quicStream"]!["tcpFallback"] = true;
         ServerConfig config = HostConfigJson.Parse(document);
         var options = new ServerHostOptions { FastTcpBootstrap = bootstrap, FastTcpRaw = raw };
@@ -373,7 +373,7 @@ public sealed class FastTcpRawServerHostTests
         Assert.Contains(HostErrorCodes.FastTcpRawOptionsInvalid, fallbackConflict.Message, StringComparison.Ordinal);
         Assert.Contains("tcpFallback=false", fallbackConflict.Message, StringComparison.Ordinal);
 
-        ServerConfig nonStreamCore = config with { QuicStream = config.QuicStream! with { Profile = QuicStreamProfile.TlsTcpV1 } };
+        ServerConfig nonStreamCore = config with { QuicStream = config.QuicStream! with { Profile = QuicStreamProfile.TlsTcp } };
         ServerHostCreateResult created = await ServerHost.CreateAsync(nonStreamCore, options);
         Assert.False(created.Succeeded);
         Assert.Contains(created.Diagnostics, item => item.Code == HostErrorCodes.FastTcpRawOptionsInvalid);

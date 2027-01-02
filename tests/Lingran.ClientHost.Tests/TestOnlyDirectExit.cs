@@ -9,7 +9,7 @@ using Lingran.Nodes;
 namespace Lingran.ClientHost.Tests;
 
 /// <summary>
-/// In-process fake of the thin direct TCP-exit seam. It has no carrier, socket or TS1 runtime;
+/// In-process fake of the thin direct TCP-exit seam. It has no carrier, socket or Lingran runtime;
 /// it only records requests and echoes bytes through the Entry relay.
 /// </summary>
 internal sealed class TestOnlyDirectExit : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint

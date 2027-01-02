@@ -10,8 +10,8 @@ using Lingran.MsQuic.Hosting;
 namespace Lingran.L3.Quic;
 
 /// <summary>
-/// QUIC-L3/1 client session. The session owns one QUIC connection, TS1Q admission on stream 0,
-/// L3C/1 control on stream 4, and the RFC 9221 DATAGRAM packet pumps. When constructed with an
+/// QUIC-L3 client session. The session owns one QUIC connection, StreamCore admission on stream 0,
+/// L3C control on stream 4, and the RFC 9221 DATAGRAM packet pumps. When constructed with an
 /// <see cref="IL3TunDevice"/> it reads/writes complete IP packets from/to that device; otherwise
 /// callers use <see cref="TrySendIpPacket"/> and <see cref="ReceivedPackets"/> directly.
 /// </summary>
@@ -157,7 +157,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         }
     }
 
-    /// <summary>Connects, authenticates with TS1Q, negotiates the lease and activates bidirectional DATA.</summary>
+    /// <summary>Connects, authenticates with StreamCore admission, negotiates the lease and activates bidirectional DATA.</summary>
     /// <exception cref="L3QuicException">Security, authentication, capacity, protocol or tunnel failure.</exception>
     public async Task<L3LeaseSnapshot> StartAsync(CancellationToken cancellationToken = default)
     {
@@ -199,7 +199,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                 }
                 catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && !_lifetimeCts.IsCancellationRequested)
                 {
-                    throw new L3QuicException(L3QuicFailureKind.Timeout, "The QUIC-L3/1 handshake timed out.", exception);
+                    throw new L3QuicException(L3QuicFailureKind.Timeout, "The QUIC-L3 handshake timed out.", exception);
                 }
                 catch (MsQuicException exception) when (validator.Calls > 0 && validator.Accepted == 0)
                 {
@@ -253,11 +253,11 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                 }
                 catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && !_lifetimeCts.IsCancellationRequested)
                 {
-                    throw new L3QuicException(L3QuicFailureKind.Timeout, "The TS1Q admission exchange timed out.", exception);
+                    throw new L3QuicException(L3QuicFailureKind.Timeout, "The StreamCore admission exchange timed out.", exception);
                 }
                 catch (MsQuicHostProtocolException exception)
                 {
-                    throw new L3QuicException(L3QuicFailureKind.ProtocolViolation, "The TS1Q admission response was malformed.", exception);
+                    throw new L3QuicException(L3QuicFailureKind.ProtocolViolation, "The StreamCore admission response was malformed.", exception);
                 }
                 catch (MsQuicException exception)
                 {
@@ -349,7 +349,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            var failure = new L3QuicException(L3QuicFailureKind.ConnectionClosed, "The QUIC-L3/1 session failed to start.", exception);
+            var failure = new L3QuicException(L3QuicFailureKind.ConnectionClosed, "The QUIC-L3 session failed to start.", exception);
             await FailStartAsync(failure).ConfigureAwait(false);
             throw failure;
         }

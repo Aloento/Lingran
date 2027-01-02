@@ -57,10 +57,10 @@ internal static class ServerHostPlanBuilder
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                     "Raw FastTCP requires TLS 1.3-only listeners; TLS 1.2 compatibility is not permitted."));
             }
-            if (configuration.QuicStream is not { Profile: QuicStreamProfile.StreamCoreV1 })
+            if (configuration.QuicStream is not { Profile: QuicStreamProfile.StreamCore })
             {
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
-                    "Raw FastTCP requires quicStream.profile=streamCoreV1 so it can share the cover certificate, TS1Q admission and TCP exit policy."));
+                    "Raw FastTCP requires quicStream.profile=streamCore so it can share the cover certificate, StreamCore admission and TCP exit policy."));
             }
             if (options.FastTcpBootstrap is null)
             {
@@ -96,12 +96,12 @@ internal static class ServerHostPlanBuilder
             if (rawOptions.Port is int explicitRawPort && explicitRawPort == configuration.QuicStream.Port)
             {
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
-                    "fastTcpRaw.port must differ from quicStream.port so the raw FastTCP listener and the kernel UDP/T1 listeners stay separate."));
+                    "fastTcpRaw.port must differ from quicStream.port so the raw FastTCP listener and the kernel UDP/TLS-TCP listeners stay separate."));
             }
             if (configuration.QuicStream.TcpFallbackEnabled && rawOptions.Port is null)
             {
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
-                    "Raw FastTCP with quicStream.tcpFallback=true (three-tier StreamCoreV1 → FastTCP → T1) requires an explicit fastTcpRaw.port distinct from quicStream.port; legacy raw-only mode requires tcpFallback=false."));
+                    "Raw FastTCP with quicStream.tcpFallback=true (three-tier StreamCore → FastTCP → TLS-TCP) requires an explicit fastTcpRaw.port distinct from quicStream.port; legacy raw-only mode requires tcpFallback=false."));
             }
             if (options.UseEphemeralPortsForTesting)
             {

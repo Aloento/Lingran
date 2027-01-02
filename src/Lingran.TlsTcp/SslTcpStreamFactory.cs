@@ -5,7 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// Default T1 TLS backend using the platform <see cref="SslStream"/> with TLS 1.3 only and the standard HTTPS ALPN h2.
+/// Default TLS-TCP backend using the platform <see cref="SslStream"/> with TLS 1.3 only and the standard HTTPS ALPN h2.
 /// This requires a platform Schannel/OpenSSL that actually implements TLS 1.3 (for example Windows 11 /
 /// Server 2022+ or a modern OpenSSL); hosts that cannot negotiate TLS 1.3 fail closed here and can inject a
 /// portable TLS 1.3 factory instead. TLS 1.2 is never attempted.
@@ -33,7 +33,7 @@ public sealed class SslTcpStreamFactory : ITlsTcpStreamFactory
             };
             await ssl.AuthenticateAsClientAsync(authentication, cancellationToken).ConfigureAwait(false);
             if (ssl.SslProtocol != SslProtocols.Tls13)
-                throw new TlsTcpAuthenticationException("tls.version_rejected", "The T1 TLS peer did not negotiate TLS 1.3.");
+                throw new TlsTcpAuthenticationException("tls.version_rejected", "The TLS-TCP peer did not negotiate TLS 1.3.");
             if (ssl.NegotiatedApplicationProtocol != TlsTcpProtocol.ApplicationProtocol)
                 throw new TlsTcpAuthenticationException("tls.alpn_mismatch", $"The TLS-TCP peer did not negotiate ALPN {TlsTcpProtocol.Alpn}.");
             return ssl;
@@ -51,7 +51,7 @@ public sealed class SslTcpStreamFactory : ITlsTcpStreamFactory
         catch (AuthenticationException exception)
         {
             await ssl.DisposeAsync().ConfigureAwait(false);
-            throw new TlsTcpAuthenticationException("tls.handshake_failed", "The T1 TLS 1.3 client handshake failed.", exception);
+            throw new TlsTcpAuthenticationException("tls.handshake_failed", "The TLS-TCP client handshake failed.", exception);
         }
         catch
         {
@@ -79,7 +79,7 @@ public sealed class SslTcpStreamFactory : ITlsTcpStreamFactory
             };
             await ssl.AuthenticateAsServerAsync(authentication, cancellationToken).ConfigureAwait(false);
             if (ssl.SslProtocol != SslProtocols.Tls13)
-                throw new TlsTcpAuthenticationException("tls.version_rejected", "The T1 TLS peer did not negotiate TLS 1.3.");
+                throw new TlsTcpAuthenticationException("tls.version_rejected", "The TLS-TCP peer did not negotiate TLS 1.3.");
             if (ssl.NegotiatedApplicationProtocol != TlsTcpProtocol.ApplicationProtocol)
                 throw new TlsTcpAuthenticationException("tls.alpn_mismatch", $"The TLS-TCP peer did not negotiate ALPN {TlsTcpProtocol.Alpn}.");
             return ssl;
@@ -97,7 +97,7 @@ public sealed class SslTcpStreamFactory : ITlsTcpStreamFactory
         catch (AuthenticationException exception)
         {
             await ssl.DisposeAsync().ConfigureAwait(false);
-            throw new TlsTcpAuthenticationException("tls.handshake_failed", "The T1 TLS 1.3 server handshake failed.", exception);
+            throw new TlsTcpAuthenticationException("tls.handshake_failed", "The TLS-TCP server handshake failed.", exception);
         }
         catch
         {

@@ -49,7 +49,7 @@ public sealed class L3ReassemblyCounters
 }
 
 /// <summary>
-/// Bounded, deterministic, single-threaded reassembler for QUIC-L3/1 tunnel fragments. It never allocates from
+/// Bounded, deterministic, single-threaded reassembler for QUIC-L3 tunnel fragments. It never allocates from
 /// an untrusted total_length before Mtu, slot, and memory admission checks. It is not thread-safe: one instance
 /// belongs to one direction of one session. Time is supplied by the caller (monotonic, non-negative).
 /// </summary>

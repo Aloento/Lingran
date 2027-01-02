@@ -43,7 +43,7 @@ public enum L3IpPacketError
 }
 
 /// <summary>
-/// Minimal IP boundary validation for QUIC-L3/1. It deliberately does not parse or reset TCP/UDP,
+/// Minimal IP boundary validation for QUIC-L3. It deliberately does not parse or reset TCP/UDP,
 /// ICMP, IPv4 fragments, or IPv6 extension headers: those are forwarded unchanged to the kernel.
 /// </summary>
 public static class L3IpPacket

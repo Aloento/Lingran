@@ -15,7 +15,7 @@ internal sealed class L3QuicProtocolException : Exception
     internal ushort ErrorCode { get; }
 }
 
-/// <summary>Reads strict length-prefixed L3C/1 frames from one QUIC stream without losing pipelined bytes.</summary>
+/// <summary>Reads strict length-prefixed L3C frames from one QUIC stream without losing pipelined bytes.</summary>
 internal sealed class L3ControlFrameReader
 {
     private readonly MsQuicStream _stream;
@@ -35,9 +35,9 @@ internal sealed class L3ControlFrameReader
                 return message!;
             }
             if (error != L3ProtocolError.NeedMoreData)
-                throw new L3QuicProtocolException("Malformed L3C/1 control frame: " + error + ".");
+                throw new L3QuicProtocolException("Malformed L3C control frame: " + error + ".");
             if (_count == _buffer.Length)
-                throw new L3QuicProtocolException("L3C/1 control frame exceeded the maximum bounded frame size.");
+                throw new L3QuicProtocolException("L3C control frame exceeded the maximum bounded frame size.");
             int read;
             try
             {
@@ -48,7 +48,7 @@ internal sealed class L3ControlFrameReader
                 throw new L3QuicProtocolException("The control stream failed while reading a frame.", 0, exception);
             }
             if (read <= 0)
-                throw new L3QuicProtocolException("The control stream ended before a complete L3C/1 frame was received.");
+                throw new L3QuicProtocolException("The control stream ended before a complete L3C frame was received.");
             _count += read;
         }
     }

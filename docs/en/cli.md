@@ -42,9 +42,9 @@ Omitted flow fields stay unknown. The result is one of `block`, `reject` or `rou
 
 ### run
 
-Composes the configured client host, starts the loopback SOCKS5/HTTP CONNECT listener and waits for Ctrl+C. Default `streamCoreV1` uses StreamCoreV1 over UDP with same-port T1 fallback; SOCKS5 UDP ASSOCIATE is carried as native StreamCore datagrams only while StreamCore is active (T1, FastTCP raw and HTTP/3 fail closed for UDP, and switching away closes existing UDP associations); `tlsTcpV1` selects T1 directly; `http3Exit` selects the HTTP/3 cover profile. `--trust-root` is required (1–64 PEM CERTIFICATE blocks) and replaces platform trust for all `quicStream` carriers. `--l3 --l3-state-dir <dir>` is a separate explicit mode and requires an `l3` section plus `--trust-root`. `--system-dns` is a separate explicit opt-in that redirects the system resolver to a local forwarder; see below.
+Composes the configured client host, starts the loopback SOCKS5/HTTP CONNECT listener and waits for Ctrl+C. Default `streamCore` uses StreamCore over UDP with same-port TLS-TCP fallback; SOCKS5 UDP ASSOCIATE is carried as native StreamCore datagrams only while StreamCore is active (TLS-TCP, FastTCP raw and HTTP/3 fail closed for UDP, and switching away closes existing UDP associations); `tlsTcp` selects TLS-TCP directly; `http3Exit` selects the HTTP/3 cover profile. `--trust-root` is required (1–64 PEM CERTIFICATE blocks) and replaces platform trust for all `quicStream` carriers. `--l3 --l3-state-dir <dir>` is a separate explicit mode and requires an `l3` section plus `--trust-root`. `--system-dns` is a separate explicit opt-in that redirects the system resolver to a local forwarder; see below.
 
-StreamCoreV1 options: `--streamcore-rate-control fate|brutal|bbr` (default `fate`), `--streamcore-rate-mbps <n>` (only with `brutal`, `0 < n <= 100000`), and `--streamcore-udp-offload` (Linux GSO/GRO, default off; unsupported kernels fall back to the managed path). Requesting `--streamcore-udp-offload` on non-Linux or for a non-StreamCoreV1 profile is rejected. `--tls12-compatibility` is a ServerHost option and is rejected for QUIC.
+StreamCore options: `--streamcore-rate-control fate|brutal|bbr` (default `fate`), `--streamcore-rate-mbps <n>` (only with `brutal`, `0 < n <= 100000`), and `--streamcore-udp-offload` (Linux GSO/GRO, default off; unsupported kernels fall back to the managed path). Requesting `--streamcore-udp-offload` on non-Linux or for a non-StreamCore profile is rejected. `--tls12-compatibility` is a ServerHost option and is rejected for QUIC.
 
 ### system-proxy-restore and system-proxy-recover
 
@@ -72,16 +72,16 @@ Linux-only and never automatic. `status` is read-only. `apply --consent` require
 | `--facts <file>` | `simulate-policy` only. Strict synthetic flow-facts JSON. |
 | `--secret-file-root <dir>` | Owner-only directory containing file credential references (`kind: file`). |
 | `--check-secrets` | `check-config` only: resolve credentials and validate host composition; requires `--trust-root`. |
-| `--trust-root <file>` | PEM CERTIFICATE bundle (1–64 anchors) replacing platform trust for StreamCoreV1, T1/TLS-TCP and http3Exit; required by `run` and `check-config --check-secrets`. |
+| `--trust-root <file>` | PEM CERTIFICATE bundle (1–64 anchors) replacing platform trust for StreamCore, TLS-TCP and http3Exit; required by `run` and `check-config --check-secrets`. |
 | `--dns-trust-root <file>` | PEM CERTIFICATE bundle (1–64 anchors) for DoH/DoT DNS upstreams; required when custom DNS uses either encrypted upstream. |
 | `--system-dns` | `run` and `check-config` only: opt in to OS resolver takeover with a loopback DNS forwarder. Requires `--system-dns-state-dir` and custom encrypted or loopback DNS policy; `run` requires administrator rights. Conflicts with `--l3` and `--tun-*`. |
 | `--system-dns-state-dir <dir>` | Existing absolute, non-reparse directory for the takeover journal; required with `--system-dns` and for `system-dns-restore`/`system-dns-recover`. |
 | `--system-dns-interface <name>` | Windows target adapter; omitted selects the active IPv4 default-route adapter. Valid with `--system-dns` and the two maintenance commands. |
 | `--system-dns-service <name>` | macOS `networksetup` service name; required there. Valid with `--system-dns` and the two maintenance commands. |
 | `--rule-set-store <dir>` | Use the active bundle of an initialized local update store instead of embedded rule sets. Rejected with `tun` or `l3`. |
-| `--streamcore-rate-control <mode>` | `fate` (default), `brutal` or `bbr` for `streamCoreV1` flows. |
+| `--streamcore-rate-control <mode>` | `fate` (default), `brutal` or `bbr` for `streamCore` flows. |
 | `--streamcore-rate-mbps <n>` | Fixed send rate for `brutal` only; `0 < n <= 100000`. |
-| `--streamcore-udp-offload` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on owned StreamCoreV1 UDP sockets. Default off. |
+| `--streamcore-udp-offload` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on owned StreamCore UDP sockets. Default off. |
 | `--system-proxy-consent <os>` | `windows`, `linux-gnome` or `macos`; explicit per-run consent for managed OS proxy changes. |
 | `--system-proxy-app-data <dir>` | Existing absolute non-reparse directory for the system-proxy journal. |
 | `--system-proxy-service <name>` | macOS `networksetup` service name; valid only with `macos` consent. |
@@ -92,7 +92,7 @@ Linux-only and never automatic. `status` is read-only. `apply --consent` require
 | `--tun-state-dir <dir>` | Absolute, non-reparse directory for the exclusive TUN host lock and durable route journals. |
 | `--tun-create` | Create the Wintun adapter with the official Wintun driver; only valid with `--tun-adapter`. |
 | `--tun-wintun-dll <file>` | Absolute path to the official `wintun.dll`; without it only the DLL next to the executable is loaded. |
-| `--l3` | Explicit opt-in to the QUIC-L3/1 raw-IP TUN host for a config with an `l3` section. Requires `--l3-state-dir` and `--trust-root`; rejects `--tun-*`, `tun`, `systemProxy.enabled`, custom DNS and `--rule-set-store`. |
+| `--l3` | Explicit opt-in to the QUIC-L3 raw-IP TUN host for a config with an `l3` section. Requires `--l3-state-dir` and `--trust-root`; rejects `--tun-*`, `tun`, `systemProxy.enabled`, custom DNS and `--rule-set-store`. |
 | `--l3-state-dir <dir>` | Absolute, non-reparse state directory for the exclusive L3 TUN lock and route-transaction journal. |
 | `-h`, `--help` | Print help and exit 0. |
 
@@ -126,9 +126,9 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--secret-file-root <dir>` | Root directory for `SecretReference` of `kind: file`. |
 | `--tls12-compatibility` | Enable TLS 1.2 for legacy/test use; rejected when the document contains `quicStream` or `l3`. |
 | `--ephemeral-ports-for-testing` | Bind public listeners to unused test ports (testing only). |
-| `--streamcore-rate-control <mode>` | `fate` (default), `brutal` or `bbr`; explicit StreamCoreV1 pacing/congestion strategy. |
+| `--streamcore-rate-control <mode>` | `fate` (default), `brutal` or `bbr`; explicit StreamCore pacing/congestion strategy. |
 | `--streamcore-rate-mbps <n>` | Fixed send rate in Mbps for `brutal`; `0 < n <= 100000`. |
-| `--streamcore-udp-offload` | Opt in to Linux GSO/GRO on the shared StreamCoreV1 listener (default off). |
+| `--streamcore-udp-offload` | Opt in to Linux GSO/GRO on the shared StreamCore listener (default off). |
 | `--fasttcp-bootstrap-port <port>` | Optional explicit bootstrap target port; raw FastTCP auto-mounts it when omitted. |
 | `--fasttcp-bootstrap-key-env <name>` | Optional bootstrap HMAC key environment variable (base64/base64url/hex, at least 32 bytes). |
 | `--fasttcp-bootstrap-token-store <dir>` | Durable bearer-token directory shared with `token` (optional; explicit mode defaults to in-memory). |

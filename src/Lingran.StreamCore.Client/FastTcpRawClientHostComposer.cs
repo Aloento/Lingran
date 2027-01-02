@@ -104,7 +104,7 @@ public static class FastTcpRawClientHostComposer
             new StreamCoreClientOptions { TrustRoots = trustRoots });
         StreamCoreNodeBinding binding = validated[0];
         ClientHostNode node = plan.Nodes[0];
-        if (!secrets.TryGetCredential(node.Id, out Ts1Credential? credential) || credential is null)
+        if (!secrets.TryGetCredential(node.Id, out LingranCredential? credential) || credential is null)
             throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
                 "The raw FastTCP node credential is missing.");
         string bearer = credential.RevealToken();
@@ -121,7 +121,7 @@ public static class FastTcpRawClientHostComposer
             throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
                 "The raw FastTCP serverPort must be in 1..65535 when specified.");
         // Legacy raw-only configurations omit serverPort and share the node endpoint port. Three-tier
-        // configurations set an explicit port so raw FastTCP can coexist with the kernel T1 listener.
+        // configurations set an explicit port so raw FastTCP can coexist with the kernel TLS-TCP listener.
         int rawPort = raw.ServerPort ?? binding.Endpoint.Port;
         var serverEndPoint = new IPEndPoint(serverAddress, rawPort);
         string? winDivertFilter = raw.WinDivertFilter;

@@ -1,9 +1,9 @@
 namespace Lingran.Nodes;
 
 /// <summary>A node whose definition changed between two snapshots, with the JSON field names that differ.</summary>
-public sealed class Ts1ChangedNode
+public sealed class LingranChangedNode
 {
-    internal Ts1ChangedNode(Ts1Node before, Ts1Node after, IReadOnlyList<string> changedFields)
+    internal LingranChangedNode(LingranNode before, LingranNode after, IReadOnlyList<string> changedFields)
     {
         Before = before;
         After = after;
@@ -13,25 +13,25 @@ public sealed class Ts1ChangedNode
     /// <summary>The node identifier, equal in both versions.</summary>
     public string NodeId => Before.Id;
     /// <summary>The node as it was in the earlier snapshot.</summary>
-    public Ts1Node Before { get; }
+    public LingranNode Before { get; }
     /// <summary>The node as it is in the later snapshot.</summary>
-    public Ts1Node After { get; }
+    public LingranNode After { get; }
     /// <summary>Changed schema field names in fixed order: displayName, region, credentialId, endpoint, carriers.</summary>
     public IReadOnlyList<string> ChangedFields { get; }
 }
 
 /// <summary>Immutable content comparison between two snapshots. Notes, timestamps and sequence numbers are not content.</summary>
-public sealed class Ts1SnapshotComparison
+public sealed class LingranSnapshotComparison
 {
-    private static readonly IReadOnlyList<Ts1Node> NoNodes = Array.AsReadOnly(Array.Empty<Ts1Node>());
-    private static readonly IReadOnlyList<Ts1ChangedNode> NoChangedNodes = Array.AsReadOnly(Array.Empty<Ts1ChangedNode>());
+    private static readonly IReadOnlyList<LingranNode> NoNodes = Array.AsReadOnly(Array.Empty<LingranNode>());
+    private static readonly IReadOnlyList<LingranChangedNode> NoChangedNodes = Array.AsReadOnly(Array.Empty<LingranChangedNode>());
 
-    private Ts1SnapshotComparison(
-        Ts1Snapshot? before,
-        Ts1Snapshot after,
-        IReadOnlyList<Ts1Node> addedNodes,
-        IReadOnlyList<Ts1Node> removedNodes,
-        IReadOnlyList<Ts1ChangedNode> changedNodes,
+    private LingranSnapshotComparison(
+        LingranSnapshot? before,
+        LingranSnapshot after,
+        IReadOnlyList<LingranNode> addedNodes,
+        IReadOnlyList<LingranNode> removedNodes,
+        IReadOnlyList<LingranChangedNode> changedNodes,
         int unchangedNodeCount)
     {
         Before = before;
@@ -45,15 +45,15 @@ public sealed class Ts1SnapshotComparison
     }
 
     /// <summary>The earlier snapshot, or <see langword="null"/> when comparing against an empty baseline.</summary>
-    public Ts1Snapshot? Before { get; }
+    public LingranSnapshot? Before { get; }
     /// <summary>The later snapshot.</summary>
-    public Ts1Snapshot After { get; }
+    public LingranSnapshot After { get; }
     /// <summary>Nodes present only in <see cref="After"/> in manifest order.</summary>
-    public IReadOnlyList<Ts1Node> AddedNodes { get; }
+    public IReadOnlyList<LingranNode> AddedNodes { get; }
     /// <summary>Nodes present only in <see cref="Before"/> in manifest order.</summary>
-    public IReadOnlyList<Ts1Node> RemovedNodes { get; }
+    public IReadOnlyList<LingranNode> RemovedNodes { get; }
     /// <summary>Nodes present in both snapshots whose definitions differ, in earlier manifest order.</summary>
-    public IReadOnlyList<Ts1ChangedNode> ChangedNodes { get; }
+    public IReadOnlyList<LingranChangedNode> ChangedNodes { get; }
     /// <summary>Number of nodes whose complete definition is identical.</summary>
     public int UnchangedNodeCount { get; }
     /// <summary>Whether the optional policy binding differs (including its addition or removal).</summary>
@@ -62,32 +62,32 @@ public sealed class Ts1SnapshotComparison
     public bool HasChanges { get; }
 
     /// <summary>Computes a deterministic deep comparison. The same node identifier with different fields is a change, not a duplicate.</summary>
-    public static Ts1SnapshotComparison Compare(Ts1Snapshot? before, Ts1Snapshot after)
+    public static LingranSnapshotComparison Compare(LingranSnapshot? before, LingranSnapshot after)
     {
         ArgumentNullException.ThrowIfNull(after);
-        var earlier = new Dictionary<string, Ts1Node>(StringComparer.Ordinal);
-        var later = new Dictionary<string, Ts1Node>(StringComparer.Ordinal);
+        var earlier = new Dictionary<string, LingranNode>(StringComparer.Ordinal);
+        var later = new Dictionary<string, LingranNode>(StringComparer.Ordinal);
         if (before is not null)
         {
-            foreach (Ts1Node node in before.Manifest.Nodes) earlier.Add(node.Id, node);
+            foreach (LingranNode node in before.Manifest.Nodes) earlier.Add(node.Id, node);
         }
 
-        foreach (Ts1Node node in after.Manifest.Nodes) later.Add(node.Id, node);
+        foreach (LingranNode node in after.Manifest.Nodes) later.Add(node.Id, node);
 
-        var added = new List<Ts1Node>();
-        foreach (Ts1Node node in after.Manifest.Nodes)
+        var added = new List<LingranNode>();
+        foreach (LingranNode node in after.Manifest.Nodes)
         {
             if (!earlier.ContainsKey(node.Id)) added.Add(node);
         }
 
-        var removed = new List<Ts1Node>();
-        var changed = new List<Ts1ChangedNode>();
+        var removed = new List<LingranNode>();
+        var changed = new List<LingranChangedNode>();
         int unchanged = 0;
         if (before is not null)
         {
-            foreach (Ts1Node oldNode in before.Manifest.Nodes)
+            foreach (LingranNode oldNode in before.Manifest.Nodes)
             {
-                if (!later.TryGetValue(oldNode.Id, out Ts1Node? newNode))
+                if (!later.TryGetValue(oldNode.Id, out LingranNode? newNode))
                 {
                     removed.Add(oldNode);
                     continue;
@@ -99,11 +99,11 @@ public sealed class Ts1SnapshotComparison
                     continue;
                 }
 
-                changed.Add(new Ts1ChangedNode(oldNode, newNode, ChangedFields(oldNode, newNode)));
+                changed.Add(new LingranChangedNode(oldNode, newNode, ChangedFields(oldNode, newNode)));
             }
         }
 
-        return new Ts1SnapshotComparison(
+        return new LingranSnapshotComparison(
             before,
             after,
             added.Count == 0 ? NoNodes : Array.AsReadOnly(added.ToArray()),
@@ -112,7 +112,7 @@ public sealed class Ts1SnapshotComparison
             unchanged);
     }
 
-    private static IReadOnlyList<string> ChangedFields(Ts1Node before, Ts1Node after)
+    private static IReadOnlyList<string> ChangedFields(LingranNode before, LingranNode after)
     {
         var fields = new List<string>(5);
         if (!string.Equals(before.DisplayName, after.DisplayName, StringComparison.Ordinal)) fields.Add("displayName");
@@ -138,26 +138,26 @@ public sealed class Ts1SnapshotComparison
 }
 
 /// <summary>A non-persisted preview produced before a snapshot change is confirmed.</summary>
-public sealed class Ts1SnapshotPreview
+public sealed class LingranSnapshotPreview
 {
-    internal Ts1SnapshotPreview(Ts1Snapshot? baseSnapshot, Ts1Snapshot candidate, Guid storeIdentity)
+    internal LingranSnapshotPreview(LingranSnapshot? baseSnapshot, LingranSnapshot candidate, Guid storeIdentity)
     {
         BaseSnapshot = baseSnapshot;
         Candidate = candidate;
         StoreIdentity = storeIdentity;
-        Comparison = Ts1SnapshotComparison.Compare(baseSnapshot, candidate);
+        Comparison = LingranSnapshotComparison.Compare(baseSnapshot, candidate);
     }
 
     /// <summary>The current snapshot when proposed, or <see langword="null"/> if the store was empty.</summary>
-    public Ts1Snapshot? BaseSnapshot { get; }
-    /// <summary>The complete candidate snapshot that <see cref="Ts1SnapshotStore.ConfirmAsync"/> will write.</summary>
-    public Ts1Snapshot Candidate { get; }
+    public LingranSnapshot? BaseSnapshot { get; }
+    /// <summary>The complete candidate snapshot that <see cref="LingranSnapshotStore.ConfirmAsync"/> will write.</summary>
+    public LingranSnapshot Candidate { get; }
     /// <summary>The sequence of <see cref="BaseSnapshot"/> if one exists.</summary>
     public int? BaseSequence => BaseSnapshot?.Sequence;
     /// <summary>The sequence that will be assigned on confirmation.</summary>
     public int Sequence => Candidate.Sequence;
     /// <summary>Content changes from the captured base to the candidate.</summary>
-    public Ts1SnapshotComparison Comparison { get; }
+    public LingranSnapshotComparison Comparison { get; }
     /// <summary>Whether the candidate changes any node definition or policy binding relative to the captured base.</summary>
     public bool HasChanges => Comparison.HasChanges;
     /// <summary>The older sequence restored by this candidate, or <see langword="null"/> for a normal proposal.</summary>
@@ -168,15 +168,15 @@ public sealed class Ts1SnapshotPreview
 
     /// <inheritdoc />
     public override string ToString() =>
-        $"Ts1SnapshotPreview {{ BaseSequence = {BaseSequence?.ToString() ?? "(none)"}, Sequence = {Sequence}, HasChanges = {HasChanges} }}";
+        $"LingranSnapshotPreview {{ BaseSequence = {BaseSequence?.ToString() ?? "(none)"}, Sequence = {Sequence}, HasChanges = {HasChanges} }}";
 }
 
 /// <summary>Snapshot store operation failure with a fixed machine-readable code and no untrusted data in its message.</summary>
-public sealed class Ts1SnapshotException : Exception
+public sealed class LingranSnapshotException : Exception
 {
     /// <summary>Creates an exception with a code such as <c>not_found</c>, <c>corrupt</c>, <c>sequence_conflict</c> or <c>preview_mismatch</c>.</summary>
-    public Ts1SnapshotException(string code, Exception? innerException = null)
-        : base($"TS1 snapshot operation failed ({code}).", innerException)
+    public LingranSnapshotException(string code, Exception? innerException = null)
+        : base($"Lingran snapshot operation failed ({code}).", innerException)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(code);
         Code = code;

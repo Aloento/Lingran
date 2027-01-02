@@ -9,7 +9,7 @@ using Lingran.Tun.Primitives;
 namespace Lingran.L3.Hosts;
 
 /// <summary>
-/// macOS (Darwin) kernel gateway backend for QUIC-L3/1. Owns one utun interface (kernel-assigned or explicit),
+/// macOS (Darwin) kernel gateway backend for QUIC-L3. Owns one utun interface (kernel-assigned or explicit),
 /// one PF filter anchor plus derived NAT anchor hooked into pf.conf by a journaled reversible insertion, the pool
 /// routes, and the forwarding sysctls. Forwarding, NAT44/NAT66, stateful return plus related ICMP error translation,
 /// and all kernel ICMP generation are performed by the macOS kernel/PF. The single documented exception is the

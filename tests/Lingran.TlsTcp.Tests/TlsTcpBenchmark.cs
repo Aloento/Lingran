@@ -11,41 +11,41 @@ using ClientHostType = Lingran.ClientHost.ClientHost;
 namespace Lingran.TlsTcp.Tests;
 
 /// <summary>
-/// Env-gated T1 loopback benchmark: real ClientHost SOCKS5 ingress -> T1/TLS-TCP mux -> real TlsTcpServer ->
+/// Env-gated TLS-TCP loopback benchmark: real ClientHost SOCKS5 ingress -> TLS-TCP mux -> real TlsTcpServer ->
 /// SocketTcpExitConnector -> real TCP echo target. All peers live in this process, so CPU-s/GiB is the combined
 /// client + server + echo + harness CPU and excludes kernel network shaping (for example tc netem).
-/// Enable with LINGRAN_T1_BENCH=1; optional LINGRAN_T1_BENCH_MIB (total MiB, default 16),
-/// LINGRAN_T1_BENCH_WARMUP_MIB (default 2), LINGRAN_T1_BENCH_CHUNK_KIB (default 64),
-/// LINGRAN_T1_BENCH_FLOWS (concurrent SOCKS5 flows over one TLS/TCP mux session, default 1),
-/// LINGRAN_T1_BENCH_FLOW_WINDOW_KIB (default 4096) and LINGRAN_T1_BENCH_LABEL.
+/// Enable with LINGRAN_TLS_TCP_BENCH=1; optional LINGRAN_TLS_TCP_BENCH_MIB (total MiB, default 16),
+/// LINGRAN_TLS_TCP_BENCH_WARMUP_MIB (default 2), LINGRAN_TLS_TCP_BENCH_CHUNK_KIB (default 64),
+/// LINGRAN_TLS_TCP_BENCH_FLOWS (concurrent SOCKS5 flows over one TLS/TCP mux session, default 1),
+/// LINGRAN_TLS_TCP_BENCH_FLOW_WINDOW_KIB (default 4096) and LINGRAN_TLS_TCP_BENCH_LABEL.
 /// </summary>
 public sealed class TlsTcpBenchmark
 {
     [Fact]
-    public async Task T1_SOCKS5_real_TCP_echo_benchmark_env_gated()
+    public async Task TlsTcp_SOCKS5_real_TCP_echo_benchmark_env_gated()
     {
-        if (Environment.GetEnvironmentVariable("LINGRAN_T1_BENCH") != "1") return;
-        int totalMiB = EnvInt("LINGRAN_T1_BENCH_MIB", 16);
-        int warmupMiB = EnvInt("LINGRAN_T1_BENCH_WARMUP_MIB", 2);
-        int chunkKiB = EnvInt("LINGRAN_T1_BENCH_CHUNK_KIB", 64);
-        int flowWindowKiB = EnvInt("LINGRAN_T1_BENCH_FLOW_WINDOW_KIB", 4096);
-        int flows = EnvInt("LINGRAN_T1_BENCH_FLOWS", 1);
-        string label = Environment.GetEnvironmentVariable("LINGRAN_T1_BENCH_LABEL") ?? "t1-loopback";
+        if (Environment.GetEnvironmentVariable("LINGRAN_TLS_TCP_BENCH") != "1") return;
+        int totalMiB = EnvInt("LINGRAN_TLS_TCP_BENCH_MIB", 16);
+        int warmupMiB = EnvInt("LINGRAN_TLS_TCP_BENCH_WARMUP_MIB", 2);
+        int chunkKiB = EnvInt("LINGRAN_TLS_TCP_BENCH_CHUNK_KIB", 64);
+        int flowWindowKiB = EnvInt("LINGRAN_TLS_TCP_BENCH_FLOW_WINDOW_KIB", 4096);
+        int flows = EnvInt("LINGRAN_TLS_TCP_BENCH_FLOWS", 1);
+        string label = Environment.GetEnvironmentVariable("LINGRAN_TLS_TCP_BENCH_LABEL") ?? "tls-tcp-loopback";
         if (totalMiB < 1 || warmupMiB < 0 || warmupMiB >= totalMiB || chunkKiB < 4 || flowWindowKiB < 4 || flowWindowKiB > 16384 || flows < 1 || flows > 16)
-            throw new ArgumentException("Invalid LINGRAN_T1_BENCH parameters.");
+            throw new ArgumentException("Invalid LINGRAN_TLS_TCP_BENCH parameters.");
         int chunkBytes = chunkKiB * 1024;
         long warmupBytes = (long)warmupMiB * 1024 * 1024;
         long measuredBytes = (long)(totalMiB - warmupMiB) * 1024 * 1024;
         if (warmupBytes % flows != 0 || measuredBytes % flows != 0)
-            throw new ArgumentException("Warmup and measured bytes must divide evenly across LINGRAN_T1_BENCH_FLOWS.");
+            throw new ArgumentException("Warmup and measured bytes must divide evenly across LINGRAN_TLS_TCP_BENCH_FLOWS.");
         long warmupPerFlow = warmupBytes / flows;
         long measuredPerFlow = measuredBytes / flows;
         if (warmupPerFlow % chunkBytes != 0 || measuredPerFlow % chunkBytes != 0)
-            throw new ArgumentException("Per-flow warmup and measured bytes must be a multiple of LINGRAN_T1_BENCH_CHUNK_KIB.");
+            throw new ArgumentException("Per-flow warmup and measured bytes must be a multiple of LINGRAN_TLS_TCP_BENCH_CHUNK_KIB.");
         int warmupChunksPerFlow = (int)(warmupPerFlow / chunkBytes);
         int measuredChunksPerFlow = (int)(measuredPerFlow / chunkBytes);
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
-        IPAddress targetAddress = T1TestData.LocalNonLoopbackIPv4();
+        IPAddress targetAddress = TlsTcpTestData.LocalNonLoopbackIPv4();
         var echoListener = new TcpListener(targetAddress, 0);
         echoListener.Start();
         int echoPort = ((IPEndPoint)echoListener.LocalEndpoint).Port;
@@ -53,12 +53,12 @@ public sealed class TlsTcpBenchmark
         CancellationToken ct = cts.Token;
         Task echoTask = EchoLoopAsync(echoListener, ct);
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(
-            cert, T1TestData.RealStreamFactory, flowWindow: flowWindowKiB * 1024, connector: new SocketTcpExitConnector(), idleTimeout: TimeSpan.FromMinutes(5));
-        ClientHostNode node = T1TestData.Node(new IPEndPoint(IPAddress.Loopback, server.EndPoint.Port));
-        using ClientHostSecrets secrets = T1TestData.Secrets(server.Token);
-        TlsTcpClientOptions clientOptions = T1TestData.ClientOptions(cert, T1TestData.RealStreamFactory, flowWindow: flowWindowKiB * 1024);
+            cert, TlsTcpTestData.RealStreamFactory, flowWindow: flowWindowKiB * 1024, connector: new SocketTcpExitConnector(), idleTimeout: TimeSpan.FromMinutes(5));
+        ClientHostNode node = TlsTcpTestData.Node(new IPEndPoint(IPAddress.Loopback, server.EndPoint.Port));
+        using ClientHostSecrets secrets = TlsTcpTestData.Secrets(server.Token);
+        TlsTcpClientOptions clientOptions = TlsTcpTestData.ClientOptions(cert, TlsTcpTestData.RealStreamFactory, flowWindow: flowWindowKiB * 1024);
         await using ClientHostType host = TlsTcpClientHostComposer.CreateHost(
-            T1TestData.Plan(node), T1TestData.CompilePolicy(), secrets, clientOptions,
+            TlsTcpTestData.Plan(node), TlsTcpTestData.CompilePolicy(), secrets, clientOptions,
             new ClientHostOptions
             {
                 FlowEstablishTimeout = TimeSpan.FromSeconds(15),
@@ -109,7 +109,7 @@ public sealed class TlsTcpBenchmark
                         await stream.ReadExactlyAsync(check, ct);
                         FillChunk(expectedBuffer, chunkBytes, chunkIndex);
                         if (!check.AsSpan().SequenceEqual(expectedBuffer.AsSpan()))
-                            throw new InvalidDataException("T1 benchmark echo mismatch at chunk " + chunkIndex);
+                            throw new InvalidDataException("TLS-TCP benchmark echo mismatch at chunk " + chunkIndex);
                         if (measure && stamps!.TryDequeue(out long stamp))
                             latencies!.Add((Stopwatch.GetTimestamp() - stamp) * 1000.0 / Stopwatch.Frequency);
                     }
@@ -147,9 +147,9 @@ public sealed class TlsTcpBenchmark
             var report = new
             {
                 label,
-                surface = "T1/TLS-TCP",
-                path = "ClientHost SOCKS5 -> T1/TLS1.3 mux -> TlsTcpServer -> SocketTcpExitConnector -> local TCP echo",
-                tlsBackend = T1TestData.RealStreamFactory.GetType().Name,
+                surface = "TLS-TCP",
+                path = "ClientHost SOCKS5 -> TLS-TCP/TLS 1.3 mux -> TlsTcpServer -> SocketTcpExitConnector -> local TCP echo",
+                tlsBackend = TlsTcpTestData.RealStreamFactory.GetType().Name,
                 os = RuntimeInformation.OSDescription,
                 arch = RuntimeInformation.ProcessArchitecture.ToString(),
                 dotnet = RuntimeInformation.FrameworkDescription,
@@ -169,9 +169,9 @@ public sealed class TlsTcpBenchmark
                 exactBytes = true,
                 stats = server.Server.GetStats(),
             };
-            Console.WriteLine("T1BENCH_JSON:" + JsonSerializer.Serialize(report));
+            Console.WriteLine("TLS_TCP_BENCH_JSON:" + JsonSerializer.Serialize(report));
             TlsTcpServerStats stats = server.Server.GetStats();
-            Assert.True(stats.AcceptedSessions >= 1 && stats.FlowsOpened >= flows, "T1 session/flow was not opened for every benchmark flow.");
+            Assert.True(stats.AcceptedSessions >= 1 && stats.FlowsOpened >= flows, "TLS-TCP session/flow was not opened for every benchmark flow.");
             Assert.True(stats.BytesToExit >= warmupBytes + measuredBytes, "Exit bytes below payload.");
             Assert.True(stats.BytesToClient >= warmupBytes + measuredBytes, "Client bytes below payload.");
             Assert.True(sorted.Length == flows * measuredChunksPerFlow, "Missing latency samples.");

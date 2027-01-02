@@ -6,10 +6,10 @@ This page describes the security model, permissions and operational limits of Li
 
 ## Trust model
 
-- **Transport:** TLS 1.3 only for StreamCoreV1 (UDP), T1/TLS-TCP and QUIC-L3/1; 0-RTT is never offered or accepted. The client validates the server certificate against explicit trust roots (`--trust-root`), replacing platform trust. Encrypted DNS uses a separate `--dns-trust-root`.
-- **Profiles:** `streamCoreV1` (default), `tlsTcpV1` (direct T1), `http3Exit` (cover) and `fastTcpRaw` (explicit raw FastTCP) are the supported `quicStream` choices; Windows TUN and raw-IP QUIC-L3/1 are separate explicit choices. Unknown or unsupported profile names and fields fail validation. The only automatic carrier retry is StreamCoreV1 moving new flows to same-port T1 when UDP is unavailable or lost; existing flows and failed Opens are never replayed.
+- **Transport:** TLS 1.3 only for StreamCore (UDP), TLS-TCP and QUIC-L3; 0-RTT is never offered or accepted. The client validates the server certificate against explicit trust roots (`--trust-root`), replacing platform trust. Encrypted DNS uses a separate `--dns-trust-root`.
+- **Profiles:** `streamCore` (default), `tlsTcp` (direct TLS-TCP), `http3Exit` (cover) and `fastTcpRaw` (explicit raw FastTCP) are the supported `quicStream` choices; Windows TUN and raw-IP QUIC-L3 are separate explicit choices. Unknown or unsupported profile names and fields fail validation. The only automatic carrier retry is StreamCore moving new flows to same-port TLS-TCP when UDP is unavailable or lost; existing flows and failed Opens are never replayed.
 - **Admission:** the exit authenticates a bearer token and authorizes the numeric destination and port. Missing authentication is not a bypass. On cover requests, missing or invalid tokens are handled as ordinary cover traffic, not as an error page that reveals the tunnel.
-- **No open relay:** server allowlists default to deny and contain numeric CIDRs, not hostnames. TCP and UDP allowlists are independent. QUIC-L3/1 has its own allowlist with protocols and optional ports.
+- **No open relay:** server allowlists default to deny and contain numeric CIDRs, not hostnames. TCP and UDP allowlists are independent. QUIC-L3 has its own allowlist with protocols and optional ports.
 
 ## Secrets, certificates, and permissions
 
@@ -55,7 +55,7 @@ Issue a separate token per client or device so it can be revoked or rotated inde
 
 ## Limits
 
-Lingran does not ship a signed installer or complete general OS service management. It does not provide an OS-wide kill switch or Fake-IP. Optional system DNS takeover only redirects the system resolver to a loopback forwarder: DNS upstream traffic is direct rather than tunnelled, the proxy is not an OS-wide kill switch, and abrupt termination leaves a journal that must be recovered explicitly. System DNS management is unavailable where the platform tools, permissions or resolver layout cannot be safely controlled. Android and iOS clients load their configuration from app-private files. See [QUIC-L3/1 host](l3-host.md) and [Troubleshooting](troubleshooting.md) for platform-specific permissions and limits.
+Lingran does not ship a signed installer or complete general OS service management. It does not provide an OS-wide kill switch or Fake-IP. Optional system DNS takeover only redirects the system resolver to a loopback forwarder: DNS upstream traffic is direct rather than tunnelled, the proxy is not an OS-wide kill switch, and abrupt termination leaves a journal that must be recovered explicitly. System DNS management is unavailable where the platform tools, permissions or resolver layout cannot be safely controlled. Android and iOS clients load their configuration from app-private files. See [QUIC-L3 host](l3-host.md) and [Troubleshooting](troubleshooting.md) for platform-specific permissions and limits.
 
 ---
 

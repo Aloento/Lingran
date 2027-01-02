@@ -12,7 +12,7 @@ using Lingran.MsQuic.Hosting;
 namespace Lingran.L3.Quic;
 
 /// <summary>
-/// QUIC-L3/1 server endpoint: strict ALPN/TLS 1.3, TS1Q admission on stream 0, L3C/1 lease control
+/// QUIC-L3 server endpoint: strict ALPN/TLS 1.3, StreamCore admission on stream 0, L3C lease control
 /// on stream 4 and RFC 9221 datagrams carrying 16-byte L3 fragments. The server forwards complete inner IP
 /// packets to/from an <see cref="IL3TunDevice"/>: <see cref="StartAsync"/> uses <see cref="L3MemoryTun"/>
 /// and the internal <see cref="StartWithTunAsync"/> seam accepts another device for integration tests.
@@ -269,7 +269,7 @@ public sealed class L3QuicServer : IAsyncDisposable
         _expiryLoop = Task.Run(ExpiryLoopAsync);
     }
 
-    /// <summary>Starts a QUIC-L3/1 listener and its bounded session/TUN pumps.</summary>
+    /// <summary>Starts a QUIC-L3 listener and its bounded session/TUN pumps.</summary>
     public static Task<L3QuicServer> StartAsync(L3QuicServerOptions options, CancellationToken cancellationToken = default) =>
         StartCoreAsync(options, tun: null, leaseCleaner: null, cancellationToken);
 

@@ -41,7 +41,7 @@ public sealed class CliL3Tests
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("check-config: accepted", result.StandardOutput);
-        Assert.Contains("carrier: QUIC-L3/1", result.StandardOutput);
+        Assert.Contains("carrier: QUIC-L3", result.StandardOutput);
         Assert.Contains("l3: node=edge-a port=4433 capture=split routes=2 requestedMtu=1400", result.StandardOutput);
         Assert.Contains("l3-protection: dns_takeover=False dns_policy=system_untouched os_kill_switch=False fault_policy=blackhole_retain_tun_routes", result.StandardOutput);
         Assert.Equal("", result.StandardError);
@@ -69,7 +69,7 @@ public sealed class CliL3Tests
 
         CliHarnessResult optInPlain = await CliHarness.RunAsync(["check-config", "--config", plainPath]);
         Assert.Equal(0, optInPlain.ExitCode);
-        Assert.DoesNotContain("QUIC-L3/1", optInPlain.StandardOutput);
+        Assert.DoesNotContain("QUIC-L3", optInPlain.StandardOutput);
     }
 
     [Theory]
@@ -143,7 +143,7 @@ public sealed class CliL3Tests
         Assert.True(ok.ExitCode == 0, ok.StandardError);
         Assert.Contains("secrets: resolved", ok.StandardOutput);
         Assert.Contains("composition: accepted", ok.StandardOutput);
-        Assert.Contains("carrier: QUIC-L3/1", ok.StandardOutput);
+        Assert.Contains("carrier: QUIC-L3", ok.StandardOutput);
         Assert.Equal("", ok.StandardError);
         Assert.DoesNotContain(token, ok.AllOutput);
 

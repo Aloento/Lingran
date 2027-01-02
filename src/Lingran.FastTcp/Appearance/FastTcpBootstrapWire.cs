@@ -5,7 +5,7 @@ namespace Lingran.FastTcp.Appearance;
 /// <summary>
 /// Bootstrap credential carried as the first authenticated appearance payload. The short-lived Bearer token from
 /// the HTTPS bootstrap endpoint is sent once per flow (record-look wrapped like every StreamCore datagram) before
-/// the StreamCore TLS 1.3/TS1Q handshake. The frame is deliberately fixed-width and carries no custom TCP option.
+/// the StreamCore TLS 1.3/admission handshake. The frame is deliberately fixed-width and carries no custom TCP option.
 /// </summary>
 public static class FastTcpBootstrapWire
 {

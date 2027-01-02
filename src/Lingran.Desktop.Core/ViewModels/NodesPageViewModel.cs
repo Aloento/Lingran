@@ -10,20 +10,20 @@ using Lingran.Nodes;
 
 namespace Lingran.Desktop.Core.ViewModels;
 
-/// <summary>Read-only local snapshot browser plus strict, non-secret TS1 import preview.</summary>
+/// <summary>Read-only local snapshot browser plus strict, non-secret Lingran import preview.</summary>
 public sealed class NodesPageViewModel : PageViewModel
 {
     private readonly IClientSnapshotSource _source;
-    private readonly ITs1ImportPreviewService _previewService;
+    private readonly ILingranImportPreviewService _previewService;
     private readonly RuntimeSessionViewModel? _runtime;
-    private IReadOnlyList<Ts1Snapshot> _snapshots = Array.Empty<Ts1Snapshot>();
+    private IReadOnlyList<LingranSnapshot> _snapshots = Array.Empty<LingranSnapshot>();
     private bool _isLoading;
     private bool _hasLoaded;
     private string? _loadErrorCode;
     private SnapshotListItemViewModel? _selectedItem;
     private SnapshotDetailViewModel? _selectedDetail;
     private string _importText = string.Empty;
-    private Ts1ImportPreview? _preview;
+    private LingranImportPreview? _preview;
     private IReadOnlyList<NodeRowViewModel> _previewNodes = Array.Empty<NodeRowViewModel>();
     private bool _previewNoInput;
     private Task? _initialLoad;
@@ -32,7 +32,7 @@ public sealed class NodesPageViewModel : PageViewModel
     public NodesPageViewModel(
         AppLocalizer text,
         IClientSnapshotSource source,
-        ITs1ImportPreviewService previewService,
+        ILingranImportPreviewService previewService,
         RuntimeSessionViewModel? runtime = null,
         IUiDispatcher? dispatcher = null)
         : base(text)
@@ -49,7 +49,7 @@ public sealed class NodesPageViewModel : PageViewModel
         }
     }
 
-    /// <summary>Configured TS1 exits joined with real runtime observations; unmeasured values stay explicitly Unknown.</summary>
+    /// <summary>Configured exits joined with real runtime observations; unmeasured values stay explicitly Unknown.</summary>
     public IReadOnlyList<RuntimeNodeRowViewModel> RuntimeNodes
     {
         get
@@ -82,7 +82,7 @@ public sealed class NodesPageViewModel : PageViewModel
         }
     }
 
-    /// <summary>Heading for runtime-configured TS1 exits.</summary>
+    /// <summary>Heading for runtime-configured exits.</summary>
     public string RuntimeTitle => Text["nodes.runtime.title"];
 
     /// <summary>Explanation that module health and state come from the real session, not from local snapshots.</summary>
@@ -152,7 +152,7 @@ public sealed class NodesPageViewModel : PageViewModel
     /// <summary>Reloads the read-only snapshot source.</summary>
     public AsyncRelayCommand RefreshCommand { get; }
 
-    /// <summary>Parses the TS1 import editor without retaining credential material.</summary>
+    /// <summary>Parses the Lingran import editor without retaining credential material.</summary>
     public RelayCommand PreviewCommand { get; }
 
     /// <summary>Heading for the local snapshot card.</summary>
@@ -283,10 +283,10 @@ public sealed class NodesPageViewModel : PageViewModel
         _loadErrorCode = result.IsSuccess
             ? null
             : string.IsNullOrWhiteSpace(result.ErrorCode) ? "unexpected" : result.ErrorCode;
-        _snapshots = result.IsSuccess ? result.Snapshots : Array.Empty<Ts1Snapshot>();
+        _snapshots = result.IsSuccess ? result.Snapshots : Array.Empty<LingranSnapshot>();
 
         SnapshotItems.Clear();
-        foreach (Ts1Snapshot snapshot in _snapshots.OrderByDescending(static item => item.Sequence))
+        foreach (LingranSnapshot snapshot in _snapshots.OrderByDescending(static item => item.Sequence))
         {
             SnapshotItems.Add(new SnapshotListItemViewModel(snapshot, Text));
         }
@@ -303,7 +303,7 @@ public sealed class NodesPageViewModel : PageViewModel
         OnAllPropertiesChanged();
     }
 
-    /// <summary>Heading of the TS1 import-preview card.</summary>
+    /// <summary>Heading of the Lingran import-preview card.</summary>
     public string ImportTitle => Text["nodes.import.title"];
 
     /// <summary>Read-only, non-secret import-preview note.</summary>
@@ -365,7 +365,7 @@ public sealed class NodesPageViewModel : PageViewModel
 
     /// <summary>Whether the config-preview credential-disposal note is relevant.</summary>
     public bool ShowPreviewCredentialsNote => _preview is
-        { IsSuccess: true, Kind: Ts1ImportKind.Config, HiddenCredentialCount: > 0 };
+        { IsSuccess: true, Kind: LingranImportKind.Config, HiddenCredentialCount: > 0 };
 
     /// <summary>The credential-disposal note, when applicable.</summary>
     public string PreviewCredentialsNote => ShowPreviewCredentialsNote ? Text["nodes.import.credentialsNote"] : string.Empty;
@@ -391,14 +391,14 @@ public sealed class NodesPageViewModel : PageViewModel
             return;
         }
 
-        Ts1ImportPreview preview;
+        LingranImportPreview preview;
         try
         {
             preview = _previewService.Preview(_importText);
         }
         catch (Exception)
         {
-            preview = Ts1ImportPreview.Failure("unexpected", null);
+            preview = LingranImportPreview.Failure("unexpected", null);
         }
 
         _previewNoInput = false;
@@ -424,7 +424,7 @@ public sealed class NodesPageViewModel : PageViewModel
         }
     }
 
-    private string KindText(Ts1ImportKind? kind) => kind == Ts1ImportKind.Config
+    private string KindText(LingranImportKind? kind) => kind == LingranImportKind.Config
         ? Text["nodes.import.kind.config"]
         : Text["nodes.import.kind.manifest"];
 
@@ -469,7 +469,7 @@ public sealed class NodesPageViewModel : PageViewModel
 
 }
 
-/// <summary>One configured TS1 exit with localized, provenance-explicit runtime values.</summary>
+/// <summary>One configured Lingran exit with localized, provenance-explicit runtime values.</summary>
 public sealed record RuntimeNodeRowViewModel(
     string NodeId,
     string Name,

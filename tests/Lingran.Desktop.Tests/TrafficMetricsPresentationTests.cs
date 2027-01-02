@@ -185,7 +185,7 @@ internal static class TrafficTestFixtures
 {
     internal static DesktopRuntimeSnapshot ConnectedTrafficSnapshot(long revision = 1)
     {
-        var carrier = new DesktopRuntimeCarrier { Name = "streamcore-v1", TlsVersion = "tls1.3" };
+        var carrier = new DesktopRuntimeCarrier { Name = "streamcore", TlsVersion = "tls1.3" };
         return new DesktopRuntimeSnapshot
         {
             State = DesktopRuntimeState.Connected,

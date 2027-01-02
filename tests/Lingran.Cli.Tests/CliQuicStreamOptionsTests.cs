@@ -27,7 +27,7 @@ public sealed class CliQuicStreamOptionsTests
     public void Http3_cover_options_reject_missing_trust_roots_and_default_config_is_streamcore()
     {
         ClientQuicStreamConfig defaults = new();
-        Assert.Equal(QuicStreamProfile.StreamCoreV1, defaults.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCore, defaults.Profile);
         Assert.True(defaults.TcpFallbackEnabled);
         QuicStreamClientOptions options = CliCommandLine.CreateHttp3ExitClientOptions(defaults, []);
         Assert.Equal(QuicStreamProfile.Http3Exit, options.Profile);

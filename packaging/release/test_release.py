@@ -215,38 +215,37 @@ class ConvergedCarrierPackagingTests(unittest.TestCase):
                 self.assertNotIn(field, text, f"{item['source']} still carries removed field {field}")
             quic = document.get("quicStream")
             if quic is not None:
-                self.assertIn(quic.get("profile", "streamCoreV1"), ("streamCoreV1", "tlsTcpV1", "http3Exit"), item["source"])
+                self.assertIn(quic.get("profile", "streamCore"), ("streamCore", "tlsTcp", "http3Exit"), item["source"])
                 self.assertNotIn(quic.get("profile"), ("legacyV0", "thinQuic", "luc", "quicFec", "quicUdpFec"), item["source"])
 
     def test_smoke_and_release_index_use_current_carrier_names(self) -> None:
         for relative in ("packaging/release/smoke.py", "packaging/release/release_index.py",
                          "packaging/release/bundle-readme.template", "packaging/release/templates/server.example.json"):
             text = (REPO_ROOT / relative).read_text(encoding="utf-8")
-            self.assertNotIn("QUIC-STREAM/1", text, relative)
+            self.assertIn("streamcore", text.lower(), relative)
             for field in self.REMOVED_QUICSTREAM_FIELDS:
                 self.assertNotIn(field, text, f"{relative} still references removed field {field}")
-        self.assertIn("StreamCoreV1", (REPO_ROOT / "packaging/release/smoke.py").read_text(encoding="utf-8"))
-        self.assertIn("StreamCoreV1", (REPO_ROOT / "packaging/release/release_index.py").read_text(encoding="utf-8"))
-        self.assertIn("StreamCoreV1", (REPO_ROOT / "packaging/release/bundle-readme.template").read_text(encoding="utf-8"))
+        self.assertIn("StreamCore", (REPO_ROOT / "packaging/release/smoke.py").read_text(encoding="utf-8"))
+        self.assertIn("StreamCore", (REPO_ROOT / "packaging/release/release_index.py").read_text(encoding="utf-8"))
+        self.assertIn("StreamCore", (REPO_ROOT / "packaging/release/bundle-readme.template").read_text(encoding="utf-8"))
 
     def test_streamcore_port_parser_reads_current_serverhost_lines(self) -> None:
         startup = ("serve: listening\n"
-                   "carrier: StreamCoreV1\n"
-                   "profile: streamCoreV1\n"
+                   "carrier: StreamCore\n"
+                   "profile: streamCore\n"
                    "streamcore: address=127.0.0.1 port=41234 alpn=h3 tls=TLS 1.3 tlsBackend=auto\n"
-                   "tcp-fallback: carrier=T1/TLS-TCP address=127.0.0.1 port=41234 alpn=h2 tls=TLS 1.3 udpExit=none\n")
+                   "tcp-fallback: carrier=TLS-TCP address=127.0.0.1 port=41234 alpn=h2 tls=TLS 1.3 udpExit=none\n")
         self.assertEqual(smoke.parse_streamcore_port(startup), 41234)
-        fallback_only = "tcp-fallback: carrier=T1/TLS-TCP address=127.0.0.1 port=42000 alpn=h2\n"
+        fallback_only = "tcp-fallback: carrier=TLS-TCP address=127.0.0.1 port=42000 alpn=h2\n"
         self.assertEqual(smoke.parse_streamcore_port(fallback_only), 42000)
         with self.assertRaises(smoke.SmokeFailure):
-            smoke.parse_streamcore_port("serve: listening\ncarrier: StreamCoreV1\n")
+            smoke.parse_streamcore_port("serve: listening\ncarrier: StreamCore\n")
 
     def test_windows_smoke_wrapper_delegates_to_single_python_implementation(self) -> None:
         wrapper = (REPO_ROOT / "packaging/windows-x64/smoke.ps1").read_text(encoding="utf-8")
         self.assertIn("smoke.py", wrapper)
         self.assertIn("--skip-loopback", wrapper)
         self.assertIn("$LASTEXITCODE", wrapper)
-        self.assertNotIn("QUIC-STREAM/1", wrapper)
         self.assertNotIn("Invoke-Captured", wrapper)
 
     def test_windows_bundle_readme_documents_bundled_windivert(self) -> None:

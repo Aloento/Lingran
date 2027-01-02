@@ -14,7 +14,7 @@
     "welcome": { "brandName": "Example" }
   },
   "quicStream": {
-    "profile": "streamCoreV1",
+    "profile": "streamCore",
     "tcpFallback": true,
     "bind": "0.0.0.0",
     "port": 8443,

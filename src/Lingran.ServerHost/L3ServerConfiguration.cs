@@ -9,7 +9,7 @@ using Lingran.SplitTun.Addressing;
 
 namespace Lingran.ServerHost;
 
-/// <summary>Result of mapping the validated server l3 section into shared gateway and QUIC-L3/1 options.</summary>
+/// <summary>Result of mapping the validated server l3 section into shared gateway and QUIC-L3 options.</summary>
 internal sealed record L3ServerConfiguredOptions(
     IPEndPoint? ListenEndPoint,
     BearerTokenService? Authenticator,
@@ -39,12 +39,12 @@ internal sealed record L3ServerConfiguredOptions(
 }
 
 /// <summary>
-/// Maps the explicit server l3 section to the kernel gateway and QUIC-L3/1 listener using one shared lease and
+/// Maps the explicit server l3 section to the kernel gateway and QUIC-L3 listener using one shared lease and
 /// policy instance so the kernel allowlist and user-space admission can never drift. Value-free diagnostics.
 /// </summary>
 internal static class L3ServerConfiguration
 {
-    internal const string CarrierName = "QUIC-L3/1";
+    internal const string CarrierName = "QUIC-L3";
     internal const string AlpnText = L3Protocol.Alpn;
 
     internal static async Task<L3ServerConfiguredOptions> CreateAsync(
@@ -58,7 +58,7 @@ internal static class L3ServerConfiguration
         if (configuration.QuicStream is not null)
             return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3", "l3 and quicStream listeners cannot be enabled in the same host process.");
         if (options.AllowTls12Compatibility)
-            return Failure(HostErrorCodes.L3Tls12Conflict, "$.l3", "QUIC-L3/1 requires TLS 1.3; disable AllowTls12Compatibility or omit l3.");
+            return Failure(HostErrorCodes.L3Tls12Conflict, "$.l3", "QUIC-L3 requires TLS 1.3; disable AllowTls12Compatibility or omit l3.");
         int factoryCount = (options.L3GatewayBackendFactory is not null ? 1 : 0)
             + (options.L3MacOsGatewayBackendFactory is not null ? 1 : 0)
             + (options.L3WindowsGatewayBackendFactory is not null ? 1 : 0);
@@ -133,7 +133,7 @@ internal static class L3ServerConfiguration
         try
         {
             if (!IPAddress.TryParse(configured.Bind, out IPAddress? bind) || bind is null)
-                return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.bind", "The QUIC-L3/1 listener address must be an IP literal.");
+                return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.bind", "The QUIC-L3 listener address must be an IP literal.");
             if (!TryParseCidr(configured.Ipv4Pool, out IPAddress? ipv4Network, out int ipv4Bits) || ipv4Network is null)
                 return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.ipv4Pool", "The IPv4 lease pool must be a canonical CIDR prefix.");
             if (!IPAddress.TryParse(configured.Ipv4Gateway, out IPAddress? ipv4Gateway) || ipv4Gateway is null)
@@ -305,7 +305,7 @@ internal static class L3ServerConfiguration
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or PlatformNotSupportedException)
         {
             return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3",
-                "The QUIC-L3/1 server/gateway options were rejected (" + exception.GetType().Name + ").");
+                "The QUIC-L3 server/gateway options were rejected (" + exception.GetType().Name + ").");
         }
     }
 

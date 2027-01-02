@@ -383,7 +383,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     }
 
     /// <summary>When <paramref name="requireReportAuthentication"/> is true no REPORT is built or sent until
-    /// <see cref="EnableReportAuthentication"/> installs the post-TLS key. Used by the TLS/TS1Q security layer so
+    /// <see cref="EnableReportAuthentication"/> installs the post-TLS key. Used by the TLS/admission security layer so
     /// bootstrap reports never race the local key transition.</summary>
     internal StreamCoreDuplexSession(IStreamCoreDatagramTransport transport, StreamCoreSessionContext context, ProtocolConfig? config,
         bool leaveTransportOpen, bool requireReportAuthentication)
@@ -513,7 +513,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     }
 
     /// <summary>Enables HMAC-SHA256 authentication of the REPORT control plane using a 32-byte key. Called by the
-    /// TLS 1.3/TS1Q security layer after the authenticated nonce exchange; also usable by engine tests. Resets all
+    /// TLS 1.3/admission security layer after the authenticated nonce exchange; also usable by engine tests. Resets all
     /// report-derived bootstrap state and discards any pending untagged report so no pre-enable state survives.</summary>
     internal void EnableReportAuthentication(ReadOnlySpan<byte> key)
     {

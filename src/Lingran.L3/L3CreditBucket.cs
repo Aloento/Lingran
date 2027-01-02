@@ -1,6 +1,6 @@
 namespace Lingran.L3;
 
-/// <summary>Local per-session/per-direction packet and byte rate limits (no wire CREDIT frame in QUIC-L3/1 v1).</summary>
+/// <summary>Local per-session/per-direction packet and byte rate limits (no wire CREDIT frame in QUIC-L3 v1).</summary>
 public sealed record L3CreditLimits
 {
     public const long MaxPacketsPerSecond = 1_000_000;

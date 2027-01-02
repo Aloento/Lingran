@@ -116,7 +116,7 @@ public sealed record L3QuicClientStatistics(
     long Renewed,
     long RateLimited);
 
-/// <summary>Explicit options for one QUIC-L3/1 server endpoint. All bounds are hard and validated at startup.</summary>
+/// <summary>Explicit options for one QUIC-L3 server endpoint. All bounds are hard and validated at startup.</summary>
 public sealed class L3QuicServerOptions
 {
     public required IPEndPoint ListenEndPoint { get; init; }
@@ -178,7 +178,7 @@ public sealed class L3QuicServerOptions
     }
 }
 
-/// <summary>Explicit options for one QUIC-L3/1 client session. The bearer token is intentionally not part of logs or diagnostics.</summary>
+/// <summary>Explicit options for one QUIC-L3 client session. The bearer token is intentionally not part of logs or diagnostics.</summary>
 public sealed class L3QuicClientOptions
 {
     public required IPEndPoint RemoteEndPoint { get; init; }

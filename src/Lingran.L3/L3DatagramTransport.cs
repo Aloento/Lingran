@@ -1,7 +1,7 @@
 namespace Lingran.L3;
 
 /// <summary>
-/// Minimal unreliable datagram transport consumed by the QUIC-L3/1 session layer.
+/// Minimal unreliable datagram transport consumed by the QUIC-L3 session layer.
 /// It intentionally exposes only RFC 9221 datagram semantics and the current send-size limit;
 /// QUIC owns TLS, stream 0 admission framing and stream 4 reliable control framing.
 /// </summary>

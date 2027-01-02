@@ -68,7 +68,7 @@ public sealed class L3QuicNegativeTests
     }
 
     [L3QuicFact]
-    public async Task Malformed_ts1q_admission_preamble_closes_0x1003_without_a_lease()
+    public async Task Malformed_admission_preamble_closes_0x1003_without_a_lease()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
@@ -76,7 +76,7 @@ public sealed class L3QuicNegativeTests
         MsQuicStream admission = await raw.OpenBidiAsync(timeout.Token);
         using (admission)
         {
-            // TS1Q v1 header with a 3-byte non-canonical token body.
+            // admission header with a 3-byte non-canonical token body.
             await admission.WriteAsync(new byte[] { 0x54, 0x53, 0x31, 0x51, 0x01, 0x00, 0x00, 0x03, (byte)'b', (byte)'a', (byte)'d' }, completeWrites: false, timeout.Token);
             MsQuicException closed = await raw.WaitClosedAsync(TimeSpan.FromSeconds(5), timeout.Token);
             Assert.Equal((long)L3CloseCodes.ProtocolViolation, closed.ApplicationErrorCode);

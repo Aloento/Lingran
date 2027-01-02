@@ -23,7 +23,7 @@ public sealed class ClientHostSecretTests
         ClientHostSecrets secrets = result.GetSecretsOrThrow();
         Assert.Equal(1, secrets.Count);
         Assert.Equal(ClientHostTestData.NodeId, Assert.Single(secrets.NodeIds));
-        Assert.True(secrets.TryGetCredential(ClientHostTestData.NodeId, out Ts1Credential? credential));
+        Assert.True(secrets.TryGetCredential(ClientHostTestData.NodeId, out LingranCredential? credential));
         Assert.NotNull(credential);
         Assert.False(credential!.IsDisposed);
         Assert.DoesNotContain(resolver.Token, credential.ToString(), StringComparison.Ordinal);

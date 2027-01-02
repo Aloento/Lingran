@@ -3,19 +3,19 @@ using Lingran.Nodes;
 namespace Lingran.Desktop.Core.Services;
 
 /// <summary>The outcome of a read-only snapshot-store scan.</summary>
-public sealed record SnapshotLoadResult(IReadOnlyList<Ts1Snapshot> Snapshots, string? ErrorCode)
+public sealed record SnapshotLoadResult(IReadOnlyList<LingranSnapshot> Snapshots, string? ErrorCode)
 {
     /// <summary>Whether the scan succeeded; an empty list is a valid success.</summary>
     public bool IsSuccess => ErrorCode is null;
 
     /// <summary>Creates a successful scan result.</summary>
-    public static SnapshotLoadResult Success(IReadOnlyList<Ts1Snapshot> snapshots) => new(snapshots, null);
+    public static SnapshotLoadResult Success(IReadOnlyList<LingranSnapshot> snapshots) => new(snapshots, null);
 
     /// <summary>Creates a failed scan result with a fixed code and no snapshots.</summary>
-    public static SnapshotLoadResult Failure(string code) => new(Array.Empty<Ts1Snapshot>(), code);
+    public static SnapshotLoadResult Failure(string code) => new(Array.Empty<LingranSnapshot>(), code);
 }
 
-/// <summary>Port for reading local TS1 snapshots without creating, confirming or applying any.</summary>
+/// <summary>Port for reading local Lingran snapshots without creating, confirming or applying any.</summary>
 public interface IClientSnapshotSource
 {
     /// <summary>The local snapshot directory shown in the UI.</summary>
@@ -49,16 +49,16 @@ public sealed class LocalSnapshotDirectorySource : IClientSnapshotSource
 
         if (!Directory.Exists(DirectoryPath))
         {
-            return SnapshotLoadResult.Success(Array.Empty<Ts1Snapshot>());
+            return SnapshotLoadResult.Success(Array.Empty<LingranSnapshot>());
         }
 
         try
         {
-            Ts1SnapshotStore store = new(DirectoryPath);
-            IReadOnlyList<Ts1Snapshot> snapshots = await store.ListAsync(cancellationToken).ConfigureAwait(false);
+            LingranSnapshotStore store = new(DirectoryPath);
+            IReadOnlyList<LingranSnapshot> snapshots = await store.ListAsync(cancellationToken).ConfigureAwait(false);
             return SnapshotLoadResult.Success(snapshots);
         }
-        catch (Ts1SnapshotException ex)
+        catch (LingranSnapshotException ex)
         {
             return SnapshotLoadResult.Failure(ex.Code);
         }

@@ -45,18 +45,18 @@ public sealed class IosL3ConfigurationException : Exception
 /// <summary>
 /// Validated iOS L3 configuration. It owns resolved credential material and trust roots and creates the
 /// real shared <see cref="L3QuicTunClient"/> (which wraps L3QuicClientSession with strict TLS 1.3 certificate
-/// validation and TS1Q admission) plus the plan factory used in the beforeConfirm hook. The bearer token
+/// validation and StreamCore admission) plus the plan factory used in the beforeConfirm hook. The bearer token
 /// is never included in ToString, diagnostics or exceptions.
 /// </summary>
 public sealed class IosL3Configuration : IDisposable
 {
     private readonly ClientHostSecrets _secrets;
-    private readonly Ts1Credential _credential;
+    private readonly LingranCredential _credential;
     private readonly X509Certificate2Collection _trustRoots;
     private readonly IPEndPoint _remoteEndPoint;
     private int _disposed;
 
-    internal IosL3Configuration(IosL3Profile profile, ClientHostSecrets secrets, Ts1Credential credential,
+    internal IosL3Configuration(IosL3Profile profile, ClientHostSecrets secrets, LingranCredential credential,
         X509Certificate2Collection trustRoots, IPEndPoint remoteEndPoint)
     {
         Profile = profile;
@@ -69,7 +69,7 @@ public sealed class IosL3Configuration : IDisposable
     /// <summary>Validated non-secret profile.</summary>
     public IosL3Profile Profile { get; }
 
-    /// <summary>The resolved relay endpoint used by the QUIC-L3/1 session.</summary>
+    /// <summary>The resolved relay endpoint used by the QUIC-L3 session.</summary>
     public IPEndPoint RemoteEndPoint => _remoteEndPoint;
 
     /// <summary>Builds the shared L3 adapter backed by a real L3QuicClientSession.</summary>
@@ -105,7 +105,7 @@ public sealed class IosL3Configuration : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        // ClientHostSecrets owns each Ts1Credential and clears its secret on Dispose.
+        // ClientHostSecrets owns each LingranCredential and clears its secret on Dispose.
         _secrets.Dispose();
         foreach (X509Certificate2 certificate in _trustRoots) certificate.Dispose();
         _trustRoots.Clear();
@@ -164,11 +164,11 @@ public static class IosL3ConfigStore
             ClientHostSecrets secrets = secretResult.Secrets;
             try
             {
-                if (!secrets.TryGetCredential(l3.NodeId, out Ts1Credential? credential))
-                    throw new IosL3ConfigurationException(["$.l3.nodeId: the configured node has no resolved credential for QUIC-L3/1 admission."]);
+                if (!secrets.TryGetCredential(l3.NodeId, out LingranCredential? credential))
+                    throw new IosL3ConfigurationException(["$.l3.nodeId: the configured node has no resolved credential for QUIC-L3 admission."]);
                 string token = credential.RevealToken();
                 if (!BearerTokenFormat.IsWellFormed(token.AsSpan()))
-                    throw new IosL3ConfigurationException(["$.nodes.credential: QUIC-L3/1 requires the node credential to be a canonical 43-character 256-bit bearer token."]);
+                    throw new IosL3ConfigurationException(["$.nodes.credential: QUIC-L3 requires the node credential to be a canonical 43-character 256-bit bearer token."]);
                 var profile = new IosL3Profile(l3.NodeId, endpointHost, serverName, l3.Port, l3.RequestedMtu, capture, trustRoots.Count);
                 var configuration = new IosL3Configuration(profile, secrets, credential, trustRoots, remote);
                 secrets = null!;

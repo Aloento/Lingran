@@ -4,7 +4,7 @@ namespace Lingran.Config.Tests;
 
 public sealed class FastTcpRawClientConfigTests
 {
-    private const string ValidQuic = "\"quicStream\": { \"profile\": \"streamCoreV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"winDivertDllPath\": \"C:/windivert\", \"winDivertFilter\": \"tcp\", \"admissionKeyEnv\": \"LINGRAN_RAW_TEST\", \"mtuBytes\": 1400, \"enableTcpTimestamps\": true, \"protocolProfile\": \"lossyWan\", \"winDivertQueueCapacity\": 2048, \"receiveBatchSize\": 16, \"pollMilliseconds\": 25 } }";
+    private const string ValidQuic = "\"quicStream\": { \"profile\": \"streamCore\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"winDivertDllPath\": \"C:/windivert\", \"winDivertFilter\": \"tcp\", \"admissionKeyEnv\": \"LINGRAN_RAW_TEST\", \"mtuBytes\": 1400, \"enableTcpTimestamps\": true, \"protocolProfile\": \"lossyWan\", \"winDivertQueueCapacity\": 2048, \"receiveBatchSize\": 16, \"pollMilliseconds\": 25 } }";
 
     private static ClientConfig Parse(string quicJson) =>
         Fixtures.Parse(ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, quicJson)));
@@ -43,7 +43,7 @@ public sealed class FastTcpRawClientConfigTests
     [Fact]
     public void Raw_client_config_defaults_to_default_protocol_profile_and_omits_it_from_json()
     {
-        ClientConfig client = Parse("\"quicStream\": { \"profile\": \"streamCoreV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }");
+        ClientConfig client = Parse("\"quicStream\": { \"profile\": \"streamCore\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }");
         Fixtures.AssertValid(client);
         ClientFastTcpRawConfig raw = Assert.IsType<ClientFastTcpRawConfig>(Assert.IsType<ClientQuicStreamConfig>(client.QuicStream).FastTcpRaw);
         Assert.Equal(FastTcpRawProtocolProfile.Default, raw.ProtocolProfile);
@@ -53,7 +53,7 @@ public sealed class FastTcpRawClientConfigTests
     [Fact]
     public void Raw_client_config_allows_windows_bundled_windivert_defaults()
     {
-        ClientConfig client = Parse("\"quicStream\": { \"profile\": \"streamCoreV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"admissionKeyEnv\": \"LR\" } }");
+        ClientConfig client = Parse("\"quicStream\": { \"profile\": \"streamCore\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"admissionKeyEnv\": \"LR\" } }");
         Fixtures.AssertValid(client);
         ClientFastTcpRawConfig raw = Assert.IsType<ClientFastTcpRawConfig>(Assert.IsType<ClientQuicStreamConfig>(client.QuicStream).FastTcpRaw);
         Assert.Null(raw.LinuxTunInterface);
@@ -62,13 +62,13 @@ public sealed class FastTcpRawClientConfigTests
     }
 
     [Theory]
-    [InlineData("\"quicStream\": { \"profile\": \"streamCoreV1\", \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }", ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tcpFallback")]
-    [InlineData("\"quicStream\": { \"profile\": \"tlsTcpV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }", ConfigErrorCodes.OptionNotAllowed, "$.quicStream.fastTcpRaw")]
-    [InlineData("\"quicStream\": { \"profile\": \"streamCoreV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"http://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }", ConfigErrorCodes.InsecureUrl, "$.quicStream.fastTcpRaw.coverBaseUri")]
-    [InlineData("\"quicStream\": { \"profile\": \"streamCoreV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"not-an-ip\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }", ConfigErrorCodes.InvalidIpAddress, "$.quicStream.fastTcpRaw.localAddress")]
-    [InlineData("\"quicStream\": { \"profile\": \"streamCoreV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\", \"winDivertQueueCapacity\": 0 } }", ConfigErrorCodes.OutOfRange, "$.quicStream.fastTcpRaw.winDivertQueueCapacity")]
-    [InlineData("\"quicStream\": { \"profile\": \"streamCoreV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\", \"unknown\": 1 } }", ConfigErrorCodes.UnknownField, "$.quicStream.fastTcpRaw.unknown")]
-    [InlineData("\"quicStream\": { \"profile\": \"streamCoreV1\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\", \"protocolProfile\": \"turbo\" } }", ConfigErrorCodes.InvalidEnum, "$.quicStream.fastTcpRaw.protocolProfile")]
+    [InlineData("\"quicStream\": { \"profile\": \"streamCore\", \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }", ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tcpFallback")]
+    [InlineData("\"quicStream\": { \"profile\": \"tlsTcp\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }", ConfigErrorCodes.OptionNotAllowed, "$.quicStream.fastTcpRaw")]
+    [InlineData("\"quicStream\": { \"profile\": \"streamCore\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"http://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }", ConfigErrorCodes.InsecureUrl, "$.quicStream.fastTcpRaw.coverBaseUri")]
+    [InlineData("\"quicStream\": { \"profile\": \"streamCore\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"not-an-ip\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\" } }", ConfigErrorCodes.InvalidIpAddress, "$.quicStream.fastTcpRaw.localAddress")]
+    [InlineData("\"quicStream\": { \"profile\": \"streamCore\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\", \"winDivertQueueCapacity\": 0 } }", ConfigErrorCodes.OutOfRange, "$.quicStream.fastTcpRaw.winDivertQueueCapacity")]
+    [InlineData("\"quicStream\": { \"profile\": \"streamCore\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\", \"unknown\": 1 } }", ConfigErrorCodes.UnknownField, "$.quicStream.fastTcpRaw.unknown")]
+    [InlineData("\"quicStream\": { \"profile\": \"streamCore\", \"tcpFallback\": false, \"fastTcpRaw\": { \"coverBaseUri\": \"https://cover.example/\", \"localAddress\": \"10.77.0.1\", \"serverAddress\": \"10.77.0.2\", \"linuxTunInterface\": \"tun0\", \"admissionKeyEnv\": \"LR\", \"protocolProfile\": \"turbo\" } }", ConfigErrorCodes.InvalidEnum, "$.quicStream.fastTcpRaw.protocolProfile")]
     public void Invalid_raw_client_config_is_rejected_with_a_stable_path(string quicJson, string code, string path)
     {
         ConfigResult<ClientConfig> result = ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, quicJson));

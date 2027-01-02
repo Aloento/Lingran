@@ -268,7 +268,7 @@ public sealed class TlsTcpStripedStreamTests
                 await Task.Delay(50, timeout.Token);
             }
             snapshot = Assert.IsType<string>(snapshot);
-            Assert.StartsWith("t1-stripe-stats-snapshot: elapsedMs=", snapshot);
+            Assert.StartsWith("tls-tcp-stripe-stats-snapshot: elapsedMs=", snapshot);
             Assert.Contains("carriers=1", snapshot);
             Assert.Contains("sentChunks=[1]", snapshot);
             Assert.Contains("maxQueue=[1]", snapshot);

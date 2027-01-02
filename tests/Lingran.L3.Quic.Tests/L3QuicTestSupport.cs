@@ -20,16 +20,16 @@ internal sealed class L3QuicFactAttribute : FactAttribute
     {
         if (!string.Equals(Environment.GetEnvironmentVariable(EnableEnvironmentVariable), "1", StringComparison.Ordinal))
         {
-            Skip = "Native QUIC-L3/1 MsQuic loopback test. Set " + EnableEnvironmentVariable +
+            Skip = "Native QUIC-L3 MsQuic loopback test. Set " + EnableEnvironmentVariable +
                    "=1 and build with -p:MsQuicNativeDll=<staged MsQuic 2.6.5 OpenSSL library>.";
         }
     }
 }
 
-[CollectionDefinition("Direct MsQuic QUIC-L3/1 loopback", DisableParallelization = true)]
+[CollectionDefinition("Direct MsQuic QUIC-L3 loopback", DisableParallelization = true)]
 public sealed class L3QuicCollection
 {
-    public const string Name = "Direct MsQuic QUIC-L3/1 loopback";
+    public const string Name = "Direct MsQuic QUIC-L3 loopback";
 }
 
 /// <summary>Synthetic test CA/leaf generated per harness. Not a production trust anchor.</summary>
@@ -39,7 +39,7 @@ internal sealed class SyntheticCertificate : IDisposable
     public required X509Certificate2 Leaf { get; init; }
     public required string Hostname { get; init; }
 
-    public static SyntheticCertificate Create(string hostname, string commonName = "QUIC-L3/1 Synthetic Root")
+    public static SyntheticCertificate Create(string hostname, string commonName = "QUIC-L3 Synthetic Root")
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
         using ECDsa rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);

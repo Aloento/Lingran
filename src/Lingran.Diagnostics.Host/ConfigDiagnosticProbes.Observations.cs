@@ -3,9 +3,9 @@ using Lingran.Config;
 
 namespace Lingran.Diagnostics.Host;
 
-internal sealed class Ts1AuthDiagnosticProbe : ConfigDiagnosticProbe
+internal sealed class LingranAuthDiagnosticProbe : ConfigDiagnosticProbe
 {
-    private const string Prefix = "config.ts1-auth.";
+    private const string Prefix = "config.lingran-auth.";
 
     private static readonly DiagnosticLimitation ConfigOnlyLimitation = new(
         Prefix + "config-and-facts-only",
@@ -20,15 +20,15 @@ internal sealed class Ts1AuthDiagnosticProbe : ConfigDiagnosticProbe
         "The validated client configuration did not resolve its default pool members to nodes.");
 
     private readonly ClientConfig _client;
-    private readonly Ts1AuthFacts _facts;
+    private readonly LingranAuthFacts _facts;
 
-    internal Ts1AuthDiagnosticProbe(ClientConfig client, Ts1AuthFacts facts)
+    internal LingranAuthDiagnosticProbe(ClientConfig client, LingranAuthFacts facts)
     {
         _client = client;
         _facts = facts;
     }
 
-    protected override string CheckId => ConfigDiagnosticCheckIds.Ts1Auth;
+    protected override string CheckId => ConfigDiagnosticCheckIds.LingranAuth;
     protected override string EvidencePrefix => Prefix;
 
     protected override DiagnosticProbeResult Evaluate(CancellationToken cancellationToken)

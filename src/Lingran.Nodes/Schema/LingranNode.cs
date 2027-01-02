@@ -1,25 +1,25 @@
 namespace Lingran.Nodes;
 
-/// <summary>One validated, immutable TS1 node. It carries no secret; credentials are referenced by identifier.</summary>
-public sealed class Ts1Node : IEquatable<Ts1Node>
+/// <summary>One validated, immutable Lingran node. It carries no secret; credentials are referenced by identifier.</summary>
+public sealed class LingranNode : IEquatable<LingranNode>
 {
     /// <summary>Creates a node from already materialized values and validates every field.</summary>
-    public Ts1Node(
+    public LingranNode(
         string id,
         string displayName,
-        Ts1Endpoint endpoint,
+        LingranEndpoint endpoint,
         string credentialId,
         string? region = null,
         IReadOnlyList<string>? carriers = null)
     {
-        Id = Ts1Validation.NormalizeId(id, "$.node.id");
-        DisplayName = Ts1Validation.NormalizeDisplayName(displayName, "$.node.displayName");
+        Id = LingranValidation.NormalizeId(id, "$.node.id");
+        DisplayName = LingranValidation.NormalizeDisplayName(displayName, "$.node.displayName");
         Endpoint = endpoint ?? throw new ArgumentNullException(nameof(endpoint));
-        CredentialId = Ts1Validation.NormalizeId(credentialId, "$.node.credentialId");
+        CredentialId = LingranValidation.NormalizeId(credentialId, "$.node.credentialId");
         Region = region is null
             ? null
-            : Ts1Validation.NormalizeOptionalShortText(region, Ts1Limits.MaxRegionLength, "$.node.region");
-        Carriers = Ts1Validation.NormalizeCarriers(carriers, "$.node.carriers");
+            : LingranValidation.NormalizeOptionalShortText(region, LingranLimits.MaxRegionLength, "$.node.region");
+        Carriers = LingranValidation.NormalizeCarriers(carriers, "$.node.carriers");
     }
 
     /// <summary>Stable, lower-case identifier unique within a manifest.</summary>
@@ -35,13 +35,13 @@ public sealed class Ts1Node : IEquatable<Ts1Node>
     public string CredentialId { get; }
 
     /// <summary>Network address of the node; contains no secret.</summary>
-    public Ts1Endpoint Endpoint { get; }
+    public LingranEndpoint Endpoint { get; }
 
-    /// <summary>Ordered carrier candidate names such as <c>quic</c> and <c>t1</c>; empty means unspecified.</summary>
+    /// <summary>Ordered carrier candidate names such as <c>quic</c> and <c>tls-tcp</c>; empty means unspecified.</summary>
     public IReadOnlyList<string> Carriers { get; }
 
     /// <summary>Value equality across every field, including carrier order.</summary>
-    public bool Equals(Ts1Node? other)
+    public bool Equals(LingranNode? other)
     {
         if (other is null) return false;
         if (ReferenceEquals(this, other)) return true;
@@ -64,7 +64,7 @@ public sealed class Ts1Node : IEquatable<Ts1Node>
     }
 
     /// <inheritdoc />
-    public override bool Equals(object? obj) => Equals(obj as Ts1Node);
+    public override bool Equals(object? obj) => Equals(obj as LingranNode);
 
     /// <inheritdoc />
     public override int GetHashCode()
@@ -80,5 +80,5 @@ public sealed class Ts1Node : IEquatable<Ts1Node>
     }
 
     /// <inheritdoc />
-    public override string ToString() => $"Ts1Node {{ Id = {Id}, DisplayName = {DisplayName} }}";
+    public override string ToString() => $"LingranNode {{ Id = {Id}, DisplayName = {DisplayName} }}";
 }

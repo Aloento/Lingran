@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/android-client.md) · [Documentation index](index.md)
 
-The Android client is an L3 VPN client for **QUIC-L3/1**. It loads the shared client version-1 configuration from app-private storage, validates it with the same parser and policy engine as the CLI, and runs a real `L3QuicTunClient` (TLS 1.3, standard ALPN `h3`, TS1Q admission, strict certificate validation) inside an Android `VpnService`. The app is distributed as a debug-signed APK, not a store-signed release.
+The Android client is an L3 VPN client for **QUIC-L3**. It loads the shared client version-1 configuration from app-private storage, validates it with the same parser and policy engine as the CLI, and runs a real `L3QuicTunClient` (TLS 1.3, standard ALPN `h3`, StreamCore admission, strict certificate validation) inside an Android `VpnService`. The app is distributed as a debug-signed APK, not a store-signed release.
 
 ## Requirements and build
 
@@ -49,12 +49,12 @@ files/l3/secrets/<name>       optional credential files for node.credential.kind
 - There is no general configuration editor, QR onboarding, Android Keystore-backed secret store or bundled credentials; configuration and trust roots can be imported from a file or clipboard as described above. `POST_NOTIFICATIONS` is declared, but the Android 13+ runtime notification permission request is not implemented.
 - No DNS proxy is provided: full capture uses the fail-closed placeholder and split capture leaves system DNS in use. There is no LAN sharing, IPv6-only offer support or system proxy integration.
 - APKs are debug-signed and have no Play Store release signing, Play upload preparation or in-app updater.
-- Windows, Linux and macOS desktop L3 configuration and gateway details are in the [QUIC-L3/1 host](l3-host.md) guide.
+- Windows, Linux and macOS desktop L3 configuration and gateway details are in the [QUIC-L3 host](l3-host.md) guide.
 
 ## Related pages
 
 - [iOS client](ios-client.md) for the parallel iOS packet-tunnel client.
-- [QUIC-L3/1 host](l3-host.md) for shared L3 protocol and host requirements.
+- [QUIC-L3 host](l3-host.md) for shared L3 protocol and host requirements.
 - [Install and runtime requirements](install.md) for portable archives and mobile packaging.
 - [Security and trust](security.md) for secrets and trust boundaries.
 

@@ -26,7 +26,7 @@ public sealed class CliDnsTests
         Assert.Equal(0, check.ExitCode);
         Assert.Equal("", check.StandardError);
         Assert.Contains("check-config: accepted", check.StandardOutput);
-        Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (native UDP while StreamCore active)", check.StandardOutput);
+        Assert.Contains("carrier: StreamCore + TLS-TCP fallback (native UDP while StreamCore active)", check.StandardOutput);
         Assert.Contains("dns: custom in-process", check.StandardOutput);
         Assert.Equal(0, dnsServer.QueryCount);
         ClientHostTestData.AssertLoopbackPortAvailable(port);
@@ -49,7 +49,7 @@ public sealed class CliDnsTests
         Assert.Equal(0, secrets.ExitCode);
         Assert.Equal("", secrets.StandardError);
         Assert.Contains("dns: custom in-process", secrets.StandardOutput);
-        Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (native UDP while StreamCore active)", secrets.StandardOutput);
+        Assert.Contains("carrier: StreamCore + TLS-TCP fallback (native UDP while StreamCore active)", secrets.StandardOutput);
         Assert.Contains("secrets: resolved", secrets.StandardOutput);
         Assert.Contains("composition: accepted", secrets.StandardOutput);
         Assert.DoesNotContain(token, secrets.AllOutput);

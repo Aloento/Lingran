@@ -22,19 +22,19 @@ public enum ClientCarrierKind
     QuicStream = 0,
 
     /// <summary>
-    /// Explicit StreamCoreV1 carrier (independent StreamCore+TLS session per proxied TCP flow,
+    /// Explicit StreamCore carrier (independent StreamCore+TLS session per proxied TCP flow,
     /// no UDP exit/DATAGRAM/FEC).
     /// </summary>
     StreamCore = 1,
 
     /// <summary>
-    /// Explicit T1 carrier: one real TCP connection secured by TLS 1.3 (standard ALPN <c>h2</c>) carrying
-    /// TS1Q admission and length-framed, credit-windowed multiplexed TCP exit flows. Appended so existing
+    /// Explicit TLS-TCP carrier: one real TCP connection secured by TLS 1.3 (standard ALPN <c>h2</c>) carrying
+    /// StreamCore admission and length-framed, credit-windowed multiplexed TCP exit flows. Appended so existing
     /// serialized values are unchanged; this carrier never carries UDP and never silently maps to QUIC.
     /// </summary>
     TlsTcp = 2,
 
     /// <summary>Raw-packet FastTCP carrier: TUN/WinDivert raw IP packets carrying the OS-shaped appearance
-    /// transport and StreamCore+TLS 1.3+TS1Q per TCP flow. Appended so existing serialized values are unchanged.</summary>
+    /// transport and StreamCore+TLS 1.3+StreamCore admission per TCP flow. Appended so existing serialized values are unchanged.</summary>
     FastTcpRaw = 3,
 }

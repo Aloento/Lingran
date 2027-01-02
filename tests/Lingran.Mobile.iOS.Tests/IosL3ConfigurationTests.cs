@@ -45,7 +45,7 @@ public sealed class IosL3ConfigurationTests : IDisposable
             {
               "id": "edge-a",
               "name": "Edge A",
-              "endpoint": "https://203.0.113.10:8443/ts1",
+              "endpoint": "https://203.0.113.10:8443/lingran",
               "serverName": "edge-a.example.com",
               "credential": { "kind": "file", "name": "edge-a.token" }
             }
@@ -130,7 +130,7 @@ public sealed class IosL3ConfigurationTests : IDisposable
         IosL3ConfigPaths paths = Prepare(token: Token, config: """
             {
               "version": 1,
-              "nodes": [ { "id": "edge-a", "endpoint": "https://edge-a.example.com:8443/ts1", "credential": { "kind": "file", "name": "edge-a.token" } } ],
+              "nodes": [ { "id": "edge-a", "endpoint": "https://edge-a.example.com:8443/lingran", "credential": { "kind": "file", "name": "edge-a.token" } } ],
               "pools": [ { "id": "primary", "members": ["edge-a"], "selector": "auto" } ],
               "policy": { "defaultPool": "primary", "ruleSetIds": ["baseline"] }
             }
@@ -192,7 +192,7 @@ public sealed class IosL3ConfigurationTests : IDisposable
     public async Task Load_ResolvesHostnamePreferringIPv4AndMapsIPv4MappedRelay()
     {
         string config = DefaultConfig("\"capture\": { \"mode\": \"full\" }")
-            .Replace("https://203.0.113.10:8443/ts1", "https://edge-a.example.com:8443/ts1", StringComparison.Ordinal);
+            .Replace("https://203.0.113.10:8443/lingran", "https://edge-a.example.com:8443/lingran", StringComparison.Ordinal);
         IosL3ConfigPaths paths = Prepare(token: Token, config: config);
         IPAddress[] resolved = [IPAddress.Parse("2001:db8::7"), IPAddress.Parse("203.0.113.10")];
         using (IosL3Configuration configuration = await IosL3ConfigStore.LoadAsync(paths, (_, _) => Task.FromResult(resolved)))

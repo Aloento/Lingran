@@ -56,7 +56,7 @@ public static class QuicStreamClientHostComposer
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(secrets);
         ArgumentNullException.ThrowIfNull(options);
-        List<(ClientHostNode Node, Uri Endpoint, string ServerName, Ts1Credential Credential)> validated = Validate(plan, secrets, options);
+        List<(ClientHostNode Node, Uri Endpoint, string ServerName, LingranCredential Credential)> validated = Validate(plan, secrets, options);
         var bindings = new List<QuicStreamNodeBinding>(validated.Count);
         for (int index = 0; index < validated.Count; index++)
         {
@@ -112,7 +112,7 @@ public static class QuicStreamClientHostComposer
         return exits;
     }
 
-    private static List<(ClientHostNode Node, Uri Endpoint, string ServerName, Ts1Credential Credential)> Validate(
+    private static List<(ClientHostNode Node, Uri Endpoint, string ServerName, LingranCredential Credential)> Validate(
         ClientHostPlan plan, ClientHostSecrets secrets, QuicStreamClientOptions options)
     {
         options.Validate();
@@ -161,11 +161,11 @@ public static class QuicStreamClientHostComposer
             targets.Add((endpoint, serverName));
         }
 
-        List<Ts1Credential> credentials = new(plan.Nodes.Count);
+        List<LingranCredential> credentials = new(plan.Nodes.Count);
         DateTimeOffset now = options.TimeProvider.GetUtcNow();
         foreach (ClientHostNode node in plan.Nodes)
         {
-            if (!secrets.TryGetCredential(node.Id, out Ts1Credential? credential) || credential is null)
+            if (!secrets.TryGetCredential(node.Id, out LingranCredential? credential) || credential is null)
                 throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.CredentialMissing, "The credential for the HTTP/3 exit node is missing.");
             if (credential.IsDisposed)
                 throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.CredentialDisposed, "The credential for the HTTP/3 exit node has been disposed.");
@@ -181,7 +181,7 @@ public static class QuicStreamClientHostComposer
                 "The client host secrets do not contain exactly one credential per plan node.");
         }
 
-        var validated = new List<(ClientHostNode, Uri, string, Ts1Credential)>(plan.Nodes.Count);
+        var validated = new List<(ClientHostNode, Uri, string, LingranCredential)>(plan.Nodes.Count);
         for (int index = 0; index < plan.Nodes.Count; index++)
         {
             validated.Add((plan.Nodes[index], targets[index].Endpoint, targets[index].ServerName, credentials[index]));

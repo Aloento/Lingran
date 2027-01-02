@@ -68,7 +68,7 @@ public sealed class ThreeTierBootstrapLeaseTests
         var firstRaw = new LeaseRawExit(nodeId, ClientRuntimeState.Connected);
         LeaseRawExit? secondRaw = null;
         int rawCreated = 0;
-        var t1 = new LeaseTierExit(nodeId, ClientCarrierKind.TlsTcp, ClientRuntimeState.Connected);
+        var tlsTcp = new LeaseTierExit(nodeId, ClientCarrierKind.TlsTcp, ClientRuntimeState.Connected);
         var options = new ClientHostCompositeExitOptions
         {
             MaintenanceInterval = TimeSpan.FromMilliseconds(10),
@@ -81,7 +81,7 @@ public sealed class ThreeTierBootstrapLeaseTests
         await using var composite = new ClientHostCompositeExit(nodeId,
             [() => primary,
              () => { rawCreated++; return rawCreated == 1 ? firstRaw : (secondRaw = new LeaseRawExit(nodeId, ClientRuntimeState.Connected)); },
-             () => t1], options);
+             () => tlsTcp], options);
         // This mirrors ClientHost.StartAsync: one bootstrap fetch, then the composite receives the context.
         ClientHostFastTcpBootstrapContext initial = await ClientHostFastTcpBootstrap.AcquireAsync(bootstrap, CancellationToken.None);
         await composite.ConfigureFastTcpAsync(initial);
@@ -91,17 +91,17 @@ public sealed class ThreeTierBootstrapLeaseTests
         Assert.Single(firstRaw.Configured);
         Assert.Equal(new string('A', 43), firstRaw.Configured[0].AppearanceOptions.BootstrapToken);
 
-        // The raw tier dies. Failover first uses T1, then the supervisor retries the better raw tier with a
+        // The raw tier dies. Failover first uses TLS-TCP, then the supervisor retries the better raw tier with a
         // brand-new exit session that must not reuse the consumed initial one-time token from `initial`.
         handler.Token = new string('B', 43);
         firstRaw.State = ClientRuntimeState.Unavailable;
         await WaitUntilAsync(() => composite.CarrierKind == ClientCarrierKind.TlsTcp && composite.GetSnapshot().ActiveTier == 2,
-            "T1 fallback after raw tier loss");
+            "TLS-TCP fallback after raw tier loss");
         await WaitUntilAsync(() => secondRaw is not null && composite.CarrierKind == ClientCarrierKind.FastTcpRaw && composite.GetSnapshot().ActiveTier == 1,
             "fresh raw session recovery");
         Assert.Equal(2, handler.RequestCount);
         Assert.Equal(2, rawCreated);
-        Assert.Equal(1, t1.StartCount);
+        Assert.Equal(1, tlsTcp.StartCount);
         Assert.Single(secondRaw!.Configured);
         ClientHostFastTcpBootstrapContext refreshed = secondRaw.Configured[0];
         Assert.NotSame(initial, refreshed);

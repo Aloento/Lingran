@@ -7,7 +7,7 @@ using ClientHostType = Lingran.ClientHost.ClientHost;
 
 namespace Lingran.StreamCore.Client;
 
-/// <summary>One composed StreamCoreV1 primary plus T1/TLS-TCP fallback binding; contains no credential material.</summary>
+/// <summary>One composed StreamCore primary plus TLS-TCP fallback binding; contains no credential material.</summary>
 public sealed class StreamCoreTcpFallbackNodeBinding
 {
     internal StreamCoreTcpFallbackNodeBinding(string nodeId, Uri endpoint, string serverName, ClientHostCompositeExit composite, ClientHostExit exit)
@@ -26,16 +26,16 @@ public sealed class StreamCoreTcpFallbackNodeBinding
     /// <summary>The ClientHostExit wiring this composite into the host.</summary>
     public ClientHostExit Exit { get; }
     /// <inheritdoc />
-    public override string ToString() => $"StreamCoreV1 + T1/TLS-TCP fallback node binding {NodeId}";
+    public override string ToString() => $"StreamCore + TLS-TCP fallback node binding {NodeId}";
 }
 
 /// <summary>
-/// Default composition of the StreamCoreV1 UDP carrier with a T1/TLS-TCP fallback per node. Both
+/// Default composition of the StreamCore UDP carrier with a TLS-TCP fallback per node. Both
 /// carriers validate the same plan, endpoint, trust roots and credentials. The primary UDP carrier
-/// starts first and must pass a real StreamCore cookie/TLS 1.3/TS1Q readiness probe; the TCP carrier
+/// starts first and must pass a real StreamCore cookie/TLS 1.3/admission readiness probe; the TCP carrier
 /// is started only when UDP is unavailable, fails its probe or loses connectivity. Recovery probes
 /// use bounded exponential backoff and switch only subsequent new flows back to UDP. Established
-/// flows are never migrated or replayed, UDP exit associations fail closed on the T1 path, and no
+/// flows are never migrated or replayed, UDP exit associations fail closed on the TLS-TCP path, and no
 /// DIRECT path is introduced. ClientHost keeps ownership of policy, DNS and destination checks.
 /// </summary>
 public static class StreamCoreTcpFallbackClientHostComposer
@@ -60,7 +60,7 @@ public static class StreamCoreTcpFallbackClientHostComposer
             TlsTcpNodeBinding f = fallback[index];
             if (!string.Equals(p.NodeId, f.NodeId, StringComparison.Ordinal))
                 throw new TlsTcpClientHostBindingException(TlsTcpClientHostErrorCodes.OptionsInvalid, "The primary and fallback bindings are not in the same node order.");
-            if (!secrets.TryGetCredential(p.NodeId, out Ts1Credential? credential) || credential is null)
+            if (!secrets.TryGetCredential(p.NodeId, out LingranCredential? credential) || credential is null)
                 throw new TlsTcpClientHostBindingException(TlsTcpClientHostErrorCodes.CredentialMissing, "The credential for the fallback node is missing.");
             string nodeId = p.NodeId;
             Uri endpoint = p.Endpoint;

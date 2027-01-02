@@ -81,11 +81,11 @@ internal static class DesktopFixtures
             {
               "id": "edge-a",
               "name": "Edge A",
-              "endpoint": "https://edge-a.example.com:8443/ts1",
+              "endpoint": "https://edge-a.example.com:8443/lingran",
               "serverName": "edge-a.example.com",
               "credential": { "kind": "environment", "name": "desktop-test-credential-handle" }
             },
-            { "id": "edge-b", "endpoint": "https://edge-b.example.com/ts1" }
+            { "id": "edge-b", "endpoint": "https://edge-b.example.com/lingran" }
           ],
           "pools": [
             { "id": "primary", "members": ["edge-a", "edge-b"], "selector": "auto" }
@@ -97,48 +97,48 @@ internal static class DesktopFixtures
     public static string InvalidJsonWithSecretEcho =>
         "{\"version\": 1, \"note\": \"" + CredentialHandle + "\"";
 
-    public static Ts1NodeManifest SampleManifest() => Ts1NodeManifest.Create(
+    public static LingranNodeManifest SampleManifest() => LingranNodeManifest.Create(
     [
-        new Ts1Node(
+        new LingranNode(
             "node-a",
             "Frankfurt One",
-            new Ts1Endpoint("node-a.example.test", 443, "node-a.example.test"),
+            new LingranEndpoint("node-a.example.test", 443, "node-a.example.test"),
             "cred-main",
             "eu-west",
-            ["quic", "t1"]),
-        new Ts1Node(
+            ["quic", "tls-tcp"]),
+        new LingranNode(
             "node-b",
             "Osaka One",
-            new Ts1Endpoint("node-b.example.test", 8443),
+            new LingranEndpoint("node-b.example.test", 8443),
             "cred-main",
             "ap-east",
             ["tcp"]),
     ]);
 
-    public static string SampleManifestJson() => Ts1ManifestCodec.Serialize(SampleManifest());
+    public static string SampleManifestJson() => LingranManifestCodec.Serialize(SampleManifest());
 
     public static string SampleConfigJson(out string token)
     {
-        token = Ts1TokenFormat.Encode(SHA256.HashData(Encoding.UTF8.GetBytes("lingran-desktop-test-token-seed")));
-        Ts1Credential credential = Ts1Credential.FromToken("cred-main", token, "Desktop test credential");
-        using Ts1ConfigDocument document = new(SampleManifest(), [credential]);
-        using Secret secret = Ts1ConfigCodec.Serialize(document);
+        token = LingranTokenFormat.Encode(SHA256.HashData(Encoding.UTF8.GetBytes("lingran-desktop-test-token-seed")));
+        LingranCredential credential = LingranCredential.FromToken("cred-main", token, "Desktop test credential");
+        using LingranConfigDocument document = new(SampleManifest(), [credential]);
+        using Secret secret = LingranConfigCodec.Serialize(document);
         return secret.RevealString();
     }
 
     public static string CreateTempSnapshotDirectory(TempDirectory temp, int count)
     {
         string directory = temp.Combine("snapshots");
-        Ts1SnapshotStore store = new(directory);
+        LingranSnapshotStore store = new(directory);
         for (int sequence = 1; sequence <= count; sequence++)
         {
-            Ts1NodeManifest manifest = sequence == 1
-                ? Ts1NodeManifest.Create([SampleManifest().Nodes[0]])
+            LingranNodeManifest manifest = sequence == 1
+                ? LingranNodeManifest.Create([SampleManifest().Nodes[0]])
                 : SampleManifest();
-            Ts1PolicyBinding? binding = sequence == 2
-                ? Ts1PolicyBinding.FromPolicyBytes("rev-1", Encoding.UTF8.GetBytes("synthetic-policy"))
+            LingranPolicyBinding? binding = sequence == 2
+                ? LingranPolicyBinding.FromPolicyBytes("rev-1", Encoding.UTF8.GetBytes("synthetic-policy"))
                 : null;
-            Ts1SnapshotPreview preview = store.ProposeAsync(manifest, binding, "synthetic note " + sequence).GetAwaiter().GetResult();
+            LingranSnapshotPreview preview = store.ProposeAsync(manifest, binding, "synthetic note " + sequence).GetAwaiter().GetResult();
             store.ConfirmAsync(preview).GetAwaiter().GetResult();
         }
 

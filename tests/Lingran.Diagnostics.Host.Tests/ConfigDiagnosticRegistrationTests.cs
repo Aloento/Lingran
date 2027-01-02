@@ -15,7 +15,7 @@ public sealed class ConfigDiagnosticRegistrationTests
         Assert.Null(registration.LocalProxy);
         Assert.Equal(ConfigDiagnosticCheckIds.DnsFakeIp, HostProbeRegistration.DnsFakeIpCheckId);
         Assert.Equal(ConfigDiagnosticCheckIds.EncryptedDns, HostProbeRegistration.EncryptedDnsCheckId);
-        Assert.Equal(ConfigDiagnosticCheckIds.Ts1Auth, HostProbeRegistration.Ts1AuthCheckId);
+        Assert.Equal(ConfigDiagnosticCheckIds.LingranAuth, HostProbeRegistration.LingranAuthCheckId);
         Assert.Equal(ConfigDiagnosticCheckIds.LocalPortsAcl, HostProbeRegistration.LocalPortsAclCheckId);
         Assert.Equal(ConfigDiagnosticCheckIds.SystemProxy, HostProbeRegistration.SystemProxyCheckId);
 
@@ -23,7 +23,7 @@ public sealed class ConfigDiagnosticRegistrationTests
         var registry = registration.CreateRegistry();
         Assert.Same(probes.DnsFakeIp, registry.GetProbe(ConfigDiagnosticCheckIds.DnsFakeIp));
         Assert.Same(probes.EncryptedDns, registry.GetProbe(ConfigDiagnosticCheckIds.EncryptedDns));
-        Assert.Same(probes.Ts1Auth, registry.GetProbe(ConfigDiagnosticCheckIds.Ts1Auth));
+        Assert.Same(probes.LingranAuth, registry.GetProbe(ConfigDiagnosticCheckIds.LingranAuth));
         Assert.Same(probes.LocalPortsAcl, registry.GetProbe(ConfigDiagnosticCheckIds.LocalPortsAcl));
         Assert.Same(probes.SystemProxy, registry.GetProbe(ConfigDiagnosticCheckIds.SystemProxy));
         Assert.Same(registration.RuleSetSnapshot, registry.GetProbe(HostProbeRegistration.RuleSetSnapshotCheckId));
@@ -75,7 +75,7 @@ public sealed class ConfigDiagnosticRegistrationTests
             HostProbeRegistration.RuleSetSnapshotCheckId,
             ConfigDiagnosticCheckIds.DnsFakeIp,
             ConfigDiagnosticCheckIds.EncryptedDns,
-            ConfigDiagnosticCheckIds.Ts1Auth,
+            ConfigDiagnosticCheckIds.LingranAuth,
             ConfigDiagnosticCheckIds.LocalPortsAcl,
             ConfigDiagnosticCheckIds.SystemProxy,
         };

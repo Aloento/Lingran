@@ -28,11 +28,11 @@ public sealed class Http3ExitTunnelHandlerOracleTests
     }
 
     [Theory]
-    [InlineData("GET", "/", "application/x-ts1-exit", "1", "HTTP/3")]
-    [InlineData("POST", "/other", "application/x-ts1-exit", "1", "HTTP/3")]
+    [InlineData("GET", "/", "application/x-lingran-exit", "1", "HTTP/3")]
+    [InlineData("POST", "/other", "application/x-lingran-exit", "1", "HTTP/3")]
     [InlineData("POST", "/", "application/json", "1", "HTTP/3")]
-    [InlineData("POST", "/", "application/x-ts1-exit", "0", "HTTP/3")]
-    [InlineData("POST", "/", "application/x-ts1-exit", "1", "HTTP/2")]
+    [InlineData("POST", "/", "application/x-lingran-exit", "0", "HTTP/3")]
+    [InlineData("POST", "/", "application/x-lingran-exit", "1", "HTTP/2")]
     public async Task Cover_traffic_never_reaches_bearer_validation(
         string method, string path, string contentType, string exitHeader, string protocol)
     {
@@ -69,7 +69,7 @@ public sealed class Http3ExitTunnelHandlerOracleTests
         context.Request.Protocol = "HTTP/3";
         context.Request.Method = "POST";
         context.Request.Path = "/";
-        context.Request.ContentType = "application/x-ts1-exit";
+        context.Request.ContentType = "application/x-lingran-exit";
         context.Request.Headers["x-lingran-exit"] = "1";
         return context;
     }

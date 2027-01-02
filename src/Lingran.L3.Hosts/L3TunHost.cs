@@ -19,7 +19,7 @@ public enum L3TunHostState
 }
 
 /// <summary>
-/// Shared client QUIC-L3/1 TUN host. It opens one real OS TUN device (or an injected test device), runs the real
+/// Shared client QUIC-L3 TUN host. It opens one real OS TUN device (or an injected test device), runs the real
 /// <see cref="L3QuicClientSession"/>, and configures MTU/addresses/routes only from the accepted OFFER. Protection
 /// policy always keeps relay/loopback/link-local/multicast/private defaults outside TUN unless explicitly selected
 /// capture routes include them (never private opt-ins here). Unexpected session loss leaves the TUN and routes in
@@ -65,7 +65,7 @@ public sealed class L3TunHost : IAsyncDisposable
     public string? LastErrorCode { get { lock (_gate) return _lastErrorCode; } }
     public string? LastError { get { lock (_gate) return _lastError; } }
     public L3QuicTermination? Termination { get { lock (_gate) return _termination; } }
-    /// <summary>Completes when the QUIC-L3/1 session ends. On unexpected loss the host is Faulted and keeps the TUN/routes until explicit stop.</summary>
+    /// <summary>Completes when the QUIC-L3 session ends. On unexpected loss the host is Faulted and keeps the TUN/routes until explicit stop.</summary>
     public Task Completion => Volatile.Read(ref _completion);
     public L3QuicClientSession Session => _session;
     public bool PlatformApplied => Volatile.Read(ref _platformApplied) != 0;
@@ -92,7 +92,7 @@ public sealed class L3TunHost : IAsyncDisposable
         if (options.CreatePlatform is null && !L3ClientTunPlatforms.IsSupported)
         {
             throw new PlatformNotSupportedException(
-                "QUIC-L3/1 client TUN address/route configuration is not supported on this platform in this build. "
+                "QUIC-L3 client TUN address/route configuration is not supported on this platform in this build. "
                 + "Refusing to open a partial tunnel without a platform route/protection backend.");
         }
         byte requiredFamilies = options.OfferedFamilies;
@@ -264,7 +264,7 @@ public sealed class L3TunHost : IAsyncDisposable
             lock (_gate)
             {
                 _lastErrorCode = "l3.session_failed";
-                _lastError = "The QUIC-L3/1 session ended with an unexpected failure (" + exception.GetType().Name + ").";
+                _lastError = "The QUIC-L3 session ended with an unexpected failure (" + exception.GetType().Name + ").";
                 if (Volatile.Read(ref _explicitStop) == 0) _state = L3TunHostState.Faulted;
             }
             return;
@@ -276,7 +276,7 @@ public sealed class L3TunHost : IAsyncDisposable
             {
                 _state = L3TunHostState.Faulted;
                 _lastErrorCode = "l3.session_closed";
-                _lastError = "The QUIC-L3/1 session closed unexpectedly (close code 0x" + termination.CloseCode.ToString("X4") + "); the TUN and routes remain installed until explicit stop.";
+                _lastError = "The QUIC-L3 session closed unexpectedly (close code 0x" + termination.CloseCode.ToString("X4") + "); the TUN and routes remain installed until explicit stop.";
             }
         }
     }
@@ -302,10 +302,10 @@ public sealed class L3TunHost : IAsyncDisposable
             {
                 _state = L3TunHostState.Faulted;
                 _lastErrorCode = "l3.rollback_failed";
-                _lastError = "QUIC-L3/1 startup failed and client TUN rollback also failed; resources are retained for recovery.";
+                _lastError = "QUIC-L3 startup failed and client TUN rollback also failed; resources are retained for recovery.";
             }
             throw new L3TunHostStartException("l3.rollback_failed",
-                "QUIC-L3/1 startup failed and client TUN rollback also failed; the retained host keeps the TUN/platform open so StopAsync can retry rollback.",
+                "QUIC-L3 startup failed and client TUN rollback also failed; the retained host keeps the TUN/platform open so StopAsync can retry rollback.",
                 this, new AggregateException(startException, rollbackError!));
         }
         try
@@ -321,10 +321,10 @@ public sealed class L3TunHost : IAsyncDisposable
             {
                 _state = L3TunHostState.Faulted;
                 _lastErrorCode = "l3.start_cleanup_failed";
-                _lastError = "QUIC-L3/1 startup failed and cleanup did not complete; the retained host owns the remaining resources.";
+                _lastError = "QUIC-L3 startup failed and cleanup did not complete; the retained host owns the remaining resources.";
             }
             throw new L3TunHostStartException("l3.start_cleanup_failed",
-                "QUIC-L3/1 startup failed and cleanup did not complete; the retained host can be passed to StopAsync to retry disposal.",
+                "QUIC-L3 startup failed and cleanup did not complete; the retained host can be passed to StopAsync to retry disposal.",
                 this, new AggregateException(startException, cleanupException));
         }
     }
@@ -424,7 +424,7 @@ public sealed class L3TunHost : IAsyncDisposable
                 {
                     _state = L3TunHostState.Faulted;
                     _lastErrorCode = exception is OperationCanceledException ? "l3.stop_cancelled" : "l3.stop_failed";
-                    _lastError = "Stopping the QUIC-L3/1 host failed before rollback completed; the TUN and owned routes remain installed and stop can be retried (" + exception.GetType().Name + ").";
+                    _lastError = "Stopping the QUIC-L3 host failed before rollback completed; the TUN and owned routes remain installed and stop can be retried (" + exception.GetType().Name + ").";
                 }
             }
             throw;

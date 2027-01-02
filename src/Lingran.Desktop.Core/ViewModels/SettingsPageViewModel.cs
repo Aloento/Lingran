@@ -267,7 +267,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Help text of the carrier profile selector.</summary>
     public string CarrierProfileHelp => Text["settings.carrier.profile.help"];
 
-    /// <summary>Label of the StreamCoreV1 TLS backend selector.</summary>
+    /// <summary>Label of the StreamCore TLS backend selector.</summary>
     public string CarrierTlsBackendLabel => Text["settings.carrier.tlsBackend.label"];
 
     /// <summary>Help text of the TLS backend selector.</summary>
@@ -279,10 +279,10 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Help text of the look profile selector.</summary>
     public string CarrierLookProfileHelp => Text["settings.carrier.lookProfile.help"];
 
-    /// <summary>Label of the T1/TLS-TCP flow window field.</summary>
+    /// <summary>Label of the TLS-TCP flow window field.</summary>
     public string CarrierWindowLabel => Text["settings.carrier.window.label"];
 
-    /// <summary>Help text of the T1/TLS-TCP flow window field.</summary>
+    /// <summary>Help text of the TLS-TCP flow window field.</summary>
     public string CarrierWindowHelp => Text["settings.carrier.window.help"];
 
     /// <summary>Label of the tcpFallback selector.</summary>
@@ -421,7 +421,7 @@ public sealed class SettingsPageViewModel : PageViewModel
                 return string.Empty;
             }
 
-            if (state.FastTcpRawConfigured && state.Profile != QuicStreamProfile.StreamCoreV1)
+            if (state.FastTcpRawConfigured && state.Profile != QuicStreamProfile.StreamCore)
             {
                 return Text["settings.carrier.hint.rawProfile"];
             }
@@ -431,7 +431,7 @@ public sealed class SettingsPageViewModel : PageViewModel
                 return Text["settings.carrier.hint.strayFastTcpFallback"];
             }
 
-            if (state.Profile == QuicStreamProfile.StreamCoreV1)
+            if (state.Profile == QuicStreamProfile.StreamCore)
             {
                 if (state.FastTcpRawConfigured && state.FastTcpFallback == true && !state.TcpFallbackEnabled)
                 {
@@ -455,7 +455,7 @@ public sealed class SettingsPageViewModel : PageViewModel
 
             if (state.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes
                 && (state.Profile == QuicStreamProfile.Http3Exit
-                    || (state.Profile == QuicStreamProfile.StreamCoreV1 && !state.TcpFallbackEnabled)))
+                    || (state.Profile == QuicStreamProfile.StreamCore && !state.TcpFallbackEnabled)))
             {
                 return Text["settings.carrier.hint.windowProfile"];
             }
@@ -470,7 +470,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Localized options for the carrier profile selector.</summary>
     public IReadOnlyList<CarrierOption> CarrierProfileOptions => _carrierProfileOptions;
 
-    /// <summary>Localized options for the StreamCoreV1 TLS backend selector.</summary>
+    /// <summary>Localized options for the StreamCore TLS backend selector.</summary>
     public IReadOnlyList<CarrierOption> CarrierTlsBackendOptions => _carrierTlsBackendOptions;
 
     /// <summary>Localized options for the HTTP/3 look selector.</summary>
@@ -562,21 +562,21 @@ public sealed class SettingsPageViewModel : PageViewModel
     }
 
     /// <summary>Whether the TLS backend selector accepts edits for the current profile.</summary>
-    public bool IsCarrierTlsBackendEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCoreV1 };
+    public bool IsCarrierTlsBackendEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCore };
 
     /// <summary>Whether the look profile selector accepts edits for the current profile.</summary>
     public bool IsCarrierLookProfileEnabled => _carrierState is { Profile: QuicStreamProfile.Http3Exit };
 
     /// <summary>Whether the tcpFallback selector accepts edits for the current profile.</summary>
-    public bool IsCarrierTcpFallbackEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCoreV1 };
+    public bool IsCarrierTcpFallbackEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCore };
 
-    /// <summary>Whether the T1/TLS-TCP flow window applies to the current profile and fallback selection.</summary>
+    /// <summary>Whether the TLS-TCP flow window applies to the current profile and fallback selection.</summary>
     public bool IsCarrierWindowEnabled => _carrierState is { } state
-        && (state.Profile == QuicStreamProfile.TlsTcpV1 || state.TcpFallbackEnabled);
+        && (state.Profile == QuicStreamProfile.TlsTcp || state.TcpFallbackEnabled);
 
-    /// <summary>Whether the FastTCP mode selector accepts edits (raw block present on streamCoreV1).</summary>
+    /// <summary>Whether the FastTCP mode selector accepts edits (raw block present on streamCore).</summary>
     public bool IsCarrierFastTcpModeEnabled => _carrierState is
-        { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCoreV1 };
+        { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCore };
 
     /// <summary>Whether the document currently includes a fastTcpRaw block. Toggling creates or removes it only on explicit user action.</summary>
     public bool IsFastTcpRawConfigured
@@ -1544,8 +1544,8 @@ public sealed class SettingsPageViewModel : PageViewModel
     {
         _carrierProfileOptions =
         [
-            new("streamCoreV1", Text["enum.carrier.profile.streamCoreV1"]),
-            new("tlsTcpV1", Text["enum.carrier.profile.tlsTcpV1"]),
+            new("streamCore", Text["enum.carrier.profile.streamCore"]),
+            new("tlsTcp", Text["enum.carrier.profile.tlsTcp"]),
             new("http3Exit", Text["enum.carrier.profile.http3Exit"]),
         ];
         _carrierTlsBackendOptions =
@@ -1583,9 +1583,9 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     private static string ProfileKey(QuicStreamProfile profile) => profile switch
     {
-        QuicStreamProfile.TlsTcpV1 => "tlsTcpV1",
+        QuicStreamProfile.TlsTcp => "tlsTcp",
         QuicStreamProfile.Http3Exit => "http3Exit",
-        _ => "streamCoreV1",
+        _ => "streamCore",
     };
 
     private static string TlsBackendKey(QuicStreamTlsBackend backend) => backend switch
@@ -1657,7 +1657,7 @@ public sealed class SettingsPageViewModel : PageViewModel
                 quic.Remove("lookProfile");
             }
 
-            if (key == "streamCoreV1")
+            if (key == "streamCore")
             {
                 return;
             }
@@ -1674,7 +1674,7 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     private void ChangeTlsBackend(string key)
     {
-        if (_carrierState is not { Profile: QuicStreamProfile.StreamCoreV1 })
+        if (_carrierState is not { Profile: QuicStreamProfile.StreamCore })
         {
             return;
         }
@@ -1714,7 +1714,7 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     private void ChangeTcpFallback(string key)
     {
-        if (_carrierState is not { Profile: QuicStreamProfile.StreamCoreV1 })
+        if (_carrierState is not { Profile: QuicStreamProfile.StreamCore })
         {
             return;
         }
@@ -1739,7 +1739,7 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     private void ChangeFastTcpMode(string key)
     {
-        if (_carrierState is not { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCoreV1 })
+        if (_carrierState is not { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCore })
         {
             return;
         }

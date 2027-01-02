@@ -3,48 +3,48 @@ using System.Text.Json.Serialization;
 
 namespace Lingran.Nodes;
 
-/// <summary>One named TS1 access credential. The token is owned, never printed and zeroed on disposal.</summary>
-public sealed class Ts1Credential : IDisposable
+/// <summary>One named Lingran access credential. The token is owned, never printed and zeroed on disposal.</summary>
+public sealed class LingranCredential : IDisposable
 {
     private Secret? _token;
 
     /// <summary>Creates a credential, taking ownership of <paramref name="token"/>.</summary>
-    public Ts1Credential(string id, Secret token, string? label = null, DateTimeOffset? expiresAt = null)
+    public LingranCredential(string id, Secret token, string? label = null, DateTimeOffset? expiresAt = null)
     {
         ArgumentNullException.ThrowIfNull(token);
-        Id = Ts1Validation.NormalizeId(id, "$.credential.id");
+        Id = LingranValidation.NormalizeId(id, "$.credential.id");
         Label = label is null
             ? null
-            : Ts1Validation.NormalizeOptionalShortText(label, Ts1Limits.MaxCredentialLabelLength, "$.credential.label");
+            : LingranValidation.NormalizeOptionalShortText(label, LingranLimits.MaxCredentialLabelLength, "$.credential.label");
         ExpiresAt = expiresAt?.ToUniversalTime();
-        if (!Ts1TokenFormat.IsValidUtf8(token.RevealUtf8()))
+        if (!LingranTokenFormat.IsValidUtf8(token.RevealUtf8()))
         {
-            throw new Ts1FormatException("invalid_token", "$.credential.token");
+            throw new LingranFormatException("invalid_token", "$.credential.token");
         }
 
         _token = token;
     }
 
     /// <summary>Creates a credential from a canonical Base64url token string. The input string cannot be zeroed by .NET.</summary>
-    public static Ts1Credential FromToken(string id, string token, string? label = null, DateTimeOffset? expiresAt = null)
+    public static LingranCredential FromToken(string id, string token, string? label = null, DateTimeOffset? expiresAt = null)
     {
         ArgumentNullException.ThrowIfNull(token);
-        _ = Ts1Validation.NormalizeId(id, "$.credential.id");
+        _ = LingranValidation.NormalizeId(id, "$.credential.id");
         if (label is not null)
         {
-            _ = Ts1Validation.NormalizeOptionalShortText(label, Ts1Limits.MaxCredentialLabelLength, "$.credential.label");
+            _ = LingranValidation.NormalizeOptionalShortText(label, LingranLimits.MaxCredentialLabelLength, "$.credential.label");
         }
 
-        if (!Ts1TokenFormat.IsValid(token))
+        if (!LingranTokenFormat.IsValid(token))
         {
-            throw new Ts1FormatException("invalid_token", "$.credential.token");
+            throw new LingranFormatException("invalid_token", "$.credential.token");
         }
 
         // Credentials store the canonical token text; decoding is only a validation step here.
         Secret secret = Secret.FromString(token);
         try
         {
-            return new Ts1Credential(id, secret, label, expiresAt);
+            return new LingranCredential(id, secret, label, expiresAt);
         }
         catch
         {
@@ -66,7 +66,7 @@ public sealed class Ts1Credential : IDisposable
     [JsonIgnore]
     public bool IsDisposed => _token is null;
 
-    internal Secret TokenSecret => _token ?? throw new ObjectDisposedException(nameof(Ts1Credential));
+    internal Secret TokenSecret => _token ?? throw new ObjectDisposedException(nameof(LingranCredential));
 
     /// <summary>Reveals the token as a string for the caller's immediate use. The resulting string cannot be zeroed by this library.</summary>
     public string RevealToken() => TokenSecret.RevealString();
@@ -90,6 +90,6 @@ public sealed class Ts1Credential : IDisposable
         string expiry = ExpiresAt is null
             ? "none"
             : ExpiresAt.Value.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);
-        return $"Ts1Credential {{ Id = {Id}, Label = {Label ?? "(none)"}, ExpiresAt = {expiry}, Token = [redacted] }}";
+        return $"LingranCredential {{ Id = {Id}, Label = {Label ?? "(none)"}, ExpiresAt = {expiry}, Token = [redacted] }}";
     }
 }

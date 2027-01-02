@@ -18,7 +18,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
     private readonly string _nodeId;
     private readonly Uri _endpoint;
     private readonly string _serverName;
-    private readonly Ts1Credential _credential;
+    private readonly LingranCredential _credential;
     private readonly QuicStreamClientOptions _options;
     private readonly X509Certificate2[] _trustRoots;
     private int _state = (int)ClientRuntimeState.Idle;
@@ -31,7 +31,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
     private readonly CancellationTokenSource _lifetimeCts = new();
 
     /// <summary>Creates a session for one node. No network I/O happens until <see cref="StartAsync"/>.</summary>
-    public QuicStreamExitSession(string nodeId, Uri endpoint, string serverName, Ts1Credential credential, QuicStreamClientOptions options)
+    public QuicStreamExitSession(string nodeId, Uri endpoint, string serverName, LingranCredential credential, QuicStreamClientOptions options)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         ArgumentNullException.ThrowIfNull(endpoint);

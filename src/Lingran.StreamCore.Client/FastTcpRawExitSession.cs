@@ -24,7 +24,7 @@ public sealed class FastTcpRawExitOptions
     /// <summary>Explicit trust roots used to validate the StreamCore TLS 1.3 certificate.</summary>
     public IReadOnlyList<X509Certificate2> TrustRoots { get; init; } = [];
 
-    /// <summary>Bearer credential for TS1Q admission. Ignored when ClientHost FastTcpBootstrap is retained; needed only for direct standalone use without bootstrap.</summary>
+    /// <summary>Bearer credential for StreamCore admission. Ignored when ClientHost FastTcpBootstrap is retained; needed only for direct standalone use without bootstrap.</summary>
     public string? BearerToken { get; init; }
 
     /// <summary>Raw packet device selection (Linux TUN or WinDivert, bundled with Windows archives unless overridden).</summary>
@@ -39,7 +39,7 @@ public sealed class FastTcpRawExitOptions
     /// <summary>TLS 1.3 handshake timeout per direct flow or shared-session establishment.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
-    /// <summary>TS1Q admission timeout per direct flow or shared-session establishment.</summary>
+    /// <summary>StreamCore admission timeout per direct flow or shared-session establishment.</summary>
     public TimeSpan AdmissionTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
     /// <summary>Optional StreamCore protocol config factory receiving the MTU-geometry symbol budget.</summary>
@@ -66,7 +66,7 @@ public sealed class FastTcpRawExitOptions
 
 /// <summary>
 /// Raw-packet FastTCP carrier for one configured node: opens an explicit TUN/WinDivert device once. The
-/// legacy <see cref="FastTcpRawProtocolProfile.Default"/> path performs an appearance/TLS 1.3/TS1Q/TcpExit
+/// legacy <see cref="FastTcpRawProtocolProfile.Default"/> path performs an appearance/TLS 1.3/admission/TcpExit
 /// handshake per proxied TCP flow. The <see cref="FastTcpRawProtocolProfile.LossyWan"/> path establishes one
 /// long-lived admitted <see cref="TunnelClientSession"/> per raw exit and multiplexes TCP flows as TunnelCore
 /// logical flows over that session, rebuilding it only for a future flow after the shared session fails.
@@ -179,7 +179,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
                     ? sharedBootstrap.BearerToken
                     : _options.BearerToken;
                 if (string.IsNullOrWhiteSpace(sharedBearer))
-                    throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The raw FastTCP exit has no TS1Q bearer credential.");
+                    throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The raw FastTCP exit has no StreamCore bearer credential.");
                 byte[] sharedOpen;
                 try { sharedOpen = TcpExitProtocol.EncodeRequest(request); }
                 catch (ArgumentException exception)
@@ -189,7 +189,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
                 return await OpenSharedMuxFlowAsync(sharedOpen, cancellationToken, flowToken).ConfigureAwait(false);
             }
 
-            // Legacy default profile: keep the direct per-flow appearance/TLS/TS1Q/TcpExit wire behavior unchanged.
+            // Legacy default profile: keep the direct per-flow appearance/TLS/admission/TcpExit wire behavior unchanged.
             FastTcpAppearanceClientOptions appearance = _appearance;
             string? bearer = _options.BearerToken;
             string? overrideToken = null;
@@ -217,7 +217,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
                 bearer = bootstrap.BearerToken;
             }
             if (string.IsNullOrWhiteSpace(bearer))
-                throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The raw FastTCP exit has no TS1Q bearer credential.");
+                throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The raw FastTCP exit has no StreamCore bearer credential.");
             byte[] open;
             try { open = TcpExitProtocol.EncodeRequest(request); }
             catch (ArgumentException exception)
@@ -422,7 +422,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
             }
         }
         if (string.IsNullOrWhiteSpace(bearer))
-            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The raw FastTCP exit has no TS1Q bearer credential.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The raw FastTCP exit has no StreamCore bearer credential.");
         ProtocolConfig protocol = appearance.CreateSessionProtocolConfig(symbolBytes =>
             CreateRawProtocol(symbolBytes, appearance.MtuBytes, _options.ProtocolProfile, _options.ProtocolConfigFactory));
         FastTcpAppearanceSessionTransport? transport = null;

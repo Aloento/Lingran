@@ -143,7 +143,7 @@ public sealed class EntryFlowPolicyGate : IEntryFlowDispatcher
             case PolicyDecisionKind.Direct:
                 return (EntryPolicyDisposition.DirectUnsupported,
                     subject + " chose Direct (basis=" + decision.Basis.ToString() + ", protection=" + decision.Protection.ToString()
-                    + "). This slice has no Direct enforcement provider; Direct is denied rather than used as a TS1 bypass, and the downstream dispatcher is not called.");
+                    + "). This slice has no Direct enforcement provider; Direct is denied rather than used as a bypass, and the downstream dispatcher is not called.");
             case PolicyDecisionKind.Dns:
                 return (EntryPolicyDisposition.DnsUnsupported,
                     subject + " chose Dns. This slice executes no DNS action; the flow is denied and the downstream dispatcher is not called.");

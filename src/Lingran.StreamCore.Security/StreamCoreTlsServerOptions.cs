@@ -4,7 +4,7 @@ using Lingran.Auth;
 
 namespace Lingran.StreamCore.Security;
 
-/// <summary>Explicit server configuration for a TLS 1.3-only StreamCore session with TS1Q admission.</summary>
+/// <summary>Explicit server configuration for a TLS 1.3-only StreamCore session with StreamCore admission.</summary>
 public sealed class StreamCoreTlsServerOptions
 {
     /// <summary>Server leaf certificate with its private key. Required.</summary>
@@ -21,7 +21,7 @@ public sealed class StreamCoreTlsServerOptions
     /// </summary>
     public IReadOnlyList<X509Certificate2>? ServerIntermediateCertificates { get; init; }
 
-    /// <summary>Existing product token service used to authenticate the TS1Q bearer token. Required unless <see cref="TokenAuthenticator"/> is set.</summary>
+    /// <summary>Existing product token service used to authenticate the StreamCore bearer token. Required unless <see cref="TokenAuthenticator"/> is set.</summary>
     public BearerTokenService? Authenticator { get; init; }
 
     /// <summary>
@@ -37,7 +37,7 @@ public sealed class StreamCoreTlsServerOptions
     /// <summary>Deadline for the TLS 1.3 handshake. Default 10 seconds.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
-    /// <summary>Deadline for reading the TS1Q request, authenticating the bearer token and writing the response. Default 10 seconds.</summary>
+    /// <summary>Deadline for reading the StreamCore admission request, authenticating the bearer token and writing the response. Default 10 seconds.</summary>
     public TimeSpan AdmissionTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
@@ -65,7 +65,7 @@ public sealed class StreamCoreTlsServerOptions
             }
         }
         if (Authenticator is null && TokenAuthenticator is null)
-            throw new ArgumentException("Configure Authenticator or TokenAuthenticator for TS1Q admission.", nameof(Authenticator));
+            throw new ArgumentException("Configure Authenticator or TokenAuthenticator for StreamCore admission.", nameof(Authenticator));
         TlsOptionsValidation.ValidateTimeout(HandshakeTimeout, nameof(HandshakeTimeout));
         TlsOptionsValidation.ValidateTimeout(AdmissionTimeout, nameof(AdmissionTimeout));
     }

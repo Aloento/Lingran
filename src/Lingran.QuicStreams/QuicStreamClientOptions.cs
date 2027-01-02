@@ -41,7 +41,7 @@ public sealed class QuicStreamClientOptions
     public void Validate()
     {
         if (Profile != QuicStreamProfile.Http3Exit)
-            throw new ArgumentException("QuicStreamClientOptions only supports the http3Exit profile; use StreamCoreV1 or T1/TLS-TCP for product carriers.", nameof(Profile));
+            throw new ArgumentException("QuicStreamClientOptions only supports the http3Exit profile; use StreamCore or TLS-TCP for product carriers.", nameof(Profile));
         if (!Enum.IsDefined(LookProfile))
             throw new ArgumentOutOfRangeException(nameof(LookProfile), LookProfile, "LookProfile must be Default or U2Look.");
         if (TrustRoots is null || TrustRoots.Count == 0 || TrustRoots.Count > MaxTrustRoots || TrustRoots.Any(static root => root is null))

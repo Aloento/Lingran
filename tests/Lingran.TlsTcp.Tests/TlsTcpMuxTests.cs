@@ -55,13 +55,13 @@ public sealed class TlsTcpMuxTests
             Task[] flows = Enumerable.Range(0, 4).Select(async i =>
             {
                 TlsTcpMuxFlow flow = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
-                byte[] payload = T1TestData.Payload(180 * 1024 + i * 7919, (byte)(i + 1));
+                byte[] payload = TlsTcpTestData.Payload(180 * 1024 + i * 7919, (byte)(i + 1));
                 Task write = Task.Run(async () =>
                 {
-                    await T1TestData.WriteAllFlowAsync(flow, payload, timeout.Token);
+                    await TlsTcpTestData.WriteAllFlowAsync(flow, payload, timeout.Token);
                     await flow.CompleteWritesAsync(timeout.Token);
                 }, timeout.Token);
-                byte[] echoed = await T1TestData.ReadExactlyFlowAsync(flow, payload.Length, timeout.Token);
+                byte[] echoed = await TlsTcpTestData.ReadExactlyFlowAsync(flow, payload.Length, timeout.Token);
                 await write;
                 Assert.Equal(payload, echoed);
                 int eof = await flow.ReadAsync(new byte[1], timeout.Token);
@@ -95,12 +95,12 @@ public sealed class TlsTcpMuxTests
             Assert.Equal(TcpExitStatus.LimitExceeded, rejected.Status);
             byte[] payload = Encoding.ASCII.GetBytes("still-works");
             await first.WriteAsync(payload, timeout.Token);
-            Assert.Equal(payload, await T1TestData.ReadExactlyFlowAsync(first, payload.Length, timeout.Token));
+            Assert.Equal(payload, await TlsTcpTestData.ReadExactlyFlowAsync(first, payload.Length, timeout.Token));
             await second.DisposeAsync();
             // A slot released by reset is reusable for a new flow id.
             TlsTcpMuxFlow replacement = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
             await replacement.WriteAsync(payload, timeout.Token);
-            Assert.Equal(payload, await T1TestData.ReadExactlyFlowAsync(replacement, payload.Length, timeout.Token));
+            Assert.Equal(payload, await TlsTcpTestData.ReadExactlyFlowAsync(replacement, payload.Length, timeout.Token));
         }
         finally
         {
@@ -180,7 +180,7 @@ public sealed class TlsTcpMuxTests
             TlsTcpMuxFlow second = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
             byte[] payload = Encoding.ASCII.GetBytes("next-flow-ok");
             await second.WriteAsync(payload, timeout.Token);
-            Assert.Equal(payload, await T1TestData.ReadExactlyFlowAsync(second, payload.Length, timeout.Token));
+            Assert.Equal(payload, await TlsTcpTestData.ReadExactlyFlowAsync(second, payload.Length, timeout.Token));
         }
         finally
         {

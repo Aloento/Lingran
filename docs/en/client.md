@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/client.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-`lingran` is the foreground proxy client. By default it listens on loopback and offers HTTP CONNECT and SOCKS5 CONNECT. Allowed TCP flows go to a selected node over the default StreamCoreV1 UDP carrier with T1/TLS-TCP fallback for new flows (or direct `tlsTcpV1` / `http3Exit`), or through the explicit raw-IP QUIC-L3/1 path. There is no direct fallback. TUN, system proxy and L3 require explicit opt-in flags; see the [CLI reference](cli.md).
+`lingran` is the foreground proxy client. By default it listens on loopback and offers HTTP CONNECT and SOCKS5 CONNECT. Allowed TCP flows go to a selected node over the default StreamCore UDP carrier with TLS-TCP fallback for new flows (or direct `tlsTcp` / `http3Exit`), or through the explicit raw-IP QUIC-L3 path. There is no direct fallback. TUN, system proxy and L3 require explicit opt-in flags; see the [CLI reference](cli.md).
 
 ## Configuration file rules
 
@@ -23,7 +23,7 @@ The Settings page has an **Import configuration** section in addition to the man
 
 ## Default client configuration
 
-Omitting `quicStream` selects `streamCoreV1` with `tcpFallback` defaulting to `true`, so the node endpoint host and numeric port are used for StreamCoreV1 UDP and same-port T1 fallback. Adjust paths and the endpoint to your server, and pass explicit PEM trust roots.
+Omitting `quicStream` selects `streamCore` with `tcpFallback` defaulting to `true`, so the node endpoint host and numeric port are used for StreamCore UDP and same-port TLS-TCP fallback. Adjust paths and the endpoint to your server, and pass explicit PEM trust roots.
 
 ```json
 {
@@ -57,8 +57,8 @@ Omitting `quicStream` selects `streamCoreV1` with `tcpFallback` defaulting to `t
 | `tun` | No | Windows TUN capture settings. Requires explicit `run` flags; see [Windows TUN](windows-tun.md). |
 | `systemProxy` | No | Explicit OS proxy integration switch. See the [CLI reference](cli.md). |
 | `lanShare` | No | Present in the schema only. Enabling it is rejected and it is not supported. |
-| `quicStream` | No | Carrier settings for StreamCoreV1 (default, T1 fallback), direct T1 or explicit HTTP/3 cover. |
-| `l3` | No | Raw-IP QUIC-L3/1 settings. Requires explicit `--l3` flags; see [QUIC-L3/1 host](l3-host.md). |
+| `quicStream` | No | Carrier settings for StreamCore (default, TLS-TCP fallback), direct TLS-TCP or explicit HTTP/3 cover. |
+| `l3` | No | Raw-IP QUIC-L3 settings. Requires explicit `--l3` flags; see [QUIC-L3 host](l3-host.md). |
 
 ## Local proxy
 
@@ -88,9 +88,9 @@ Values use binary units (1 KiB = 1024 B). Zero means no measured TCP payload, no
 
 | Profile | Node `endpoint` |
 | :--- | :--- |
-| `streamCoreV1` (default) | The server `quicStream` shared UDP endpoint and same-port T1 fallback, for example `https://edge.example.com:8443/`. Only host and port are used. |
+| `streamCore` (default) | The server `quicStream` shared UDP endpoint and same-port TLS-TCP fallback, for example `https://edge.example.com:8443/`. Only host and port are used. |
 | `http3Exit` | The public cover endpoint on the shared TCP/UDP port, for example `https://edge.example.com/`. |
-| `tlsTcpV1` | The server `quicStream` TCP endpoint, for example `https://edge.example.com:8443/`. This is a real TLS/TCP endpoint, not UDP or an HTTP/3 cover listener. |
+| `tlsTcp` | The server `quicStream` TCP endpoint, for example `https://edge.example.com:8443/`. This is a real TLS/TCP endpoint, not UDP or an HTTP/3 cover listener. |
 | `l3` | The server `l3.port` endpoint, for example `https://edge.example.com:9443/`. |
 
 The CLI supports `environment` and `file` credential references. `kind: "file"` requires `--secret-file-root <dir>`; the named file must be a single owner-only file of at most 4096 bytes under that root. The `store` kind is rejected. Never put a raw token in the configuration.
@@ -200,19 +200,19 @@ Example custom DNS using IP-literal upstreams. Pass a separate PEM trust bundle 
 
 | Field | Default | Rules |
 | :--- | :--- | :--- |
-| `profile` | `streamCoreV1` | `streamCoreV1`, `tlsTcpV1` or `http3Exit`; must match the server. Unknown or unsupported values fail validation. |
-| `tlsBackend` | `auto` | `auto`, `platform` or `portable`; only valid for `streamCoreV1`. `auto` uses platform TLS 1.3 when available and the portable backend on Windows 10; `platform` fails closed without TLS 1.3; `portable` forces pure C# TLS 1.3 with explicit roots. |
-| `tcpFallback` | `true` on `streamCoreV1` | Omitted/null means `true`; `false` disables fallback; `true` is valid only for `streamCoreV1`. The server must enable its same-port T1 listener. Existing flows are never migrated or replayed; both carriers down fails closed with no DIRECT path. |
-| `tlsTcpFlowWindowBytes` | 4194304 (4 MiB) | Per-flow T1 receive window, 4096–16777216 bytes; valid for `tlsTcpV1` or `streamCoreV1` fallback. This is not a QUIC stream window. |
+| `profile` | `streamCore` | `streamCore`, `tlsTcp` or `http3Exit`; must match the server. Unknown or unsupported values fail validation. |
+| `tlsBackend` | `auto` | `auto`, `platform` or `portable`; only valid for `streamCore`. `auto` uses platform TLS 1.3 when available and the portable backend on Windows 10; `platform` fails closed without TLS 1.3; `portable` forces pure C# TLS 1.3 with explicit roots. |
+| `tcpFallback` | `true` on `streamCore` | Omitted/null means `true`; `false` disables fallback; `true` is valid only for `streamCore`. The server must enable its same-port TLS-TCP listener. Existing flows are never migrated or replayed; both carriers down fails closed with no DIRECT path. |
+| `tlsTcpFlowWindowBytes` | 4194304 (4 MiB) | Per-flow TLS-TCP receive window, 4096–16777216 bytes; valid for `tlsTcp` or `streamCore` fallback. This is not a QUIC stream window. |
 | `lookProfile` | omitted (`default`) | `u2Look` is accepted only with `profile: http3Exit`. It selects the managed client-only look stack with no silent fallback, allows only CUBIC and rejects conflicting tuning. It may be slower than native MsQuic and is an appearance option, not a speed guarantee. |
 
-`streamCoreV1` requires `--trust-root <file>` with explicit PEM anchors, an HTTPS node endpoint and a valid `serverName` (defaults to the endpoint host). Each TCP exit flow uses one StreamCore + TLS 1.3 + TS1Q session (standard ALPN `h3`) to the selected server address. A real UDP readiness probe runs first; failure or loss of UDP moves only new flows to T1 on the same endpoint host and numeric port with bounded backoff and a circuit breaker, without replaying an Open failure. StreamCore rate control defaults to `fate`; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) are valid only with `streamCoreV1`.
+`streamCore` requires `--trust-root <file>` with explicit PEM anchors, an HTTPS node endpoint and a valid `serverName` (defaults to the endpoint host). Each TCP exit flow uses one StreamCore + TLS 1.3 + admission session (standard ALPN `h3`) to the selected server address. A real UDP readiness probe runs first; failure or loss of UDP moves only new flows to TLS-TCP on the same endpoint host and numeric port with bounded backoff and a circuit breaker, without replaying an Open failure. StreamCore rate control defaults to `fate`; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) are valid only with `streamCore`.
 
-`tlsTcpV1` is the TCP-exit-only direct carrier: real TCP + TLS 1.3 with standard HTTPS ALPN `h2`, TS1Q bearer admission inside TLS, and a length-framed credit-windowed flow mux. It requires explicit `--trust-root` anchors, an HTTPS endpoint and strict `serverName` validation; Windows 10 uses the C# portable TLS 1.3 backend. Defaults are a 4 MiB per-flow window and 64 concurrent flows; it rejects HTTP/3 cover co-binding and QUIC-only tuning. See [Protocols and modes](protocols.md).
+`tlsTcp` is the TCP-exit-only direct carrier: real TCP + TLS 1.3 with standard HTTPS ALPN `h2`, StreamCore bearer admission inside TLS, and a length-framed credit-windowed flow mux. It requires explicit `--trust-root` anchors, an HTTPS endpoint and strict `serverName` validation; Windows 10 uses the C# portable TLS 1.3 backend. Defaults are a 4 MiB per-flow window and 64 concurrent flows; it rejects HTTP/3 cover co-binding and QUIC-only tuning. See [Protocols and modes](protocols.md).
 
 **FastTCP raw opt-in.** `quicStream.fastTcpRaw` adds raw FastTCP off by default. It needs a distinct service `serverPort` (matching the server's `--fasttcp-raw-port`), `admissionKeyEnv` naming an environment variable with the admission key, and Linux TUN/CAP_NET_ADMIN or WinDivert. Windows x64 archives include the pinned WinDivert 2.2.2 x64 DLL and driver beside the CLI; an explicit `winDivertDllPath` overrides that location, and `winDivertFilter` may be omitted to derive a narrow filter from `localAddress`, `serverAddress` and `serverPort`. With `fastTcpFallback: true` plus enabled `tcpFallback`, new flows try StreamCore → FastTCP → TLS-TCP; raw-only mode requires `tcpFallback: false`. `protocolProfile: lossyWan` is a further both-end option. The default configuration remains the two-tier StreamCore → TLS-TCP path.
 
-## QUIC-L3/1 raw-IP opt-in
+## QUIC-L3 raw-IP opt-in
 
 An `l3` section is a separate raw-IP host path; it does not use the `tun` section. Configuring `l3` requires `--l3 --l3-state-dir <absolute-directory>` on `check-config` and `run`, and `run` also requires `--trust-root <file>`. The flags without an `l3` section are rejected. `l3` conflicts with a configured `tun`, `systemProxy.enabled`, non-system DNS and Fake-IP; it does not conflict with `quicStream`.
 
@@ -225,7 +225,7 @@ An `l3` section is a separate raw-IP host path; it does not use the `tun` sectio
 }
 ```
 
-`capture.mode` is `split` (default; 1–128 canonical unique routes) or `full` (no `routes`; captures `0.0.0.0/0` and `::/0`). `requestedMtu` defaults to 1500 (1280–1500); `captureTable` defaults to 51820; `bypassRuleBasePriority` defaults to 16000 and `dispatchRulePriority` to 17000. Linux, Windows and macOS client route/address backends exist with different platform limits; see [QUIC-L3/1 host](l3-host.md).
+`capture.mode` is `split` (default; 1–128 canonical unique routes) or `full` (no `routes`; captures `0.0.0.0/0` and `::/0`). `requestedMtu` defaults to 1500 (1280–1500); `captureTable` defaults to 51820; `bypassRuleBasePriority` defaults to 16000 and `dispatchRulePriority` to 17000. Linux, Windows and macOS client route/address backends exist with different platform limits; see [QUIC-L3 host](l3-host.md).
 
 ## Windows TUN opt-in
 
@@ -279,7 +279,7 @@ The report lists decisions, selector results and rule explanations. It assumes s
 - Fake-IP on the CLI: the schema field exists but is rejected.
 - A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; system DNS takeover, TUN, L3 and system-proxy modes are explicit opt-ins. System DNS takeover changes resolver settings but does not tunnel DNS queries.
 - Relay hops are not implemented. Mobile clients load configuration from app-private storage or the iOS App Group and provide in-app import from a JSON file or clipboard; see [Android client](android-client.md) and [iOS client](ios-client.md).
-- Windows/macOS full-tunnel L3 and Windows client-to-Windows L3 have platform limitations; see [QUIC-L3/1 host](l3-host.md).
+- Windows/macOS full-tunnel L3 and Windows client-to-Windows L3 have platform limitations; see [QUIC-L3 host](l3-host.md).
 
 ---
 

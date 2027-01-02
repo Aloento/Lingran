@@ -10,9 +10,9 @@ using Lingran.QuicStreams;
 namespace Lingran.ServerHost;
 
 /// <summary>
-/// Config-driven QUIC-L3/1 server composition: starts the real cover host, copies its active certificate leaf,
+/// Config-driven QUIC-L3 server composition: starts the real cover host, copies its active certificate leaf,
 /// starts the selected platform kernel gateway backend (Linux by default, macOS, or the Windows WinDivert/Wintun
-/// backend; fail-closed elsewhere) and runs the real QUIC-L3/1 listener on the backend's TUN. Disposal closes the L3 server, rolls back the gateway, releases the
+/// backend; fail-closed elsewhere) and runs the real QUIC-L3 listener on the backend's TUN. Disposal closes the L3 server, rolls back the gateway, releases the
 /// cloned certificate, then stops the cover host.
 /// </summary>
 public sealed class L3ServerHost : IAsyncDisposable
@@ -67,7 +67,7 @@ public sealed class L3ServerHost : IAsyncDisposable
         {
             await host.StartAsync(cancellationToken).ConfigureAwait(false);
             if (!host.CoverServer.TryCopyCurrentServerCertificate(out leaf, out chain, out _) || leaf is null)
-                throw new InvalidOperationException("The cover host has no active server certificate to copy for QUIC-L3/1.");
+                throw new InvalidOperationException("The cover host has no active server certificate to copy for QUIC-L3.");
             var quicOptions = configured.CreateQuicServerOptions(leaf);
             IL3GatewayBackend backend;
             if (configured.MacOsGatewayOptions is not null)
@@ -146,6 +146,6 @@ public sealed class L3ServerHost : IAsyncDisposable
         }
         try { await Host.DisposeAsync().ConfigureAwait(false); } catch (Exception exception) { failures.Add(exception); }
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        if (failures.Count > 1) throw new AggregateException("Disposing the QUIC-L3/1 server host failed.", failures);
+        if (failures.Count > 1) throw new AggregateException("Disposing the QUIC-L3 server host failed.", failures);
     }
 }

@@ -42,9 +42,9 @@ lingran help
 
 ### run
 
-组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认 `streamCoreV1` 使用基于 UDP 的 StreamCoreV1 与同端口 T1 回退；仅当 StreamCore 活跃时，SOCKS5 UDP ASSOCIATE 使用原生 StreamCore 数据报承载（T1、FastTCP raw 与 HTTP/3 对 UDP 失败关闭，切换走会关闭已有 UDP 关联）；`tlsTcpV1` 直接选择 T1；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
+组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认 `streamCore` 使用基于 UDP 的 StreamCore 与同端口 TLS-TCP 回退；仅当 StreamCore 活跃时，SOCKS5 UDP ASSOCIATE 使用原生 StreamCore 数据报承载（TLS-TCP、FastTCP raw 与 HTTP/3 对 UDP 失败关闭，切换走会关闭已有 UDP 关联）；`tlsTcp` 直接选择 TLS-TCP；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
 
-StreamCoreV1 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate`）、`--streamcore-rate-mbps <n>`（仅配合 `brutal`，`0 < n <= 100000`）与 `--streamcore-udp-offload`（Linux GSO/GRO，默认关闭；不支持的内核回退到托管路径）。在非 Linux 或非 StreamCoreV1 profile 上请求 `--streamcore-udp-offload` 会被拒绝。`--tls12-compatibility` 是 ServerHost 选项，对 QUIC 会被拒绝。
+StreamCore 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate`）、`--streamcore-rate-mbps <n>`（仅配合 `brutal`，`0 < n <= 100000`）与 `--streamcore-udp-offload`（Linux GSO/GRO，默认关闭；不支持的内核回退到托管路径）。在非 Linux 或非 StreamCore profile 上请求 `--streamcore-udp-offload` 会被拒绝。`--tls12-compatibility` 是 ServerHost 选项，对 QUIC 会被拒绝。
 
 ### system-proxy-restore 与 system-proxy-recover
 
@@ -72,16 +72,16 @@ StreamCoreV1 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate
 | `--facts <file>` | 仅 `simulate-policy`。严格合成流事实 JSON。 |
 | `--secret-file-root <dir>` | 仅属主可访问的目录，包含文件凭据引用（`kind: file`）。 |
 | `--check-secrets` | 仅 `check-config`：解析凭据并校验宿主组合；需要 `--trust-root`。 |
-| `--trust-root <file>` | PEM CERTIFICATE 包（1–64 个锚点），替代平台信任用于 StreamCoreV1、T1/TLS-TCP 与 http3Exit；`run` 与 `check-config --check-secrets` 必需。 |
+| `--trust-root <file>` | PEM CERTIFICATE 包（1–64 个锚点），替代平台信任用于 StreamCore、TLS-TCP 与 http3Exit；`run` 与 `check-config --check-secrets` 必需。 |
 | `--dns-trust-root <file>` | 用于 DoH/DoT DNS 上游的 PEM CERTIFICATE 包（1–64 个锚点）；自定义 DNS 使用任一加密上游时必需。 |
 | `--system-dns` | 仅 `run` 与 `check-config`：启用带本地回环 DNS 转发器的操作系统解析器接管。需要 `--system-dns-state-dir` 与自定义加密或回环 DNS 策略；`run` 需要管理员权限。与 `--l3`、`--tun-*` 冲突。 |
 | `--system-dns-state-dir <dir>` | 已存在的绝对、非重解析目录，用于接管日志；带 `--system-dns` 以及 `system-dns-restore`/`system-dns-recover` 时必需。 |
 | `--system-dns-interface <name>` | Windows 目标网卡；省略时选择活动的 IPv4 默认路由网卡。可与 `--system-dns` 及两个维护命令一起使用。 |
 | `--system-dns-service <name>` | macOS `networksetup` 服务名；在 macOS 上必需。可与 `--system-dns` 及两个维护命令一起使用。 |
 | `--rule-set-store <dir>` | 使用已初始化本地更新存储的活动 bundle 替代内嵌规则集。在 `tun` 或 `l3` 下被拒绝。 |
-| `--streamcore-rate-control <mode>` | `streamCoreV1` 流的 `fate`（默认）、`brutal` 或 `bbr`。 |
+| `--streamcore-rate-control <mode>` | `streamCore` 流的 `fate`（默认）、`brutal` 或 `bbr`。 |
 | `--streamcore-rate-mbps <n>` | 仅 `brutal` 的固定发送速率；`0 < n <= 100000`。 |
-| `--streamcore-udp-offload` | 显式启用自有 StreamCoreV1 UDP socket 上的 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`。默认关闭。 |
+| `--streamcore-udp-offload` | 显式启用自有 StreamCore UDP socket 上的 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`。默认关闭。 |
 | `--system-proxy-consent <os>` | `windows`、`linux-gnome` 或 `macos`；托管系统代理变更的逐次显式同意。 |
 | `--system-proxy-app-data <dir>` | 已存在的绝对非重解析目录，用于系统代理日志。 |
 | `--system-proxy-service <name>` | macOS `networksetup` 服务名；只与 `macos` 同意一起有效。 |
@@ -92,7 +92,7 @@ StreamCoreV1 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate
 | `--tun-state-dir <dir>` | 绝对、非重解析目录，用于独占 TUN 宿主锁与持久路由日志。 |
 | `--tun-create` | 使用官方 Wintun 驱动创建 Wintun 适配器；只与 `--tun-adapter` 一起有效。 |
 | `--tun-wintun-dll <file>` | 官方 `wintun.dll` 的绝对路径；省略时只加载可执行文件旁的 DLL。 |
-| `--l3` | 为带 `l3` 段的配置显式启用 QUIC-L3/1 原始 IP TUN 宿主。需要 `--l3-state-dir` 与 `--trust-root`；拒绝 `--tun-*`、`tun`、`systemProxy.enabled`、自定义 DNS 与 `--rule-set-store`。 |
+| `--l3` | 为带 `l3` 段的配置显式启用 QUIC-L3 原始 IP TUN 宿主。需要 `--l3-state-dir` 与 `--trust-root`；拒绝 `--tun-*`、`tun`、`systemProxy.enabled`、自定义 DNS 与 `--rule-set-store`。 |
 | `--l3-state-dir <dir>` | 绝对、非重解析状态目录，用于独占 L3 TUN 锁与路由事务日志。 |
 | `-h`, `--help` | 打印帮助并退出 0。 |
 
@@ -126,9 +126,9 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--secret-file-root <dir>` | `kind: file` 的 `SecretReference` 的根目录。 |
 | `--tls12-compatibility` | 为旧版/测试启用 TLS 1.2；文档包含 `quicStream` 或 `l3` 时被拒绝。 |
 | `--ephemeral-ports-for-testing` | 把公开监听器绑定到未使用的测试端口（仅测试）。 |
-| `--streamcore-rate-control <mode>` | `fate`（默认）、`brutal` 或 `bbr`；显式 StreamCoreV1 节奏/拥塞策略。 |
+| `--streamcore-rate-control <mode>` | `fate`（默认）、`brutal` 或 `bbr`；显式 StreamCore 节奏/拥塞策略。 |
 | `--streamcore-rate-mbps <n>` | `brutal` 的固定发送速率（Mbps）；`0 < n <= 100000`。 |
-| `--streamcore-udp-offload` | 在共享 StreamCoreV1 监听器上显式启用 Linux GSO/GRO（默认关闭）。 |
+| `--streamcore-udp-offload` | 在共享 StreamCore 监听器上显式启用 Linux GSO/GRO（默认关闭）。 |
 | `--fasttcp-bootstrap-port <port>` | 可选显式 bootstrap 目标端口；raw FastTCP 省略时自动挂载。 |
 | `--fasttcp-bootstrap-key-env <name>` | 可选 bootstrap HMAC 密钥环境变量（base64/base64url/hex，至少 32 字节）。 |
 | `--fasttcp-bootstrap-token-store <dir>` | 与 `token` 共享的持久 bearer 令牌目录（可选；显式模式默认内存）。 |

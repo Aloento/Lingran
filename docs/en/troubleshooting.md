@@ -22,7 +22,7 @@ If the error is about credentials, encrypted DNS, a TUN adapter, or L3, add the 
 - `error: --store must be an absolute directory path.`: the `token` command was given a relative `--store`. Use an absolute directory and the same path in `quicStream.tokenStoreDirectory`.
 - Unknown field, wrong-case name, duplicate key, comment, or trailing comma: the JSON is strict. Compare against the [server](server.md) or [client](client.md) examples instead of adding extra fields.
 - `client_host.unsupported_capability`: a `tun` section was supplied without explicit TUN flags. Plain `run` and `check-config` reject it; see [Windows TUN](windows-tun.md) or use the separate `l3` path.
-- Port or listener conflict: the cover listener must not collide on bind address and port. In `http3Exit`, `quicStream.bind:port` must equal one cover listener; default `streamCoreV1` uses one numeric port for UDP and the T1 fallback TCP listener, independent of the cover TCP port.
+- Port or listener conflict: the cover listener must not collide on bind address and port. In `http3Exit`, `quicStream.bind:port` must equal one cover listener; default `streamCore` uses one numeric port for UDP and the TLS-TCP fallback TCP listener, independent of the cover TCP port.
 
 ## Certificates and tokens
 
@@ -39,7 +39,7 @@ See [Server configuration](server.md) and [Quick start](quick-start.md). ServerH
 
 ## Network and proxy failures
 
-- **Connection refused or timed out:** confirm the server is running, the client endpoint uses the correct profile and port, and the host firewall allows TCP and UDP as required. Default `streamCoreV1` uses UDP and TCP on the same `quicStream` port (with T1 fallback on TCP); `http3Exit` shares one cover port; `tlsTcpV1` uses the TCP `quicStream` port.
+- **Connection refused or timed out:** confirm the server is running, the client endpoint uses the correct profile and port, and the host firewall allows TCP and UDP as required. Default `streamCore` uses UDP and TCP on the same `quicStream` port (with TLS-TCP fallback on TCP); `http3Exit` shares one cover port; `tlsTcp` uses the TCP `quicStream` port.
 - **TLS or certificate name error:** check the endpoint host, `serverName`, certificate SAN/`serverAuth` EKU, and the exact `--trust-root` passed to `run` or `check-config --check-secrets`.
 - **HTTP 407 or SOCKS5 authentication required:** the local proxy has no user/password layer; only applications configured to use it reach the loopback listener. Bind is loopback-only and not a LAN-sharing proxy.
 - **Domain names fail under `dns.mode: system`:** domain targets require `dns.mode: custom` in the CLI. With `system` mode use IP literals. See [Client configuration](client.md).
@@ -51,9 +51,9 @@ See [Server configuration](server.md) and [Quick start](quick-start.md). ServerH
 - **`cli.system_dns_recovery_required` or desktop `desktop_runtime.system_dns_recovery_required`:** an unresolved takeover journal exists in the state directory. Nothing was overwritten. Run `lingran system-dns-restore --system-dns-state-dir <dir>` or `lingran system-dns-recover --system-dns-state-dir <dir>` with the same target option used to start (`--system-dns-interface` on Windows, `--system-dns-service` on macOS) and sufficient privileges. Exit code `0` and `outcome=Restored` or `outcome=Recovered` confirm the journal was cleared.
 - **Restore failed (`cli.system_dns_restore_failed`, `cli.system_dns_recover_failed`, or desktop cleanup failure):** the journal is retained so recovery can be retried. Read the reported target, run the recovery command above, and do not reconnect or reuse the state directory until it succeeds. There is no automatic crash recovery or watchdog.
 - **DNS queries fail while the proxy works:** system DNS takeover forwards directly to the configured upstreams, not through the proxy tunnel. If direct access to those upstreams is blocked or their TLS trust is wrong, resolution fails instead of falling back to another resolver. Check direct egress, the `--dns-trust-root` bundle and IP-literal endpoints, then restore or recover DNS before disabling the feature.
-- **UDP ASSOCIATE fails closed:** native UDP is available only while StreamCore is the active carrier. T1/TLS-TCP fallback, `tlsTcpV1`, FastTCP raw and `http3Exit` carry TCP exits only and refuse UDP ASSOCIATE; switching away from StreamCore closes existing UDP associations. Restore a working StreamCore primary. UDP payloads are limited to 65468 bytes per datagram (no IP fragmentation) and are dropped if larger; the exit must also allow the numeric destination in the configured allow-list.
-- **UDP primary fails:** default `streamCoreV1` requires UDP readiness and a reachable UDP port. If UDP is unavailable or lost, new flows move to same-port T1 when fallback is enabled (the default); existing flows are not migrated, failed Opens are not replayed, and existing UDP associations are closed. Without fallback, fix the UDP firewall/port.
-- **Unknown or unsupported profile rejected:** use `streamCoreV1`, `tlsTcpV1` or `http3Exit`, and remove fields that do not belong to the chosen profile. See [Protocols and modes](protocols.md).
+- **UDP ASSOCIATE fails closed:** native UDP is available only while StreamCore is the active carrier. TLS-TCP fallback, `tlsTcp`, FastTCP raw and `http3Exit` carry TCP exits only and refuse UDP ASSOCIATE; switching away from StreamCore closes existing UDP associations. Restore a working StreamCore primary. UDP payloads are limited to 65468 bytes per datagram (no IP fragmentation) and are dropped if larger; the exit must also allow the numeric destination in the configured allow-list.
+- **UDP primary fails:** default `streamCore` requires UDP readiness and a reachable UDP port. If UDP is unavailable or lost, new flows move to same-port TLS-TCP when fallback is enabled (the default); existing flows are not migrated, failed Opens are not replayed, and existing UDP associations are closed. Without fallback, fix the UDP firewall/port.
+- **Unknown or unsupported profile rejected:** use `streamCore`, `tlsTcp` or `http3Exit`, and remove fields that do not belong to the chosen profile. See [Protocols and modes](protocols.md).
 - **Desktop traffic stays at 0 B or speed drops to zero:** counters cover only TCP payload forwarded through the desktop runtime's loopback entry, and speed is averaged over the last 3 seconds. Confirm applications use the local proxy endpoint shown in the app; idle speeds fall to 0 B/s, and disconnecting clears the counters. UDP, CLI/TUN/L3 hosts and traffic sent directly to another proxy are not counted, and latency is not measured.
 
 ## TUN, system proxy, system DNS, and tuning
@@ -75,14 +75,14 @@ See [Server configuration](server.md) and [Quick start](quick-start.md). ServerH
 | `host.l3_platform_unsupported` | Server L3 is only composed for Linux, macOS 14+, and Windows with a WinDivert directory (Windows archives stage one in `server/`). Check the platform and required fields. |
 | `l3.rollback_failed` / `l3.recovery_failed` | Stop and resolve the reported TUN/route/journal transaction before starting again. Do not delete an active state directory. |
 | Windows server L3 fails preflight | Set `l3.winDivertDllDirectory` to an absolute directory containing the pinned WinDivert 2.2.2 files (Windows archives stage them in `server/`). `serve` verifies the pinned DLL/SYS digests and Authenticode; `check-config` checks syntax only. WinDivert is not WFP kernel NAT. |
-| L3 does not pass on one machine or full-tunnel is unproven | Read the platform requirements in [QUIC-L3/1 host](l3-host.md). Do not use `tun` flags for L3. |
+| L3 does not pass on one machine or full-tunnel is unproven | Read the platform requirements in [QUIC-L3 host](l3-host.md). Do not use `tun` flags for L3. |
 
 ## Getting more detail
 
 - [CLI reference](cli.md) for every flag and range.
 - [Server configuration](server.md) and [Client configuration](client.md) for schema details.
 - [Security and trust](security.md) for permissions, tokens, and trust limits.
-- [QUIC-L3/1 host](l3-host.md) for raw-IP tunnel requirements and limits.
+- [QUIC-L3 host](l3-host.md) for raw-IP tunnel requirements and limits.
 
 ---
 

@@ -5,13 +5,13 @@ using System.Text.Json;
 
 namespace Lingran.Nodes;
 
-internal static class Ts1Json
+internal static class LingranJson
 {
     private static readonly JsonDocumentOptions DocumentOptions = new()
     {
         AllowTrailingCommas = false,
         CommentHandling = JsonCommentHandling.Disallow,
-        MaxDepth = Ts1Limits.MaxJsonDepth
+        MaxDepth = LingranLimits.MaxJsonDepth
     };
 
     private static readonly JsonWriterOptions WriterOptions = new() { Indented = false };
@@ -27,26 +27,26 @@ internal static class Ts1Json
         }
         catch (EncoderFallbackException)
         {
-            throw new Ts1FormatException("invalid_json", "$");
+            throw new LingranFormatException("invalid_json", "$");
         }
     }
 
     public static JsonDocument ParseDocument(ReadOnlySpan<byte> utf8)
     {
-        if (utf8.Length > Ts1Limits.MaxDocumentBytes) throw new Ts1FormatException("document_too_large", "$");
+        if (utf8.Length > LingranLimits.MaxDocumentBytes) throw new LingranFormatException("document_too_large", "$");
         if (utf8.Length >= 3 && utf8[0] == 0xEF && utf8[1] == 0xBB && utf8[2] == 0xBF)
         {
             utf8 = utf8[3..];
         }
 
-        if (utf8.Length == 0) throw new Ts1FormatException("invalid_json", "$");
+        if (utf8.Length == 0) throw new LingranFormatException("invalid_json", "$");
         try
         {
             return JsonDocument.Parse(utf8.ToArray(), DocumentOptions);
         }
         catch (JsonException)
         {
-            throw new Ts1FormatException("invalid_json", "$");
+            throw new LingranFormatException("invalid_json", "$");
         }
     }
 
@@ -64,19 +64,19 @@ internal static class Ts1Json
 
     public static Dictionary<string, JsonElement> ReadObject(JsonElement element, string path, params string[] allowed)
     {
-        if (element.ValueKind != JsonValueKind.Object) throw new Ts1FormatException("invalid_type", path);
+        if (element.ValueKind != JsonValueKind.Object) throw new LingranFormatException("invalid_type", path);
         var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (JsonProperty property in element.EnumerateObject())
         {
             if (Array.IndexOf(allowed, property.Name) < 0)
             {
                 // Deliberately do not echo an attacker-controlled property name.
-                throw new Ts1FormatException("unknown_field", path);
+                throw new LingranFormatException("unknown_field", path);
             }
 
             if (!result.TryAdd(property.Name, property.Value))
             {
-                throw new Ts1FormatException("duplicate_field", $"{path}.{property.Name}");
+                throw new LingranFormatException("duplicate_field", $"{path}.{property.Name}");
             }
         }
 
@@ -87,7 +87,7 @@ internal static class Ts1Json
     {
         if (!properties.TryGetValue(name, out JsonElement value))
         {
-            throw new Ts1FormatException("missing_field", $"{parentPath}.{name}");
+            throw new LingranFormatException("missing_field", $"{parentPath}.{name}");
         }
 
         return value;
@@ -95,15 +95,15 @@ internal static class Ts1Json
 
     public static string ReadString(JsonElement element, string path)
     {
-        if (element.ValueKind != JsonValueKind.String) throw new Ts1FormatException("invalid_type", path);
-        return element.GetString() ?? throw new Ts1FormatException("invalid_type", path);
+        if (element.ValueKind != JsonValueKind.String) throw new LingranFormatException("invalid_type", path);
+        return element.GetString() ?? throw new LingranFormatException("invalid_type", path);
     }
 
     public static int ReadInt32(JsonElement element, string path)
     {
         if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt32(out int value))
         {
-            throw new Ts1FormatException("invalid_type", path);
+            throw new LingranFormatException("invalid_type", path);
         }
 
         return value;
@@ -114,18 +114,18 @@ internal static class Ts1Json
         JsonElement version = Require(properties, "version", path);
         if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int number))
         {
-            throw new Ts1FormatException("invalid_type", path + ".version");
+            throw new LingranFormatException("invalid_type", path + ".version");
         }
 
-        if (number != Ts1Limits.CurrentVersion)
+        if (number != LingranLimits.CurrentVersion)
         {
-            throw new Ts1FormatException("unsupported_version", path + ".version");
+            throw new LingranFormatException("unsupported_version", path + ".version");
         }
 
         string format = ReadString(Require(properties, "format", path), path + ".format");
         if (!string.Equals(format, expectedFormat, StringComparison.Ordinal))
         {
-            throw new Ts1FormatException("unsupported_format", path + ".format");
+            throw new LingranFormatException("unsupported_format", path + ".format");
         }
     }
 
@@ -135,7 +135,7 @@ internal static class Ts1Json
         if (text.Length == 0 || text != text.Trim() || !HasExplicitOffset(text)
             || !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset value))
         {
-            throw new Ts1FormatException("invalid_timestamp", path);
+            throw new LingranFormatException("invalid_timestamp", path);
         }
 
         return value.ToUniversalTime();
@@ -156,18 +156,18 @@ internal static class Ts1Json
         return time.IndexOf('+') >= 0 || time.IndexOf('-') >= 0;
     }
 
-    public static void WriteManifest(Utf8JsonWriter writer, Ts1NodeManifest manifest)
+    public static void WriteManifest(Utf8JsonWriter writer, LingranNodeManifest manifest)
     {
         writer.WriteStartObject();
-        writer.WriteString("format", Ts1Formats.Manifest);
-        writer.WriteNumber("version", Ts1Limits.CurrentVersion);
+        writer.WriteString("format", LingranFormats.Manifest);
+        writer.WriteNumber("version", LingranLimits.CurrentVersion);
         writer.WriteStartArray("nodes");
-        foreach (Ts1Node node in manifest.Nodes) WriteNode(writer, node);
+        foreach (LingranNode node in manifest.Nodes) WriteNode(writer, node);
         writer.WriteEndArray();
         writer.WriteEndObject();
     }
 
-    private static void WriteNode(Utf8JsonWriter writer, Ts1Node node)
+    private static void WriteNode(Utf8JsonWriter writer, LingranNode node)
     {
         writer.WriteStartObject();
         writer.WriteString("id", node.Id);
@@ -189,14 +189,14 @@ internal static class Ts1Json
         writer.WriteEndObject();
     }
 
-    public static Ts1NodeManifest ReadManifest(JsonElement element, string path)
+    public static LingranNodeManifest ReadManifest(JsonElement element, string path)
     {
         Dictionary<string, JsonElement> properties = ReadObject(element, path, "format", "version", "nodes");
-        CheckEnvelope(properties, path, Ts1Formats.Manifest);
+        CheckEnvelope(properties, path, LingranFormats.Manifest);
         JsonElement nodesElement = Require(properties, "nodes", path);
-        if (nodesElement.ValueKind != JsonValueKind.Array) throw new Ts1FormatException("invalid_type", path + ".nodes");
-        if (nodesElement.GetArrayLength() > Ts1Limits.MaxNodes) throw new Ts1FormatException("too_many_nodes", path + ".nodes");
-        var nodes = new List<Ts1Node>();
+        if (nodesElement.ValueKind != JsonValueKind.Array) throw new LingranFormatException("invalid_type", path + ".nodes");
+        if (nodesElement.GetArrayLength() > LingranLimits.MaxNodes) throw new LingranFormatException("too_many_nodes", path + ".nodes");
+        var nodes = new List<LingranNode>();
         int index = 0;
         foreach (JsonElement nodeElement in nodesElement.EnumerateArray())
         {
@@ -204,10 +204,10 @@ internal static class Ts1Json
             index++;
         }
 
-        return Ts1NodeManifest.Create(nodes);
+        return LingranNodeManifest.Create(nodes);
     }
 
-    private static Ts1Node ReadNode(JsonElement element, string path)
+    private static LingranNode ReadNode(JsonElement element, string path)
     {
         Dictionary<string, JsonElement> properties = ReadObject(
             element, path, "id", "displayName", "region", "credentialId", "endpoint", "carriers");
@@ -217,18 +217,18 @@ internal static class Ts1Json
             ? ReadString(regionElement, path + ".region")
             : null;
         string credentialId = ReadString(Require(properties, "credentialId", path), path + ".credentialId");
-        Ts1Endpoint endpoint = ReadEndpoint(Require(properties, "endpoint", path), path + ".endpoint");
+        LingranEndpoint endpoint = ReadEndpoint(Require(properties, "endpoint", path), path + ".endpoint");
         IReadOnlyList<string>? carriers = null;
         if (properties.TryGetValue("carriers", out JsonElement carriersElement))
         {
             if (carriersElement.ValueKind != JsonValueKind.Array)
             {
-                throw new Ts1FormatException("invalid_type", path + ".carriers");
+                throw new LingranFormatException("invalid_type", path + ".carriers");
             }
 
-            if (carriersElement.GetArrayLength() > Ts1Limits.MaxCarriers)
+            if (carriersElement.GetArrayLength() > LingranLimits.MaxCarriers)
             {
-                throw new Ts1FormatException("too_many_items", path + ".carriers");
+                throw new LingranFormatException("too_many_items", path + ".carriers");
             }
 
             var values = new List<string>();
@@ -242,10 +242,10 @@ internal static class Ts1Json
             carriers = values;
         }
 
-        return new Ts1Node(id, displayName, endpoint, credentialId, region, carriers);
+        return new LingranNode(id, displayName, endpoint, credentialId, region, carriers);
     }
 
-    private static Ts1Endpoint ReadEndpoint(JsonElement element, string path)
+    private static LingranEndpoint ReadEndpoint(JsonElement element, string path)
     {
         Dictionary<string, JsonElement> properties = ReadObject(element, path, "host", "port", "serverName");
         string host = ReadString(Require(properties, "host", path), path + ".host");
@@ -253,10 +253,10 @@ internal static class Ts1Json
         string? serverName = properties.TryGetValue("serverName", out JsonElement serverNameElement)
             ? ReadString(serverNameElement, path + ".serverName")
             : null;
-        return new Ts1Endpoint(host, port, serverName);
+        return new LingranEndpoint(host, port, serverName);
     }
 
-    public static void WriteCredential(Utf8JsonWriter writer, Ts1Credential credential)
+    public static void WriteCredential(Utf8JsonWriter writer, LingranCredential credential)
     {
         writer.WriteStartObject();
         writer.WriteString("id", credential.Id);
@@ -266,14 +266,14 @@ internal static class Ts1Json
         writer.WriteEndObject();
     }
 
-    public static void WriteCredentials(Utf8JsonWriter writer, IReadOnlyList<Ts1Credential> credentials)
+    public static void WriteCredentials(Utf8JsonWriter writer, IReadOnlyList<LingranCredential> credentials)
     {
         writer.WriteStartArray("credentials");
-        foreach (Ts1Credential credential in credentials) WriteCredential(writer, credential);
+        foreach (LingranCredential credential in credentials) WriteCredential(writer, credential);
         writer.WriteEndArray();
     }
 
-    public static Ts1Credential ReadCredential(JsonElement element, string path)
+    public static LingranCredential ReadCredential(JsonElement element, string path)
     {
         Dictionary<string, JsonElement> properties = ReadObject(element, path, "id", "label", "token", "expiresAt");
         string id = ReadString(Require(properties, "id", path), path + ".id");
@@ -284,14 +284,14 @@ internal static class Ts1Json
         DateTimeOffset? expiresAt = properties.TryGetValue("expiresAt", out JsonElement expiryElement)
             ? ReadTimestamp(expiryElement, path + ".expiresAt")
             : null;
-        return Ts1Credential.FromToken(id, token, label, expiresAt);
+        return LingranCredential.FromToken(id, token, label, expiresAt);
     }
 
-    public static List<Ts1Credential> ReadCredentialArray(JsonElement element, string path)
+    public static List<LingranCredential> ReadCredentialArray(JsonElement element, string path)
     {
-        if (element.ValueKind != JsonValueKind.Array) throw new Ts1FormatException("invalid_type", path);
-        if (element.GetArrayLength() > Ts1Limits.MaxCredentials) throw new Ts1FormatException("too_many_credentials", path);
-        var credentials = new List<Ts1Credential>();
+        if (element.ValueKind != JsonValueKind.Array) throw new LingranFormatException("invalid_type", path);
+        if (element.GetArrayLength() > LingranLimits.MaxCredentials) throw new LingranFormatException("too_many_credentials", path);
+        var credentials = new List<LingranCredential>();
         try
         {
             int index = 0;
@@ -305,53 +305,53 @@ internal static class Ts1Json
         }
         catch
         {
-            foreach (Ts1Credential credential in credentials) credential.Dispose();
+            foreach (LingranCredential credential in credentials) credential.Dispose();
             throw;
         }
     }
 
-    public static Ts1CredentialDocument ReadCredentialDocument(JsonElement element, string path)
+    public static LingranCredentialDocument ReadCredentialDocument(JsonElement element, string path)
     {
         Dictionary<string, JsonElement> properties = ReadObject(element, path, "format", "version", "credentials");
-        CheckEnvelope(properties, path, Ts1Formats.Credentials);
-        List<Ts1Credential> credentials = ReadCredentialArray(Require(properties, "credentials", path), path + ".credentials");
+        CheckEnvelope(properties, path, LingranFormats.Credentials);
+        List<LingranCredential> credentials = ReadCredentialArray(Require(properties, "credentials", path), path + ".credentials");
         try
         {
-            return new Ts1CredentialDocument(credentials);
+            return new LingranCredentialDocument(credentials);
         }
         catch
         {
-            foreach (Ts1Credential credential in credentials) credential.Dispose();
+            foreach (LingranCredential credential in credentials) credential.Dispose();
             throw;
         }
     }
 
-    public static void WriteConfig(Utf8JsonWriter writer, Ts1NodeManifest manifest, IReadOnlyList<Ts1Credential> credentials)
+    public static void WriteConfig(Utf8JsonWriter writer, LingranNodeManifest manifest, IReadOnlyList<LingranCredential> credentials)
     {
         writer.WriteStartObject();
-        writer.WriteString("format", Ts1Formats.Config);
-        writer.WriteNumber("version", Ts1Limits.CurrentVersion);
+        writer.WriteString("format", LingranFormats.Config);
+        writer.WriteNumber("version", LingranLimits.CurrentVersion);
         writer.WritePropertyName("manifest");
         WriteManifest(writer, manifest);
         if (credentials.Count > 0) WriteCredentials(writer, credentials);
         writer.WriteEndObject();
     }
 
-    public static Ts1ConfigDocument ReadConfig(JsonElement element, string path)
+    public static LingranConfigDocument ReadConfig(JsonElement element, string path)
     {
         Dictionary<string, JsonElement> properties = ReadObject(element, path, "format", "version", "manifest", "credentials");
-        CheckEnvelope(properties, path, Ts1Formats.Config);
-        Ts1NodeManifest manifest = ReadManifest(Require(properties, "manifest", path), path + ".manifest");
-        List<Ts1Credential> credentials = properties.TryGetValue("credentials", out JsonElement credentialsElement)
+        CheckEnvelope(properties, path, LingranFormats.Config);
+        LingranNodeManifest manifest = ReadManifest(Require(properties, "manifest", path), path + ".manifest");
+        List<LingranCredential> credentials = properties.TryGetValue("credentials", out JsonElement credentialsElement)
             ? ReadCredentialArray(credentialsElement, path + ".credentials")
-            : new List<Ts1Credential>();
+            : new List<LingranCredential>();
         try
         {
-            return new Ts1ConfigDocument(manifest, credentials);
+            return new LingranConfigDocument(manifest, credentials);
         }
         catch
         {
-            foreach (Ts1Credential credential in credentials) credential.Dispose();
+            foreach (LingranCredential credential in credentials) credential.Dispose();
             throw;
         }
     }

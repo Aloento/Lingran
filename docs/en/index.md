@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/index.md) · [README](../../README.md)
 
-Lingran is a full-featured C# L3 proxy optimized for high-loss and unstable networks. The default data plane is **StreamCoreV1 over UDP with TLS 1.3** plus same-port **T1/TLS-TCP** fallback for new flows. **QUIC-L3/1** provides an explicit raw-IP TUN tunnel; other transports and capture modes are explicit opt-ins. The server serves an HTTPS cover site, authenticates bearer tokens and enforces numeric allowlists.
+Lingran is a full-featured C# L3 proxy optimized for high-loss and unstable networks. The default data plane is **StreamCore over UDP with TLS 1.3** plus same-port **TLS-TCP** fallback for new flows. **QUIC-L3** provides an explicit raw-IP TUN tunnel; other transports and capture modes are explicit opt-ins. The server serves an HTTPS cover site, authenticates bearer tokens and enforces numeric allowlists.
 
 ## Start here
 
@@ -13,9 +13,9 @@ Lingran is a full-featured C# L3 proxy optimized for high-loss and unstable netw
 | Configure the exit server, certificates, tokens and service management | [Server configuration](server.md) |
 | Configure the local proxy, nodes, pools, policy, DNS and tuning | [Client configuration](client.md) |
 | See what desktop traffic metrics include | [Desktop traffic metrics](client.md#desktop-traffic-metrics) |
-| Choose StreamCoreV1 + T1 fallback, T1, FastTCP, HTTP/3 cover or L3 | [Protocols and modes](protocols.md) |
+| Choose StreamCore + TLS-TCP fallback, TLS-TCP, FastTCP, HTTP/3 cover or L3 | [Protocols and modes](protocols.md) |
 | Look up commands, flags, defaults and exit codes | [CLI reference](cli.md) |
-| Configure the QUIC-L3/1 raw-IP host | [QUIC-L3/1 host](l3-host.md) |
+| Configure the QUIC-L3 raw-IP host | [QUIC-L3 host](l3-host.md) |
 | Capture IPv4 TCP through foreground Windows TUN | [Windows TUN](windows-tun.md) |
 | Protect keys, tokens and trust | [Security and trust](security.md) |
 | Fix an error or refused connection | [Troubleshooting](troubleshooting.md) |
@@ -27,11 +27,11 @@ Lingran is a full-featured C# L3 proxy optimized for high-loss and unstable netw
 
 | Mode | Use it when… | What to configure |
 | :--- | :--- | :--- |
-| **StreamCoreV1 + T1 fallback** (default) | You want UDP primary transport with TCP fallback for new flows | Both sides `quicStream.profile: streamCoreV1` (also the default when omitted), the same UDP/TCP bind IP and port, trust roots, and a port outside the HTTPS cover listener. `tcpFallback` defaults to `true`. [Details](protocols.md#streamcorev1-and-t1-fallback) |
-| **T1/TLS-TCP only** | You need TCP-only operation or explicit diagnosis without UDP | Both sides `quicStream.profile: tlsTcpV1`; TCP exits only, kernel TCP congestion control, trust roots required. [Details](protocols.md#tls-13-and-t1tls-tcp) |
+| **StreamCore + TLS-TCP fallback** (default) | You want UDP primary transport with TCP fallback for new flows | Both sides `quicStream.profile: streamCore` (also the default when omitted), the same UDP/TCP bind IP and port, trust roots, and a port outside the HTTPS cover listener. `tcpFallback` defaults to `true`. [Details](protocols.md#streamcore-and-tls-tcp-fallback) |
+| **TLS-TCP only** | You need TCP-only operation or explicit diagnosis without UDP | Both sides `quicStream.profile: tlsTcp`; TCP exits only, kernel TCP congestion control, trust roots required. [Details](protocols.md#tls-13-and-tls-tcp) |
 | **HTTP/3 cover** | Exits should share a public HTTP/3-capable cover port | Both sides `quicStream.profile: http3Exit`; server `quicStream` port must match a cover listener. Optional client `lookProfile: u2Look`; TCP exits only. [Details](protocols.md#http3-cover-profile) |
 | **FastTCP raw** | You want the opt-in raw-packet carrier, alone or as the middle tier | Client and server `quicStream.fastTcpRaw` with a distinct raw server port; `fastTcpFallback: true` enables StreamCore → FastTCP → TLS-TCP. Needs Linux TUN or WinDivert (bundled with Windows x64 archives). [Details](protocols.md#fasttcp-raw-carrier) |
-| **QUIC-L3/1 raw IP** | You need an IPv4/IPv6 TUN tunnel with forwarding, NAT and ICMP | Server `l3` section instead of `quicStream`; client `l3` section plus `run --l3 --l3-state-dir <dir>` and `--trust-root`. [Details](l3-host.md) |
+| **QUIC-L3 raw IP** | You need an IPv4/IPv6 TUN tunnel with forwarding, NAT and ICMP | Server `l3` section instead of `quicStream`; client `l3` section plus `run --l3 --l3-state-dir <dir>` and `--trust-root`. [Details](l3-host.md) |
 | **Windows TUN** | You need foreground numeric IPv4 TCP capture on Windows | `tun` section plus `run --tun-adapter ... --tun-state-dir ...`, Wintun 0.14.1 (bundled with Windows x64 archives) and elevation. [Details](windows-tun.md) |
 
 ## Reference and legal

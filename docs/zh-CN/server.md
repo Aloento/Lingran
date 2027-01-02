@@ -2,9 +2,9 @@
 
 **简体中文** | [English](../en/server.md) · [文档索引](index.md) · [快速开始](quick-start.md)
 
-`Lingran.ServerHost` 是参考出口服务器。它始终提供 HTTPS **cover** 站点，并可提供 `quicStream` TCP 出口服务或原始 IP 的 QUIC-L3/1 出口（`l3`）。两段互斥；都不配置时服务器仅提供 cover。默认前台运行，不会自动安装服务，也没有签名安装器。可选的 C# `service install|uninstall|status` 命令管理 systemd、launchd 或 Windows SCM，另有显式启用的 macOS L3 LaunchDaemon 辅助功能（见[服务管理](#服务管理)与 [L3 宿主](l3-host.md)）。
+`Lingran.ServerHost` 是参考出口服务器。它始终提供 HTTPS **cover** 站点，并可提供 `quicStream` TCP 出口服务或原始 IP 的 QUIC-L3 出口（`l3`）。两段互斥；都不配置时服务器仅提供 cover。默认前台运行，不会自动安装服务，也没有签名安装器。可选的 C# `service install|uninstall|status` 命令管理 systemd、launchd 或 Windows SCM，另有显式启用的 macOS L3 LaunchDaemon 辅助功能（见[服务管理](#服务管理)与 [L3 宿主](l3-host.md)）。
 
-参数与退出码见 [CLI 参考](cli.md)；原始 IP 路由见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
+参数与退出码见 [CLI 参考](cli.md)；原始 IP 路由见 [QUIC-L3 宿主显式启用](l3-host.md)。
 
 ## 配置文件规则
 
@@ -32,7 +32,7 @@
     "welcome": { "brandName": "Example" }
   },
   "quicStream": {
-    "profile": "streamCoreV1",
+    "profile": "streamCore",
     "bind": "0.0.0.0",
     "port": 8443,
     "tokenStoreDirectory": "C:\\lingran\\example-tokens",
@@ -43,7 +43,7 @@
 }
 ```
 
-省略 `profile` 时同样是 `streamCoreV1`；在 `streamCoreV1` 上省略或 null 的 `tcpFallback` 会启用回退。服务器随后在 UDP `bind:port` 绑定 StreamCoreV1，并在同一 IP 与数值端口以相同证书、令牌存储和允许列表绑定 T1/TLS-TCP。客户端仍需要信任根。请把所有占位值替换为主机本地绝对路径与 RFC 5737/测试地址。
+省略 `profile` 时同样是 `streamCore`；在 `streamCore` 上省略或 null 的 `tcpFallback` 会启用回退。服务器随后在 UDP `bind:port` 绑定 StreamCore，并在同一 IP 与数值端口以相同证书、令牌存储和允许列表绑定 TLS-TCP。客户端仍需要信任根。请把所有占位值替换为主机本地绝对路径与 RFC 5737/测试地址。
 
 ## 顶层字段
 
@@ -54,8 +54,8 @@
 | `listeners` | 是 | 1–8 个 HTTPS cover 监听器。各有唯一 `id`、IP 字面量 `bind` 和 1–65535 的 `port`；两个监听器不得共享绑定地址与端口。允许 `0.0.0.0`。 |
 | `certificate` | 是 | 证书来源；见[证书](#证书)。 |
 | `cover` | 是 | 未认证 HTTPS 请求看到的内容；见 [cover 模式](#cover-模式)。 |
-| `quicStream` | 否 | TCP 出口服务：StreamCoreV1（默认，带 T1 回退）、直接 T1 或显式 HTTP/3 cover。与 `l3` 互斥。 |
-| `l3` | 否 | 原始 IP QUIC-L3/1 出口；与 `quicStream` 互斥。见 [L3 宿主](l3-host.md)。 |
+| `quicStream` | 否 | TCP 出口服务：StreamCore（默认，带 TLS-TCP 回退）、直接 TLS-TCP 或显式 HTTP/3 cover。与 `l3` 互斥。 |
+| `l3` | 否 | 原始 IP QUIC-L3 出口；与 `quicStream` 互斥。见 [L3 宿主](l3-host.md)。 |
 
 ## 证书
 
@@ -84,26 +84,26 @@
 
 | 字段 | 默认/范围 | 用途 |
 | :--- | :--- | :--- |
-| `bind` | 必需 IP 字面量 | StreamCoreV1 UDP 监听器、T1 TCP 监听器或 HTTP/3 cover 监听器地址。 |
-| `port` | 必需 1–65535 | StreamCoreV1 的 UDP 端口；默认回退启用时也是 T1 TCP 端口。`tlsTcpV1` 的 TCP 端口；`http3Exit` 必须匹配一个 cover 监听器的绑定地址与端口。 |
+| `bind` | 必需 IP 字面量 | StreamCore UDP 监听器、TLS-TCP TCP 监听器或 HTTP/3 cover 监听器地址。 |
+| `port` | 必需 1–65535 | StreamCore 的 UDP 端口；默认回退启用时也是 TLS-TCP TCP 端口。`tlsTcp` 的 TCP 端口；`http3Exit` 必须匹配一个 cover 监听器的绑定地址与端口。 |
 | `tokenStoreDirectory` | 必需的绝对已存在目录 | 保存 `bearer-tokens.json`；`check-config`/`serve` 前必须存在（权限允许时 `token issue` 会创建）。 |
 | `allow` | 必需 1–32 条规则 | 数值 TCP 允许列表：`{ "cidr": "<canonical numeric CIDR>", "ports": [1..64 distinct ports] }`；拒绝 `/0`，默认拒绝，不接受通配符或主机名。 |
-| `profile` | `streamCoreV1` | `streamCoreV1`、`tlsTcpV1` 或 `http3Exit`；已移除/未知值校验失败。 |
-| `tlsBackend` | `auto` | `auto`、`platform` 或 `portable`；仅对 `streamCoreV1` 合法。`platform` 在没有 TLS 1.3 时失败关闭；`portable` 强制带显式信任根的纯 C# TLS 1.3。 |
-| `tcpFallback` | 在 `streamCoreV1` 上 `true` | 省略/null 表示 `true`；`false` 禁用 T1 回退。仅对 `streamCoreV1` 合法。 |
-| `tlsTcpFlowWindowBytes` | 4194304（4 MiB） | 4096–16777216 字节；`tlsTcpV1` 或 StreamCoreV1 回退的每流 T1 credit。有效流数 × 窗口必须不超过 `receiveWindowBudgetBytes`。 |
-| `receiveWindowBudgetBytes` | 268435456（256 MiB） | 至少 64 MiB；限制 T1 流 credit/并发。 |
+| `profile` | `streamCore` | `streamCore`、`tlsTcp` 或 `http3Exit`；已移除/未知值校验失败。 |
+| `tlsBackend` | `auto` | `auto`、`platform` 或 `portable`；仅对 `streamCore` 合法。`platform` 在没有 TLS 1.3 时失败关闭；`portable` 强制带显式信任根的纯 C# TLS 1.3。 |
+| `tcpFallback` | 在 `streamCore` 上 `true` | 省略/null 表示 `true`；`false` 禁用 TLS-TCP 回退。仅对 `streamCore` 合法。 |
+| `tlsTcpFlowWindowBytes` | 4194304（4 MiB） | 4096–16777216 字节；`tlsTcp` 或 StreamCore 回退的每流 TLS-TCP credit。有效流数 × 窗口必须不超过 `receiveWindowBudgetBytes`。 |
+| `receiveWindowBudgetBytes` | 268435456（256 MiB） | 至少 64 MiB；限制 TLS-TCP 流 credit/并发。 |
 | `maxConcurrentSessions` | 4 | 1–32。 |
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256。 |
-| `maxConcurrentFlows` | 64 | 1–4096；`streamCoreV1` 为 1–1024。 |
+| `maxConcurrentFlows` | 64 | 1–4096；`streamCore` 为 1–1024。 |
 
 不支持的字段会被配置校验拒绝；DATAGRAM 与 FEC 开关不属于当前 schema。`http3Exit` 的 cover Kestrel 监听器拥有 QUIC 传输参数；省略 `congestionControl` 解析为 `cubic`，冲突的 QUIC 传输调优会导致校验失败。
 
 ## 配置
 
-**StreamCoreV1 与 T1 回退（默认）。** 共享 UDP 监听器按远端端点与会话 ID 严格解复用。每条准入流映射到一个 StreamCore 会话，由 TLS 1.3 保护（标准 ALPN `h3`、TLS 内 TS1Q bearer 准入、cover 证书），随后复用已有 TcpExit open 头、数值允许列表与连接器。StreamCore 上没有流 mux。启用回退时服务器在同一绑定 IP 与数值端口启动 T1 TLS/TCP 监听器。客户端执行真实 UDP 就绪探测，并在 UDP 失败或失联时以有界退避/熔断器把新流切到 T1；已有流不迁移。`tcpFallback=false` 禁用 TCP 监听器。TLS 1.3 为强制项；Windows 10 Schannel 不支持，因此 `auto`/`portable` 在那里选择纯 C# 后端。`check-config` 打印所选载体/TLS 后端但不绑定端口。服务器默认 `fate` 速率控制；`--streamcore-rate-control fate|brutal|bbr` 与 `--streamcore-rate-mbps`（仅 Brutal）可按次覆盖，其他配置拒绝。
+**StreamCore 与 TLS-TCP 回退（默认）。** 共享 UDP 监听器按远端端点与会话 ID 严格解复用。每条准入流映射到一个 StreamCore 会话，由 TLS 1.3 保护（标准 ALPN `h3`、TLS 内 StreamCore bearer 准入、cover 证书），随后复用已有 TcpExit open 头、数值允许列表与连接器。StreamCore 上没有流 mux。启用回退时服务器在同一绑定 IP 与数值端口启动 TLS-TCP 监听器。客户端执行真实 UDP 就绪探测，并在 UDP 失败或失联时以有界退避/熔断器把新流切到 TLS-TCP；已有流不迁移。`tcpFallback=false` 禁用 TCP 监听器。TLS 1.3 为强制项；Windows 10 Schannel 不支持，因此 `auto`/`portable` 在那里选择纯 C# 后端。`check-config` 打印所选载体/TLS 后端但不绑定端口。服务器默认 `fate` 速率控制；`--streamcore-rate-control fate|brutal|bbr` 与 `--streamcore-rate-mbps`（仅 Brutal）可按次覆盖，其他配置拒绝。
 
-**直接 T1/TLS-TCP（`tlsTcpV1`）。** 在 `bind:port` 启动一个真实 TCP 监听器，使用 cover 证书做 TLS 1.3（标准 HTTPS ALPN `h2`），在 TLS 内做 TS1Q 准入，然后承载按 credit 窗口复用的 TCP 流（默认每流 4 MiB）。拒绝仅适用于其他配置的选项，包括 QUIC 专用调优、look 配置、HTTP/3 共绑与 `tcpFallback`。见[协议与模式](protocols.md)。
+**直接 TLS-TCP（`tlsTcp`）。** 在 `bind:port` 启动一个真实 TCP 监听器，使用 cover 证书做 TLS 1.3（标准 HTTPS ALPN `h2`），在 TLS 内做 StreamCore 准入，然后承载按 credit 窗口复用的 TCP 流（默认每流 4 MiB）。拒绝仅适用于其他配置的选项，包括 QUIC 专用调优、look 配置、HTTP/3 共绑与 `tcpFallback`。见[协议与模式](protocols.md)。
 
 **HTTP/3 cover（`http3Exit`）。** 把 `bind`/`port` 设成与一个 `listeners` 条目相同；该监听器在 TCP 提供 HTTP/1.1+HTTP/2，在 UDP 提供 HTTP/3。仅 TCP 出口；无 WebTransport、0-RTT 或 HTTP/3 数据报；不得与 `--tls12-compatibility` 或已移除的 UDP/FEC 设置组合。见[协议与模式](protocols.md)。
 
@@ -139,14 +139,14 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--allow-external-certificate-files` | `manualPem`/`manualPfx` 材料必需。 |
 | `--secret-file-root <dir>` | 仅用于 `kind: "file"` 密钥引用；不用于证书/密钥路径引用。 |
 | `--tls12-compatibility` | 仅 cover 的兼容开关；对 `quicStream` 或 `l3` 拒绝。 |
-| `--streamcore-rate-control`、`--streamcore-rate-mbps` | 按次 StreamCoreV1 速率控制模式与 Brutal 速率；其他配置拒绝。 |
-| `--streamcore-udp-offload` | 在共享 StreamCoreV1 UDP 监听器上显式启用 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`；默认关闭，不支持的内核回退。 |
+| `--streamcore-rate-control`、`--streamcore-rate-mbps` | 按次 StreamCore 速率控制模式与 Brutal 速率；其他配置拒绝。 |
+| `--streamcore-udp-offload` | 在共享 StreamCore UDP 监听器上显式启用 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`；默认关闭，不支持的内核回退。 |
 | `--ephemeral-ports-for-testing` | 仅测试。 |
 | `--help` | 打印命令用法。 |
 
 ## 运行说明
 
-- **端口：** 默认 StreamCoreV1 加回退需要 cover TCP 端口（例如 443）以及 `quicStream` 的 UDP+TCP 端口（例如 8443）；主机防火墙要放行两种协议。`http3Exit` 在匹配的 cover 端口上同时提供 cover 与出口。`tlsTcpV1` 出口只需要 TCP。
+- **端口：** 默认 StreamCore 加回退需要 cover TCP 端口（例如 443）以及 `quicStream` 的 UDP+TCP 端口（例如 8443）；主机防火墙要放行两种协议。`http3Exit` 在匹配的 cover 端口上同时提供 cover 与出口。`tlsTcp` 出口只需要 TCP。
 - **无出口 DNS：** 客户端发送数值目标；服务器授权并连接这些数值。需要名称解析时在客户端通过自定义 DNS 完成。
 - **默认前台：** 解压归档不会安装服务。可选 C# 服务命令见[服务管理](#服务管理)；Windows 在 `serve` 前接受 `--windows-service <name>` 与 `--windows-service-log <absolute file>`，在 SCM 之外以 `windows_service_unavailable` 失败关闭。只有配置的服务管理器或监督器会重启进程。macOS L3 LaunchDaemon 辅助功能不是通用服务管理器或签名安装器。
 - **失败关闭：** 缺少或拒绝允许规则、无效证书或令牌存储会拒绝启动或流。没有开放中继或直连回退。见[安全与信任](security.md)与[故障排查](troubleshooting.md)。

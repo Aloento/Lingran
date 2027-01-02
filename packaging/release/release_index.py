@@ -144,7 +144,7 @@ def main() -> int:
         "licenses": ["LICENSE", "THIRD-PARTY-NOTICES.md"],
         "assets": assets,
         "qualification": {
-            "desktop": "Loopback smoke covers CLI/ServerHost basic commands and a StreamCoreV1 loopback flow; Desktop GUI is packaged and checked statically, not launched by smoke; no device/TUN/root privilege checks are included.",
+            "desktop": "Loopback smoke covers CLI/ServerHost basic commands and a StreamCore loopback flow; Desktop GUI is packaged and checked statically, not launched by smoke; no device/TUN/root privilege checks are included.",
             "mobile": "Android and iOS packages are separately labeled; no device/emulator runtime, release signing or store upload is included.",
         },
         "notes": [
