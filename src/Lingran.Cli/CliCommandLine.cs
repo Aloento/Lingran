@@ -4,18 +4,14 @@ using System.Security.Cryptography.X509Certificates;
 using Lingran.ClientHost;
 using Lingran.Tun.Host;
 using Lingran.Tun.Windows;
-using Lingran.L3.Hosts;
-using Lingran.L3;
 using Lingran.SplitTun.Routing;
 using Lingran.Config;
 using Lingran.FastTcp.Raw;
-using Lingran.QuicStreams;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
 using Lingran.StreamCore.Security;
 using Lingran.TlsTcp;
 using Lingran.TlsTcp.Portable;
-using Lingran.MsQuic.Hosting;
 using Lingran.Dns.Host;
 using Lingran.Policy;
 using Lingran.Policy.RuleSets;
@@ -62,8 +58,6 @@ internal sealed record CliOptions(
     bool TunCreate = false,
     string? TunStateDirectory = null,
     string? TunWintunDllPath = null,
-    bool L3 = false,
-    string? L3StateDirectory = null,
     RateControlMode? StreamCoreRateControl = null,
     double? StreamCoreRateMbps = null,
     bool StreamCoreUdpOffload = false,
@@ -136,8 +130,7 @@ Options:
   --secret-file-root <dir>     Owner-only directory containing file credential references.
   --check-secrets              (check-config) Resolve credentials and validate composition.
   --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for
-                               StreamCore, TLS-TCP and the opt-in HTTP/3 cover exit; required
-                               by run and check-config --check-secrets.
+                               StreamCore and TLS-TCP; required by run and check-config --check-secrets.
   --streamcore-rate-control <fate|brutal|bbr>
                                (run, check-config) Explicit StreamCore pacing/congestion strategy for
                                streamCore flows; omitted keeps fate. brutal requires --streamcore-rate-mbps.
@@ -197,13 +190,6 @@ Options:
                                opening an existing adapter. Only valid with --tun-adapter.
   --tun-wintun-dll <file>      Absolute path to the official wintun.dll; omitted loads only the DLL next to
                                the executable. Only valid with --tun-adapter.
-  --l3                         Explicit opt-in to the QUIC-L3 raw-IP TUN host for a config with an l3
-                               section. Requires --l3-state-dir and --trust-root. Mutually exclusive with
-                               --tun-* options, legacy tun, systemProxy.enabled, custom DNS and --rule-set-store.
-                               The L3 host never changes OS DNS or proxy settings. Client route/address
-                               configuration is implemented and verified on Linux only in this build.
-  --l3-state-dir <directory>   Absolute, non-reparse state directory for the exclusive L3 client TUN
-                               lock and route-transaction journal. Required with --l3.
   -h, --help                   Show this help.
 
 Elevation: interactive runs request UAC on Windows or sudo on Linux/macOS when a required or
@@ -231,7 +217,7 @@ Loopback/private UDP, including a resolved DNS answer, follows the same built-in
 protection and is not sent direct. One native datagram carries at most 65468 payload bytes
 (65507 bytes on the wire); there is no IP fragmentation, so larger datagrams are dropped.
 UDP payloads are unordered and are not retransmitted. The exit applies the configured numeric
-allow-list to UDP destinations. When the active carrier is TLS-TCP, FastTCP raw or HTTP/3,
+allow-list to UDP destinations. When the active carrier is TLS-TCP or FastTCP raw,
 UDP ASSOCIATE fails closed and existing UDP associations are closed. Direct DNS, fake-IP, LAN sharing, rule-set
 references and other unwired features fail closed when configured. The Windows TUN slice is an
 explicit per-run opt-in: check-config and a plain run still reject a configured tun section; run
@@ -295,8 +281,6 @@ Setting quicStream.profile to tlsTcp selects TLS-TCP only: one real TCP + TLS 1.
 exit flows with bounded credit windows; quicStream.tlsTcpFlowWindowBytes is the per-flow receive
 window. It is TCP-exit only, never falls back to DIRECT and never uses a custom TCP header or
 per-frame ACK/retransmit.
-Setting quicStream.profile to http3Exit explicitly selects the opt-in HTTP/3 cover exit; it is not a
-default or speed candidate.
 """;
 
     internal static async Task<int> RunAsync(
@@ -309,7 +293,6 @@ default or speed candidate.
         ICliNetworkTuningRuntime? networkTuningRuntime = null,
         Action? onEntryEnvironmentPrepared = null,
         CliTunRuntime? tunRuntime = null,
-        CliL3Runtime? l3Runtime = null,
         CliSystemDnsRuntime? systemDnsRuntime = null,
         CliPrivilegeGate? privilegeGate = null)
     {
@@ -330,7 +313,7 @@ default or speed candidate.
             {
                 CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime, dnsRuntime).ConfigureAwait(false),
                 CliCommandKind.SimulatePolicy => await SimulatePolicyAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
-                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live, l3Runtime ?? CliL3Runtime.Live, dnsRuntime, privilege, args).ConfigureAwait(false),
+                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live, dnsRuntime, privilege, args).ConfigureAwait(false),
                 CliCommandKind.RuleSetsBootstrap => await RunRuleSetBootstrapAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRestore => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
@@ -386,19 +369,6 @@ default or speed candidate.
         catch (ClientHostStartException exception)
         {
             CliOutput.Error(error, exception.Code, "$", exception.Message);
-            error.WriteLine("run: rejected");
-            return 1;
-        }
-        catch (MsQuicHostBindingException exception)
-        {
-            CliOutput.Error(error, exception.Code, "$", exception.Message);
-            error.WriteLine("run: rejected");
-            return 1;
-        }
-        catch (MsQuicHostRuntimeException)
-        {
-            CliOutput.Error(error, "cli.quic_stream_runtime_unavailable", "$",
-                "The configured carrier native runtime is unavailable; no listener was started.");
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -608,21 +578,6 @@ default or speed candidate.
         }
     }
 
-    /// <summary>Maps a validated http3Exit configuration to explicit opt-in HTTP/3 cover client options.</summary>
-    internal static QuicStreamClientOptions CreateHttp3ExitClientOptions(
-        ClientQuicStreamConfig configured,
-        IReadOnlyList<X509Certificate2> trustRoots)
-    {
-        ArgumentNullException.ThrowIfNull(configured);
-        ArgumentNullException.ThrowIfNull(trustRoots);
-        return new QuicStreamClientOptions
-        {
-            Profile = QuicStreamProfile.Http3Exit,
-            LookProfile = configured.LookProfile,
-            TrustRoots = trustRoots,
-        };
-    }
-
     /// <summary>Resolves the declared secrets, then composes the configured real client host.</summary>
     internal static async Task<(ClientHostType? Host, IReadOnlyList<CliDiagnostic> Diagnostics)> ComposeHostAsync(
         ClientHostPlan plan,
@@ -651,7 +606,7 @@ default or speed candidate.
             {
                 QuicStreamProfile.StreamCore => "The streamCore profile requires --trust-root <file> with at least one PEM trust anchor.",
                 QuicStreamProfile.TlsTcp => "The tlsTcp profile requires --trust-root <file> with at least one PEM trust anchor.",
-                _ => "The http3Exit profile requires --trust-root <file> with at least one PEM CA anchor.",
+                _ => "The configured carrier profile requires --trust-root <file> with at least one PEM trust anchor.",
             };
             return (null, [new CliDiagnostic("cli.trust_root_required", "$", requirement)]);
         }
@@ -676,51 +631,8 @@ default or speed candidate.
         }
         if (configured.Profile == QuicStreamProfile.TlsTcp)
             return await ComposeTlsTcpHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
-        if (configured.Profile != QuicStreamProfile.Http3Exit)
-        {
-            return (null, [new CliDiagnostic("cli.host_composition_failed", "$.quicStream.profile",
-                "The configured carrier profile is not supported.")]);
-        }
-        QuicStreamClientOptions http3Options = CreateHttp3ExitClientOptions(configured, trustRoots);
-        using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
-        if (!resolver.IsValid)
-            return (null, resolver.Diagnostics);
-        ClientHostSecretResult secretResult = await ClientHostSecretLoader.ResolveAsync(plan, resolver, cancellationToken).ConfigureAwait(false);
-        if (!secretResult.IsValid || secretResult.Secrets is null)
-        {
-            return (null, secretResult.Diagnostics.Select(static diagnostic => new CliDiagnostic(diagnostic.Code, diagnostic.Path, diagnostic.Message)).ToArray());
-        }
-        ClientHostSecrets secrets = secretResult.Secrets;
-        bool ownershipTransferred = false;
-        try
-        {
-            ClientHostType host = QuicStreamClientHostComposer.CreateHost(
-                plan,
-                policy.Snapshot,
-                secrets,
-                http3Options,
-                new ClientHostOptions { PolicyContext = policy.RuntimeContext, DomainResolver = domainResolver });
-            ownershipTransferred = true;
-            return (host, []);
-        }
-        catch (MsQuicHostBindingException exception)
-        {
-            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
-        }
-        catch (MsQuicHostRuntimeException)
-        {
-            return (null, [new CliDiagnostic("cli.quic_stream_runtime_unavailable", "$",
-                "The HTTP/3 exit native runtime is unavailable; no client host was composed.")]);
-        }
-        catch (ArgumentException)
-        {
-            return (null, [new CliDiagnostic("cli.host_composition_failed", "$", "The validated plan could not be composed into a client host.")]);
-        }
-        finally
-        {
-            if (!ownershipTransferred)
-                secrets.Dispose();
-        }
+        return (null, [new CliDiagnostic("cli.host_composition_failed", "$.quicStream.profile",
+            "The configured carrier profile is not supported.")]);
     }
 
     private static async Task<(ClientHostType? Host, IReadOnlyList<CliDiagnostic> Diagnostics)> ComposeStreamCoreHostAsync(
@@ -1001,17 +913,6 @@ default or speed candidate.
             error.WriteLine("check-config: rejected");
             return 1;
         }
-        CliL3Preparation l3Preparation = new(null, []);
-        if (loaded.L3 is not null || options.L3)
-        {
-            l3Preparation = CliL3.Prepare(options, loaded);
-            if (!l3Preparation.IsValid)
-            {
-                WriteDiagnostics(error, l3Preparation.Diagnostics);
-                error.WriteLine("check-config: rejected");
-                return 1;
-            }
-        }
         if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCore)
         {
             error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCore.");
@@ -1078,46 +979,6 @@ default or speed candidate.
             WriteDiagnostics(error, systemDns.Diagnostics);
             error.WriteLine("check-config: rejected");
             return 1;
-        }
-        if (systemDns.Manager is not null && l3Preparation.Plan is not null)
-        {
-            WriteDiagnostics(error, [new CliDiagnostic(CliSystemDns.ConflictCode, "$",
-                "System DNS takeover is mutually exclusive with the QUIC-L3 host path; no operating-system DNS setting was changed.")]);
-            error.WriteLine("check-config: rejected");
-            return 1;
-        }
-
-        if (l3Preparation.Plan is { } l3Plan)
-        {
-            if (options.CheckSecrets)
-            {
-                (string? token, IReadOnlyList<CliDiagnostic> tokenDiagnostics) =
-                    await CliL3.ResolveTokenAsync(options, loaded, l3Plan.NodeId, cancellationToken).ConfigureAwait(false);
-                if (token is null)
-                {
-                    WriteDiagnostics(error, tokenDiagnostics);
-                    error.WriteLine("check-config: rejected");
-                    return 1;
-                }
-                (L3TunHostOptions? hostOptions, IReadOnlyList<CliDiagnostic> l3Diagnostics) =
-                    CliL3.ValidateOffline(l3Plan, token, trustRoots?.Certificates);
-                if (hostOptions is null)
-                {
-                    WriteDiagnostics(error, l3Diagnostics);
-                    error.WriteLine("check-config: rejected");
-                    return 1;
-                }
-                output.WriteLine("check-config: accepted");
-                WritePlanSummary(output, plan);
-                WriteL3Summary(output, loaded.L3!, l3Plan);
-                output.WriteLine("secrets: resolved");
-                output.WriteLine("composition: accepted");
-                return 0;
-            }
-            output.WriteLine("check-config: accepted");
-            WritePlanSummary(output, plan);
-            WriteL3Summary(output, loaded.L3!, l3Plan);
-            return 0;
         }
 
         CliDnsRuntime? dnsRuntime = null;
@@ -1283,7 +1144,6 @@ default or speed candidate.
         CliSystemProxyRuntime systemProxyRuntime,
         CliRuleSetRuntime ruleSetRuntime,
         CliTunRuntime tunRuntime,
-        CliL3Runtime l3Runtime,
         CliSystemDnsRuntime systemDnsRuntime,
         CliPrivilegeGate privilegeGate,
         string[] originalArgs)
@@ -1299,17 +1159,6 @@ default or speed candidate.
             WriteDiagnostics(error, gates);
             error.WriteLine("run: rejected");
             return 1;
-        }
-        CliL3Preparation l3Preparation = new(null, []);
-        if (loaded.L3 is not null || options.L3)
-        {
-            l3Preparation = CliL3.Prepare(options, loaded);
-            if (!l3Preparation.IsValid)
-            {
-                WriteDiagnostics(error, l3Preparation.Diagnostics);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
         }
         if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCore)
         {
@@ -1389,56 +1238,23 @@ default or speed candidate.
             error.WriteLine("run: rejected");
             return 1;
         }
-        if (systemDns.Session is not null && (l3Preparation.Plan is not null || tunPreparation.Plan is not null))
+        if (systemDns.Session is not null && tunPreparation.Plan is not null)
         {
             WriteDiagnostics(error, [new CliDiagnostic(CliSystemDns.ConflictCode, "$",
-                "System DNS takeover is mutually exclusive with the QUIC-L3 and TUN host paths; no operating-system DNS setting was changed.")]);
+                "System DNS takeover is mutually exclusive with the TUN host path; no operating-system DNS setting was changed.")]);
             error.WriteLine("run: rejected");
             return 1;
         }
 
-        // L3 validates its trust roots and host options below before asking for elevation, so a configuration
-        // error never triggers an administrator prompt ahead of the diagnostic that explains how to fix it.
-        CliPrivilegeNeed? privilegeNeed = l3Preparation.Plan is null
-            ? CliPrivilegeRules.ForExplicitRun(
-                    systemDns.Session is not null, tunPreparation.Plan is not null, l3: false)
-                ?? await CliPrivilegeRules.RawFastTcpAsync(loaded, options, cancellationToken).ConfigureAwait(false)
-            : null;
+        CliPrivilegeNeed? privilegeNeed =
+            CliPrivilegeRules.ForExplicitRun(systemDns.Session is not null, tunPreparation.Plan is not null)
+            ?? await CliPrivilegeRules.RawFastTcpAsync(loaded, options, cancellationToken).ConfigureAwait(false);
         if (privilegeNeed is not null)
         {
             CliPrivilegeDecision privilegeDecision = privilegeGate.Check(
                 privilegeNeed, originalArgs, error, CliPrivilegeRules.PreservedEnvironmentNames(loaded));
             if (privilegeDecision.Handled)
                 return privilegeDecision.ExitCode;
-        }
-
-        if (l3Preparation.Plan is { } l3Plan)
-        {
-            if (trustRoots is null || trustRoots.Count == 0)
-            {
-                WriteDiagnostics(error, [new CliDiagnostic(CliL3.TrustRootRequiredCode, "$",
-                    "QUIC-L3 requires --trust-root <file> with at least one PEM CA anchor.")]);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
-            (L3TunHostOptions? l3Options, IReadOnlyList<CliDiagnostic> l3Diagnostics) =
-                await CliL3.ResolveHostOptionsAsync(options, loaded, l3Plan, trustRoots.Certificates, l3Runtime, cancellationToken).ConfigureAwait(false);
-            if (l3Options is null)
-            {
-                WriteDiagnostics(error, l3Diagnostics);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
-            CliPrivilegeNeed? l3PrivilegeNeed = CliPrivilegeRules.ForExplicitRun(
-                systemDns: false, tun: false, l3: true);
-            if (l3PrivilegeNeed is not null)
-            {
-                CliPrivilegeDecision l3PrivilegeDecision = privilegeGate.Check(
-                    l3PrivilegeNeed, originalArgs, error, CliPrivilegeRules.PreservedEnvironmentNames(loaded));
-                if (l3PrivilegeDecision.Handled)
-                    return l3PrivilegeDecision.ExitCode;
-            }
-            return await RunL3HostAsync(l3Options, l3Runtime, output, error, cancellationToken).ConfigureAwait(false);
         }
 
         if (tunPreparation.Plan is { } tunPlan)
@@ -1517,19 +1333,6 @@ default or speed candidate.
             catch (ClientHostStartException exception)
             {
                 CliOutput.Error(error, exception.Code, "$", exception.Message);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
-            catch (MsQuicHostBindingException exception)
-            {
-                CliOutput.Error(error, exception.Code, "$", exception.Message);
-                error.WriteLine("run: rejected");
-                return 1;
-            }
-            catch (MsQuicHostRuntimeException)
-            {
-                CliOutput.Error(error, "cli.quic_stream_runtime_unavailable", "$",
-                    "The configured carrier native runtime is unavailable; no TUN adapter was opened and no route was changed.");
                 error.WriteLine("run: rejected");
                 return 1;
             }
@@ -1661,7 +1464,6 @@ default or speed candidate.
     private static string FormatCarrier(ClientCarrierKind? carrier) => carrier switch
     {
         null => "none",
-        ClientCarrierKind.QuicStream => "HTTP/3 exit (cover)",
         ClientCarrierKind.StreamCore => "StreamCore",
         ClientCarrierKind.TlsTcp => "TLS-TCP",
         ClientCarrierKind.FastTcpRaw => "FastTCP raw",
@@ -1676,129 +1478,9 @@ default or speed candidate.
         null or { TcpFallbackEnabled: true } => "StreamCore + TLS-TCP fallback (native UDP while StreamCore active)",
         { Profile: QuicStreamProfile.StreamCore } => "StreamCore",
         { Profile: QuicStreamProfile.TlsTcp } => "TLS-TCP",
-        _ => "HTTP/3 exit (cover)",
+        _ => "Unsupported carrier",
     };
 
-    private static void WriteL3Summary(TextWriter output, ClientL3Config configured, CliL3Plan plan)
-    {
-        int routes = configured.Capture.Routes.Length;
-        string capture = configured.Capture.Mode == L3ClientCaptureMode.Full ? "full" : "split";
-        output.WriteLine("carrier: QUIC-L3");
-        output.WriteLine(
-            "l3: node=" + plan.NodeId + " port=" + plan.Port.ToString(CultureInfo.InvariantCulture) +
-            " capture=" + capture + " routes=" + routes.ToString(CultureInfo.InvariantCulture) +
-            " requestedMtu=" + configured.RequestedMtu.ToString(CultureInfo.InvariantCulture));
-        output.WriteLine("l3-protection: dns_takeover=False dns_policy=system_untouched os_kill_switch=False fault_policy=blackhole_retain_tun_routes");
-    }
-
-    private static async Task<int> RunL3HostAsync(
-        L3TunHostOptions hostOptions,
-        CliL3Runtime runtime,
-        TextWriter output,
-        TextWriter error,
-        CancellationToken cancellationToken)
-    {
-        output.WriteLine("run: starting");
-        output.Flush();
-        L3TunHost host;
-        try
-        {
-            host = await runtime.StartHost(hostOptions, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (L3TunHostStartException startException)
-        {
-            CliL3.WriteHostFailure(error, startException);
-            try
-            {
-                // The host still owns the TUN/platform/journal because startup rollback did not complete.
-                // Retry the full stop path here; if it still fails, report it and let the process retain the
-                // durable recovery journal rather than pretending cleanup succeeded.
-                await startException.RetainedHost.StopAsync(CancellationToken.None).ConfigureAwait(false);
-                error.WriteLine("run: cleanup-completed");
-            }
-            catch (Exception cleanupException)
-            {
-                CliL3.WriteHostFailure(error, cleanupException);
-                error.WriteLine("run: cleanup-retained");
-            }
-            error.WriteLine("run: rejected");
-            error.Flush();
-            return 1;
-        }
-        catch (Exception exception)
-        {
-            CliL3.WriteHostFailure(error, exception);
-            error.WriteLine("run: rejected");
-            error.Flush();
-            return 1;
-        }
-        await using (host)
-        {
-            runtime.HostStarted?.Invoke(host);
-            L3LeaseSnapshot? offered = host.Lease;
-            if (offered is not { } lease)
-            {
-                CliOutput.Error(error, CliL3.HostFailedCode, "$.l3", "The QUIC-L3 client host started without an accepted lease.");
-                error.WriteLine("run: rejected");
-                error.Flush();
-                return 1;
-            }
-            string captureMode = hostOptions.Capture.Mode == CaptureMode.FullTunnel ? "full" : "split";
-            int routeCount = hostOptions.Capture.IncludedRoutes?.Count ?? 0;
-            output.WriteLine("carrier: QUIC-L3");
-            output.WriteLine(
-                "l3: interface=" + host.InterfaceName +
-                " remote=" + hostOptions.RemoteEndPoint +
-                " alpn=" + L3Protocol.Alpn + " capture=" + captureMode +
-                " routes=" + routeCount.ToString(CultureInfo.InvariantCulture) +
-                " mtu=" + lease.Mtu.ToString(CultureInfo.InvariantCulture) +
-                " ttl=" + lease.TtlSeconds.ToString(CultureInfo.InvariantCulture) +
-                " lease=" + lease.LeaseId.ToString(CultureInfo.InvariantCulture));
-            output.WriteLine("l3-protection: dns_takeover=False dns_policy=system_untouched os_kill_switch=False fault_policy=blackhole_retain_tun_routes");
-            output.WriteLine("run: ready");
-            output.Flush();
-            bool faulted = false;
-            try
-            {
-                Task delay = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-                Task winner = await Task.WhenAny(delay, host.Completion).ConfigureAwait(false);
-                if (winner == host.Completion && !cancellationToken.IsCancellationRequested)
-                {
-                    // Completion stays completed: report the fault exactly once and wait only for explicit Ctrl+C.
-                    // Re-awaiting host.Completion here would spin at 100% CPU and flood cli.l3_* diagnostics.
-                    faulted = true;
-                    string detail = host.LastError ?? "The QUIC-L3 session closed unexpectedly; TUN and owned routes remain installed.";
-                    CliOutput.Error(error, "cli." + (host.LastErrorCode ?? "l3_session_closed").Replace('.', '_'), "$", detail);
-                    error.Flush();
-                }
-                try { await delay.ConfigureAwait(false); }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-            }
-            output.WriteLine("run: stopping");
-            output.Flush();
-            try
-            {
-                await host.StopAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                CliL3.WriteHostFailure(error, exception);
-                error.WriteLine("run: faulted");
-                error.Flush();
-                return 1;
-            }
-            output.WriteLine("run: stopped");
-            output.Flush();
-            return faulted ? 1 : 0;
-        }
-    }
 
     /// <summary>
     /// Owns the optional rule-set feed scheduler for one already-composed host: prints the startup
@@ -2224,8 +1906,6 @@ default or speed candidate.
         bool tunCreate = false;
         string? tunStateDirectory = null;
         string? tunWintunDllPath = null;
-        bool l3 = false;
-        string? l3StateDirectory = null;
         RateControlMode? streamCoreRateControl = null;
         double? streamCoreRateMbps = null;
         bool streamCoreUdpOffload = false;
@@ -2419,23 +2099,6 @@ default or speed candidate.
                     tunWintunDllPath = tunDllValue;
                     index++;
                     break;
-                case "--l3":
-                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
-                        return UsageError(error, "unknown option.");
-                    if (l3)
-                        return UsageError(error, "--l3 may be specified only once.");
-                    l3 = true;
-                    break;
-                case "--l3-state-dir":
-                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
-                        return UsageError(error, "unknown option.");
-                    if (l3StateDirectory is not null)
-                        return UsageError(error, "--l3-state-dir may be specified only once.");
-                    if (!TryReadOptionValue(args, index, out string? l3StateValue))
-                        return UsageError(error, "--l3-state-dir requires a non-empty directory path.");
-                    l3StateDirectory = l3StateValue;
-                    index++;
-                    break;
                 case "--streamcore-rate-control":
                     if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
                         return UsageError(error, "unknown option.");
@@ -2518,7 +2181,7 @@ default or speed candidate.
         if (systemDnsMaintenance && (configPath is not null || secretFileRoot is not null || checkSecrets ||
             trustRootPath is not null || dnsTrustRootPath is not null || ruleSetStorePath is not null ||
             systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null ||
-            systemDns || l3 || l3StateDirectory is not null || tunAdapter is not null || tunCreate ||
+            systemDns || tunAdapter is not null || tunCreate ||
             tunStateDirectory is not null || tunWintunDllPath is not null))
             return UsageError(error, "unknown option for this command.");
         if (simulate && (secretFileRoot is not null || trustRootPath is not null || dnsTrustRootPath is not null ||
@@ -2553,24 +2216,18 @@ default or speed candidate.
             return UsageError(error, "--system-dns-interface requires --system-dns.");
         if (systemDnsService is not null && !systemDns && !systemDnsMaintenance)
             return UsageError(error, "--system-dns-service requires --system-dns.");
-        if (systemDns && (l3 || l3StateDirectory is not null || tunAdapter is not null || tunCreate ||
+        if (systemDns && (tunAdapter is not null || tunCreate ||
             tunStateDirectory is not null || tunWintunDllPath is not null))
-            return UsageError(error, "--system-dns cannot be combined with --l3 or --tun-* options.");
+            return UsageError(error, "--system-dns cannot be combined with --tun-* options.");
         if (tunAdapter is null && (tunCreate || tunStateDirectory is not null || tunWintunDllPath is not null))
             return UsageError(error, "--tun-create, --tun-state-dir and --tun-wintun-dll require --tun-adapter <name>.");
         if (tunAdapter is not null && tunStateDirectory is null)
             return UsageError(error, "--tun-adapter requires --tun-state-dir <directory>.");
-        if (l3StateDirectory is not null && !l3)
-            return UsageError(error, "--l3-state-dir requires --l3.");
-        if (l3 && l3StateDirectory is null)
-            return UsageError(error, "--l3 requires --l3-state-dir <directory>.");
-        if (l3 && (tunAdapter is not null || tunCreate || tunStateDirectory is not null || tunWintunDllPath is not null))
-            return UsageError(error, "--l3 cannot be combined with --tun-* options.");
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
             null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath,
-            l3, l3StateDirectory, streamCoreRateControl, streamCoreRateMbps, streamCoreUdpOffload,
+            streamCoreRateControl, streamCoreRateMbps, streamCoreUdpOffload,
             systemDns, systemDnsStateDirectory, systemDnsInterface, systemDnsService);
         return null;
     }

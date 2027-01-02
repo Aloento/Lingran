@@ -1,5 +1,4 @@
 using Lingran.L3.Hosts.Windows;
-using Lingran.L3.Quic;
 using Lingran.Client.Net;
 using Lingran.SplitTun.Platform;
 using Lingran.Tun.Platform;
@@ -131,7 +130,7 @@ public static class L3ClientTunPlatforms
         if (OperatingSystem.IsWindows()) return new WindowsL3ClientTunPlatform(request);
         if (OperatingSystem.IsMacOS()) return new MacOsL3ClientTunPlatform(request);
         throw new PlatformNotSupportedException(
-            "QUIC-L3 client TUN address/route configuration is implemented on Linux, Windows, and macOS in this build. "
+            "Client TUN address/route configuration is implemented on Linux, Windows, and macOS in this build. "
             + "No route/protection backend exists on this platform for L3; refusing to start with a partial tunnel.");
     }
 }

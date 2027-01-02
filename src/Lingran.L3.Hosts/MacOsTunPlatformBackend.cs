@@ -4,7 +4,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Numerics;
 using System.Text.RegularExpressions;
-using Lingran.L3.Quic;
 using Lingran.SplitTun.Addressing;
 using Lingran.SplitTun.Platform;
 using Lingran.Tun.Host;

@@ -1,6 +1,5 @@
 using System.Net;
 using Lingran.L3;
-using Lingran.L3.Quic;
 using Lingran.SplitTun.Platform;
 using Lingran.Tun.Host;
 using Lingran.Tun.Platform;
@@ -9,7 +8,7 @@ using Lingran.Tun.Windows;
 namespace Lingran.L3.Hosts.Windows;
 
 /// <summary>
-/// Windows implementation of the L3 client TUN platform. It drives the adapter already opened by L3TunHost through
+/// Windows implementation of the L3 client TUN platform. It drives the adapter already opened by the TUN host through
 /// the durable platform transaction manager and the Windows NetTCPIP backend. Apply accepts only the addresses, MTU,
 /// capture prefixes and bypass protections from the accepted plan; rollback removes only owned state and keeps the
 /// durable journal when rollback cannot be verified. The only firewall state managed is the scoped inbound ICMPv4
@@ -36,7 +35,7 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
         {
             throw new PlatformNotSupportedException("The Windows L3 client TUN route/address backend can only be used on Windows; use the internal fake-runner constructor for portability tests.");
         }
-        // Pre-warm the persistent worker before L3TunHost starts the QUIC session, so PowerShell startup and NetTCPIP
+        // Pre-warm the persistent worker before the tunnel starts, so PowerShell startup and NetTCPIP
         // module import are paid outside the fixed 10-second OFFER/CONFIRM reservation window. Warmup only reads the
         // snapshot; every OS mutation still goes through the backend's transactional checks and explicit mutate request.
         _session = CreateWarmSession();

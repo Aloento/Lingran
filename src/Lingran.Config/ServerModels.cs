@@ -219,17 +219,11 @@ public sealed record ServerConfig
 
 
     /// <summary>
-    /// Optional carrier exit listener configuration (StreamCore, TLS-TCP or explicit http3Exit).
+    /// Optional carrier exit listener configuration (StreamCore or TLS-TCP).
     /// When null, no carrier-specific listener is started. When present, the listener requires its own
     /// bind endpoint, real bearer token store and explicit TCP destination allowlist.
     /// </summary>
     public ServerQuicStreamConfig? QuicStream { get; init; }
-
-    /// <summary>
-    /// Opt-in QUIC-L3 raw-IP listener and platform kernel gateway deployment. Null leaves the ordinary
-    /// server host unchanged. Mutually exclusive with <see cref="QuicStream"/>.
-    /// </summary>
-    public ServerL3Config? L3 { get; init; }
 
     /// <summary>Log-safe representation; secret-bearing fields are masked.</summary>
     public override string ToString() => ConfigRedactedText.ForServer(this);
@@ -241,8 +235,7 @@ public sealed record ServerConfig
         && ConfigModelEquality.SequenceEqual(Listeners, other.Listeners)
         && Equals(Certificate, other.Certificate)
         && Equals(Cover, other.Cover)
-        && Equals(QuicStream, other.QuicStream)
-        && Equals(L3, other.L3);
+        && Equals(QuicStream, other.QuicStream);
 
     public override int GetHashCode()
     {
@@ -253,7 +246,6 @@ public sealed record ServerConfig
         hash.Add(Certificate);
         hash.Add(Cover);
         hash.Add(QuicStream);
-        hash.Add(L3);
         return hash.ToHashCode();
     }
 }

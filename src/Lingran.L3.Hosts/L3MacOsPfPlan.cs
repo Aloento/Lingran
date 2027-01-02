@@ -156,7 +156,7 @@ internal static class L3MacOsPfPlanBuilder
                 AddProtocol(Add, tun, egress, family, pool, destination, "icmp");
             if ((rule.Protocols & L3TransportProtocols.Icmpv6) != 0 && !v4Rule)
                 AddProtocol(Add, tun, egress, family, pool, destination, "icmp6");
-            // The shared QUIC-L3 server synthesizes one PMTU error (IPv4 type 3 code 4 / IPv6 type 2 code 0)
+            // The shared L3 service synthesizes one PMTU error (IPv4 type 3 code 4 / IPv6 type 2 code 0)
             // for an oversized downstream packet and injects it back through the gateway TUN. When the
             // policy rule does not already admit the matching ICMP protocol, pass only that PMTU error
             // type/code for this allowed destination; the outbound rule remains if-bound stateful, and

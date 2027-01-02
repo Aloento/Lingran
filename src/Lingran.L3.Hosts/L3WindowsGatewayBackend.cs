@@ -8,7 +8,7 @@ using Lingran.Tun.Primitives;
 namespace Lingran.L3.Hosts;
 
 /// <summary>
-/// Windows kernel gateway backend for QUIC-L3. Owns one Wintun adapter, the IPv4/IPv6 forwarding switches it
+/// Windows kernel gateway backend for L3. Owns one Wintun adapter, the IPv4/IPv6 forwarding switches it
 /// changes on the TUN and egress interfaces, owned pool routes pointing at the TUN, an owned WFP provider/sublayer
 /// with fail-closed block filters, WinNAT instances for the enabled families, and the gateway address on the TUN.
 /// Every owned change is journaled before/after it is applied; rollback and crash recovery touch only objects this
@@ -91,7 +91,7 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
     public L3GatewayBackendState State { get { lock (_stateGate) return _state; } }
     public string? LastError { get { lock (_stateGate) return _lastError; } }
 
-    /// <summary>Non-owning TUN adapter to hand to L3QuicServer; the backend closes the OS device after platform rollback.</summary>
+    /// <summary>Non-owning TUN adapter to expose to the L3 host; the backend closes the OS device after platform rollback.</summary>
     public IL3TunDevice TunDevice
     {
         get

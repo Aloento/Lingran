@@ -17,7 +17,7 @@ public interface IL3ConntrackCleaner
 public enum L3GatewayBackendState { Stopped, Prepared, Running, RolledBack, Faulted }
 
 /// <summary>
-/// Linux kernel gateway backend for QUIC-L3. Owns one non-persistent TUN interface, a dedicated routing table,
+/// Linux kernel gateway backend for L3. Owns one non-persistent TUN interface, a dedicated routing table,
 /// a dedicated ip-rule priority, an owned nftables inet table (forwarding, mandatory public-only drops, allowlist,
 /// anti-spoof, NAT, MTU-derived conditional MSS clamp) and the forwarding sysctls it changed. Every owned change
 /// is journaled before/after it is applied so rollback and crash recovery touch only objects this backend created.
@@ -73,7 +73,7 @@ public sealed class L3LinuxGatewayBackend : IL3GatewayBackend
     public L3GatewayBackendState State { get { lock (_stateGate) return _state; } }
     public string? LastError { get { lock (_stateGate) return _lastError; } }
 
-    /// <summary>Non-owning TUN adapter to hand to L3QuicServer; the backend closes the OS device after platform rollback.</summary>
+    /// <summary>Non-owning TUN adapter to expose to the L3 host; the backend closes the OS device after platform rollback.</summary>
     public IL3TunDevice TunDevice
     {
         get

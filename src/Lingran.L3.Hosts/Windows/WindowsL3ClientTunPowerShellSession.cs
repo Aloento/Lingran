@@ -15,7 +15,7 @@ internal interface IWindowsL3ClientTunPowerShellSession : IAsyncDisposable
 
 /// <summary>
 /// Persistent Windows PowerShell/NetTCPIP worker for the Windows L3 client platform. Starting powershell.exe and
-/// importing NetAdapter/NetTCPIP dominates a cold snapshot (about four seconds on a workstation), while the QUIC-L3
+/// importing NetAdapter/NetTCPIP dominates a cold snapshot (about four seconds on a workstation), while the L3
 /// lease reservation budget is a fixed ten seconds. One pre-warmed process serves every snapshot/mutate request for
 /// an apply or rollback over a framed base64 stdin/stdout protocol; it never mutates the OS until an explicit mutate
 /// request. Cancellation or a broken protocol response kills the owned process tree, and a later request may start one

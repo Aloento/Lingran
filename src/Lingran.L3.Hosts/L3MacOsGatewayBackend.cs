@@ -9,7 +9,7 @@ using Lingran.Tun.Primitives;
 namespace Lingran.L3.Hosts;
 
 /// <summary>
-/// macOS (Darwin) kernel gateway backend for QUIC-L3. Owns one utun interface (kernel-assigned or explicit),
+/// macOS (Darwin) kernel gateway backend for L3. Owns one utun interface (kernel-assigned or explicit),
 /// one PF filter anchor plus derived NAT anchor hooked into pf.conf by a journaled reversible insertion, the pool
 /// routes, and the forwarding sysctls. Forwarding, NAT44/NAT66, stateful return plus related ICMP error translation,
 /// and all kernel ICMP generation are performed by the macOS kernel/PF. The single documented exception is the
@@ -76,7 +76,7 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
     public L3GatewayBackendState State { get { lock (_stateGate) return _state; } }
     public string? LastError { get { lock (_stateGate) return _lastError; } }
 
-    /// <summary>Non-owning TUN adapter to hand to L3QuicServer; the backend closes the OS device after platform rollback.</summary>
+    /// <summary>Non-owning TUN adapter to expose to the L3 host; the backend closes the OS device after platform rollback.</summary>
     public IL3TunDevice TunDevice
     {
         get

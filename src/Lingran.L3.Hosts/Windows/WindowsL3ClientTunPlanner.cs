@@ -237,7 +237,7 @@ internal static class WindowsL3ClientTunPlanner
         int family6AddressCount = parsed.Addresses.Count(a => a.AddressFamily == "IPv6");
         _ = family4AddressCount + family6AddressCount;
         WindowsL3Adapter adapter = snapshot.Adapters.FirstOrDefault(candidate => string.Equals(candidate.Name, parsed.Alias, StringComparison.OrdinalIgnoreCase))
-            ?? throw new WindowsPlatformBackendException("interface.missing", $"The requested Wintun adapter '{parsed.Alias}' does not exist. L3TunHost must open/create the Wintun device before applying routes.");
+            ?? throw new WindowsPlatformBackendException("interface.missing", $"The requested Wintun adapter '{parsed.Alias}' does not exist. The TUN host must open/create the Wintun device before applying routes.");
         if (!IsWintun(adapter))
         {
             throw new WindowsPlatformBackendException("interface.kind", $"The adapter '{adapter.Name}' is not a Wintun Userspace Tunnel adapter (interface description '{adapter.InterfaceDescription}', driver description '{adapter.DriverDescription}', component '{adapter.ComponentId}'). Refusing to configure a foreign adapter.");

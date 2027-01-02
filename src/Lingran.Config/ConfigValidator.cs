@@ -90,156 +90,8 @@ public static class ConfigValidator
         {
             ValidateQuicStream(config.QuicStream, config.Listeners, bag);
         }
-        if (config.L3 is not null)
-        {
-            if (config.QuicStream is not null) bag.Add(ConfigErrorCodes.L3Conflict, "$.l3");
-            ValidateServerL3(config.L3, bag);
-        }
     }
 
-    private static void ValidateServerL3(ServerL3Config l3, DiagnosticBag bag)
-    {
-        const string path = "$.l3";
-        if (!ConfigRules.TryParseIp(l3.Bind, out _)) bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".bind");
-        if (l3.Port is < 1 or > 65535) bag.Add(ConfigErrorCodes.InvalidPort, path + ".port");
-        ValidatePath(l3.TokenStoreDirectory, path + ".tokenStoreDirectory", bag);
-        ValidatePath(l3.StateDirectory, path + ".stateDirectory", bag);
-        var allowCount = Count(l3.Allow);
-        if (allowCount == 0) bag.Add(ConfigErrorCodes.ListTooShort, path + ".allow");
-        if (allowCount > ConfigLimits.MaxL3AllowRules) bag.Add(ConfigErrorCodes.ListTooLong, path + ".allow");
-        var allowIndex = 0;
-        foreach (var rule in Enumerate(l3.Allow))
-        {
-            var rulePath = $"{path}.allow[{allowIndex}]";
-            if (rule is null)
-            {
-                bag.Add(ConfigErrorCodes.InvalidType, rulePath);
-                allowIndex++;
-                continue;
-            }
-            if (!ConfigRules.TryParseCidr(rule.Cidr, out var network, out var prefixLength)
-                || network is null || prefixLength < 0 || HasHostBitsSet(network, prefixLength))
-            {
-                bag.Add(ConfigErrorCodes.InvalidCidr, rulePath + ".cidr");
-            }
-            var protocolCount = Count(rule.Protocols);
-            if (protocolCount == 0) bag.Add(ConfigErrorCodes.L3ProtocolsRequired, rulePath + ".protocols");
-            if (protocolCount > 4) bag.Add(ConfigErrorCodes.ListTooLong, rulePath + ".protocols");
-            var seenProtocols = new HashSet<string>(StringComparer.Ordinal);
-            bool tcpOrUdp = false;
-            var protocolIndex = 0;
-            foreach (var protocol in Enumerate(rule.Protocols))
-            {
-                if (protocol is not ("tcp" or "udp" or "icmp" or "icmpv6"))
-                {
-                    bag.Add(ConfigErrorCodes.InvalidEnum, $"{rulePath}.protocols[{protocolIndex}]");
-                }
-                else
-                {
-                    if (!seenProtocols.Add(protocol)) bag.Add(ConfigErrorCodes.DuplicateValue, $"{rulePath}.protocols[{protocolIndex}]");
-                    if (protocol is "tcp" or "udp") tcpOrUdp = true;
-                }
-                protocolIndex++;
-            }
-            var portCount = Count(rule.Ports);
-            if (portCount > 0 && !tcpOrUdp) bag.Add(ConfigErrorCodes.OptionNotAllowed, rulePath + ".ports");
-            if (rule.AnyPorts && !tcpOrUdp) bag.Add(ConfigErrorCodes.OptionNotAllowed, rulePath + ".anyPorts");
-            if (rule.AnyPorts && portCount > 0) bag.Add(ConfigErrorCodes.OptionNotAllowed, rulePath + ".ports");
-            if (tcpOrUdp && !rule.AnyPorts && portCount == 0) bag.Add(ConfigErrorCodes.L3PortsRequired, rulePath + ".ports");
-            if (portCount > ConfigLimits.MaxL3AllowPorts) bag.Add(ConfigErrorCodes.ListTooLong, rulePath + ".ports");
-            var seenPorts = new HashSet<int>();
-            var portIndex = 0;
-            foreach (var port in Enumerate(rule.Ports))
-            {
-                if (port is < 1 or > 65535) bag.Add(ConfigErrorCodes.InvalidPort, $"{rulePath}.ports[{portIndex}]");
-                else if (!seenPorts.Add(port)) bag.Add(ConfigErrorCodes.DuplicateValue, $"{rulePath}.ports[{portIndex}]");
-                portIndex++;
-            }
-            allowIndex++;
-        }
-        if (!IsL3InterfaceToken(l3.EgressInterface) && !IsWindowsL3InterfaceAlias(l3.EgressInterface))
-            bag.Add(ConfigErrorCodes.InvalidText, path + ".egressInterface");
-        if (l3.TunName is not null) ValidateL3InterfaceToken(l3.TunName, path + ".tunName", bag);
-        if (l3.PfAnchorName is not null
-            && (l3.PfAnchorName.Length > 19 || !l3.PfAnchorName.All(static c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_')
-                || l3.PfAnchorName[0] is < 'a' or > 'z'))
-            bag.Add(ConfigErrorCodes.InvalidText, path + ".pfAnchorName");
-        if (string.IsNullOrEmpty(l3.NftTableName) || l3.NftTableName.Length > 21
-            || !l3.NftTableName.All(static c => c is >= 'a' and <= 'z' || c is >= '0' and <= '9' || c == '_')
-            || l3.NftTableName[0] is < 'a' or > 'z')
-            bag.Add(ConfigErrorCodes.InvalidText, path + ".nftTableName");
-        if (l3.RouteTable is < 1 or > 2_000_000_000 || l3.RouteTable is 253 or 254 or 255)
-            bag.Add(ConfigErrorCodes.OutOfRange, path + ".routeTable");
-        if (l3.RulePriority is < 1 or > 32765) bag.Add(ConfigErrorCodes.OutOfRange, path + ".rulePriority");
-        if (!ConfigRules.TryParseCidr(l3.Ipv4Pool, out var v4Pool, out var v4Prefix)
-            || v4Pool is null || v4Pool.AddressFamily != AddressFamily.InterNetwork || HasHostBitsSet(v4Pool, v4Prefix))
-            bag.Add(ConfigErrorCodes.InvalidCidr, path + ".ipv4Pool");
-        if (!ConfigRules.TryParseIp(l3.Ipv4Gateway, out var v4Gateway) || v4Gateway is null
-            || v4Gateway.AddressFamily != AddressFamily.InterNetwork)
-            bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".ipv4Gateway");
-        if (l3.IncludeIpv6)
-        {
-            if (string.IsNullOrEmpty(l3.Ipv6Pool)
-                || !ConfigRules.TryParseCidr(l3.Ipv6Pool, out var v6Pool, out var v6Prefix)
-                || v6Pool is null || v6Pool.AddressFamily != AddressFamily.InterNetworkV6 || HasHostBitsSet(v6Pool, v6Prefix))
-                bag.Add(ConfigErrorCodes.InvalidCidr, path + ".ipv6Pool");
-            if (string.IsNullOrEmpty(l3.Ipv6Gateway) || !ConfigRules.TryParseIp(l3.Ipv6Gateway, out var v6Gateway)
-                || v6Gateway is null || v6Gateway.AddressFamily != AddressFamily.InterNetworkV6)
-                bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".ipv6Gateway");
-        }
-        else
-        {
-            if (l3.Ipv6Pool is not null) bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".ipv6Pool");
-            if (l3.Ipv6Gateway is not null) bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".ipv6Gateway");
-        }
-        if (l3.MaxSessions is < 1 or > 32) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxSessions");
-        if (l3.Mtu is < 1280 or > 1500) bag.Add(ConfigErrorCodes.OutOfRange, path + ".mtu");
-        if (l3.TtlSeconds is < 1 or > 300) bag.Add(ConfigErrorCodes.OutOfRange, path + ".ttlSeconds");
-        if (l3.IpCommandPath is not null) ValidatePath(l3.IpCommandPath, path + ".ipCommandPath", bag);
-        if (l3.NftCommandPath is not null) ValidatePath(l3.NftCommandPath, path + ".nftCommandPath", bag);
-        if (l3.WinDivertDllDirectory is not null)
-        {
-            ValidatePath(l3.WinDivertDllDirectory, path + ".winDivertDllDirectory", bag);
-            if (l3.WinDivertDllDirectory.EndsWith(Path.DirectorySeparatorChar) || l3.WinDivertDllDirectory.EndsWith(Path.AltDirectorySeparatorChar))
-                bag.Add(ConfigErrorCodes.InvalidText, path + ".winDivertDllDirectory");
-            if (l3.PfAnchorName is not null)
-                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".pfAnchorName");
-        }
-        if (l3.WinDivertExternalIpv4 is not null
-            && (!ConfigRules.TryParseIp(l3.WinDivertExternalIpv4, out var winExternalV4) || winExternalV4 is null || winExternalV4.AddressFamily != AddressFamily.InterNetwork))
-            bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".winDivertExternalIpv4");
-        if (l3.WinDivertExternalIpv6 is not null)
-        {
-            if (!ConfigRules.TryParseIp(l3.WinDivertExternalIpv6, out var winExternalV6) || winExternalV6 is null || winExternalV6.AddressFamily != AddressFamily.InterNetworkV6)
-                bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".winDivertExternalIpv6");
-            if (!l3.IncludeIpv6) bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".winDivertExternalIpv6");
-        }
-        if (l3.WinDivertUdpIdleSeconds is < 1 or > 3600) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertUdpIdleSeconds");
-        if (l3.WinDivertTcpIdleSeconds is < 1 or > 3600) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertTcpIdleSeconds");
-        if (l3.WinDivertIcmpIdleSeconds is < 1 or > 3600) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertIcmpIdleSeconds");
-        if (l3.WinDivertPortRangeStart is < 1024 or > 65535) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertPortRangeStart");
-        if (l3.WinDivertPortRangeEnd is < 1024 or > 65535) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertPortRangeEnd");
-        if (l3.WinDivertPortRangeStart is >= 1024 and <= 65535 && l3.WinDivertPortRangeEnd is >= 1024 and <= 65535
-            && l3.WinDivertPortRangeStart > l3.WinDivertPortRangeEnd)
-            bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertPortRangeStart");
-        if (l3.WinDivertWfpSublayerWeight is < 1 or > 65534) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertWfpSublayerWeight");
-    }
-
-    private static void ValidateL3InterfaceToken(string? value, string path, DiagnosticBag bag)
-    {
-        if (!IsL3InterfaceToken(value))
-            bag.Add(ConfigErrorCodes.InvalidText, path);
-    }
-
-    private static bool IsL3InterfaceToken(string? value) =>
-        !string.IsNullOrEmpty(value) && value.Length <= 15 && value is not "." and not ".."
-        && value.All(static c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '.' or '-');
-
-    // Windows adapter aliases are single-line Unicode strings (for example "Ethernet 3" or localized names), while
-    // Linux/macOS interface names use the stricter IsL3InterfaceToken rule and are re-validated by those gateway options.
-    private static bool IsWindowsL3InterfaceAlias(string? value) =>
-        !string.IsNullOrWhiteSpace(value) && value.Length <= 128 && !value.Any(char.IsControl)
-        && Regex.IsMatch(value, "^[\\p{L}\\p{N}][\\p{L}\\p{N} _().#+@&*,-]{0,127}$", RegexOptions.CultureInvariant);
 
     private static void ValidateQuicStream(ServerQuicStreamConfig quicStream, ImmutableArray<ListenerConfig> listeners, DiagnosticBag bag)
     {
@@ -259,26 +111,6 @@ public static class ConfigValidator
         else if (quicStream.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
         {
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tlsTcpFlowWindowBytes");
-        }
-        if (quicStream.Profile == QuicStreamProfile.Http3Exit)
-        {
-            bool matched = false;
-            if (ConfigRules.TryParseIp(quicStream.Bind, out IPAddress? bindAddress) && bindAddress is not null)
-            {
-                foreach (ListenerConfig listener in Enumerate(listeners))
-                {
-                    if (listener.Port == quicStream.Port
-                        && ConfigRules.TryParseIp(listener.Bind, out IPAddress? listenerAddress)
-                        && listenerAddress is not null
-                        && bindAddress.Equals(listenerAddress))
-                    {
-                        matched = true;
-                        break;
-                    }
-                }
-            }
-            if (!matched)
-                bag.Add(ConfigErrorCodes.QuicStreamListenerMismatch, path);
         }
         if (!ConfigRules.TryParseIp(quicStream.Bind, out _))
             bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".bind");
@@ -351,8 +183,6 @@ public static class ConfigValidator
             return;
 
         const string path = "$.quicStream";
-        if (!Enum.IsDefined(quicStream.LookProfile))
-            bag.Add(ConfigErrorCodes.InvalidEnum, path + ".lookProfile");
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
         ValidateQuicStreamTlsBackend(quicStream.Profile, quicStream.TlsBackend, path + ".tlsBackend", bag);
         if (quicStream.TcpFallback == true && quicStream.Profile != QuicStreamProfile.StreamCore)
@@ -360,8 +190,6 @@ public static class ConfigValidator
         switch (quicStream.Profile)
         {
             case QuicStreamProfile.StreamCore:
-                if (quicStream.LookProfile != QuicStreamLookProfile.Default)
-                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".lookProfile");
                 if (quicStream.TcpFallbackEnabled)
                     ValidateBoundedInt(quicStream.TlsTcpFlowWindowBytes, ConfigLimits.MinTlsTcpFlowWindowBytes,
                         ConfigLimits.MaxTlsTcpFlowWindowBytes, path + ".tlsTcpFlowWindowBytes", bag);
@@ -369,14 +197,8 @@ public static class ConfigValidator
                     bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tlsTcpFlowWindowBytes");
                 break;
             case QuicStreamProfile.TlsTcp:
-                if (quicStream.LookProfile != QuicStreamLookProfile.Default)
-                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".lookProfile");
                 ValidateBoundedInt(quicStream.TlsTcpFlowWindowBytes, ConfigLimits.MinTlsTcpFlowWindowBytes,
                     ConfigLimits.MaxTlsTcpFlowWindowBytes, path + ".tlsTcpFlowWindowBytes", bag);
-                break;
-            case QuicStreamProfile.Http3Exit:
-                if (quicStream.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
-                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tlsTcpFlowWindowBytes");
                 break;
         }
         if (quicStream.FastTcpFallback is bool fastTcpFallback)
@@ -486,54 +308,6 @@ public static class ConfigValidator
             bag.Add(ConfigErrorCodes.InvalidText, rawPath + ".winDivertFilter");
     }
 
-    private static void ValidateClientL3(ClientL3Config? l3, HashSet<string> nodeIds, ClientConfig config, DiagnosticBag bag)
-    {
-        if (l3 is null) return;
-        const string path = "$.l3";
-        if (config.Tun is { Mode: not TunMode.Disabled }) bag.Add(ConfigErrorCodes.L3Conflict, "$.tun");
-        if (config.SystemProxy is { Enabled: true }) bag.Add(ConfigErrorCodes.L3Conflict, "$.systemProxy");
-        if (config.Dns is { Mode: not DnsMode.System }) bag.Add(ConfigErrorCodes.L3Conflict, "$.dns");
-        if (config.Dns?.FakeIp is { Enabled: true } || Count(config.Dns?.FakeIp?.Prefixes ?? []) > 0)
-            bag.Add(ConfigErrorCodes.L3Conflict, "$.dns.fakeIp");
-        if (ValidateId(l3.NodeId, path + ".nodeId", bag) && !nodeIds.Contains(l3.NodeId))
-            bag.Add(ConfigErrorCodes.ReferenceNotFound, path + ".nodeId");
-        if (l3.Port is < 1 or > 65535) bag.Add(ConfigErrorCodes.InvalidPort, path + ".port");
-        if (!Enum.IsDefined(l3.Capture.Mode)) bag.Add(ConfigErrorCodes.InvalidEnum, path + ".capture.mode");
-        var routeCount = Count(l3.Capture.Routes);
-        if (l3.Capture.Mode == L3ClientCaptureMode.Full)
-        {
-            if (routeCount > 0) bag.Add(ConfigErrorCodes.L3RoutesNotAllowed, path + ".capture.routes");
-        }
-        else if (l3.Capture.Mode == L3ClientCaptureMode.Split)
-        {
-            if (routeCount == 0) bag.Add(ConfigErrorCodes.L3RoutesRequired, path + ".capture.routes");
-            if (routeCount > ConfigLimits.MaxL3Routes) bag.Add(ConfigErrorCodes.ListTooLong, path + ".capture.routes");
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var index = 0;
-            foreach (var route in Enumerate(l3.Capture.Routes))
-            {
-                var itemPath = $"{path}.capture.routes[{index}]";
-                if (route is null || !ConfigRules.TryParseCidr(route, out var address, out var prefixLength)
-                    || address is null || HasHostBitsSet(address, prefixLength))
-                    bag.Add(ConfigErrorCodes.InvalidCidr, itemPath);
-                else if (!seen.Add(route)) bag.Add(ConfigErrorCodes.DuplicateValue, itemPath);
-                index++;
-            }
-        }
-        if (l3.InterfaceName is not null)
-        {
-            if (string.IsNullOrWhiteSpace(l3.InterfaceName) || l3.InterfaceName.Length > 127
-                || l3.InterfaceName != l3.InterfaceName.Trim() || l3.InterfaceName.Any(char.IsControl)
-                || l3.InterfaceName.Contains('|'))
-                bag.Add(ConfigErrorCodes.InvalidText, path + ".interfaceName");
-        }
-        if (l3.RequestedMtu is < 1280 or > 1500) bag.Add(ConfigErrorCodes.OutOfRange, path + ".requestedMtu");
-        if (l3.CaptureTable is < 1 or > 2_000_000_000 || l3.CaptureTable is 253 or 254 or 255)
-            bag.Add(ConfigErrorCodes.OutOfRange, path + ".captureTable");
-        if (l3.BypassRuleBasePriority is < 1 or > 32765 || l3.DispatchRulePriority is < 1 or > 32765
-            || l3.BypassRuleBasePriority >= l3.DispatchRulePriority)
-            bag.Add(ConfigErrorCodes.OutOfRange, path + ".dispatchRulePriority");
-    }
 
     private static void ValidateQuicStreamProfile(QuicStreamProfile profile, string path, DiagnosticBag bag)
     {
@@ -1109,7 +883,6 @@ public static class ConfigValidator
 
         ValidateLanShare(config.LanShare, config.LocalProxy, bag);
         ValidateClientQuicStream(config.QuicStream, config.Nodes, bag);
-        ValidateClientL3(config.L3, nodeIds, config, bag);
     }
 
     private static void ValidateLocalProxy(LocalProxyConfig? localProxy, DiagnosticBag bag)

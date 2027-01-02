@@ -1,6 +1,5 @@
 using System.Net;
 using System.Text.Json;
-using Lingran.L3.Quic;
 
 namespace Lingran.L3.Hosts.Tests;
 
@@ -638,24 +637,4 @@ public sealed class BackendLifecycleTests : IDisposable
         await third.DisposeAsync();
     }
 
-    [Fact]
-    public void Host_rejects_mismatched_gateway_and_server_lease_or_policy()
-    {
-        L3PolicyTable policy = L3PolicyTable.Create([]);
-        L3LinuxGatewayOptions gateway = HostTestOptions.Create(_root, L3AddressFamilies.All, policy);
-        L3QuicServerOptions Server(L3LeaseOptions leases, L3PolicyTable p) => new()
-        {
-            ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),
-            ServerCertificate = null!,
-            Authenticator = null!,
-            Policy = p,
-            LeaseOptions = leases,
-        };
-        L3GatewayHost.ValidateMatchingConfiguration(gateway, Server(gateway.LeaseOptions, policy));
-        Assert.Throws<ArgumentException>(() => L3GatewayHost.ValidateMatchingConfiguration(gateway, Server(L3LeaseOptions.CreateDefault(L3AddressFamilies.IPv4), policy)));
-        Assert.Throws<ArgumentException>(() => L3GatewayHost.ValidateMatchingConfiguration(gateway, Server(L3LeaseOptions.CreateDefault(L3AddressFamilies.All, maxSessions: 9) with { Mtu = 1400 }, policy)));
-        Assert.Throws<ArgumentException>(() => L3GatewayHost.ValidateMatchingConfiguration(gateway, Server(gateway.LeaseOptions, L3PolicyTable.Create([]))));
-        L3LinuxGatewayOptions wrongPool = gateway with { LeaseOptions = new L3LeaseOptions { EnabledFamilies = L3AddressFamilies.IPv4, Ipv4Pool = new L3IpPrefix(IPAddress.Parse("100.64.20.0"), 24), Ipv4Gateway = IPAddress.Parse("100.64.20.1") } };
-        Assert.Throws<ArgumentException>(() => L3GatewayHost.ValidateMatchingConfiguration(wrongPool, Server(gateway.LeaseOptions, policy)));
-    }
 }

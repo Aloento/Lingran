@@ -127,7 +127,6 @@ internal static class CliPrivilegeRules
 {
     internal const string SystemDnsReason = "System DNS takeover changes operating-system DNS settings and requires administrator/root privileges.";
     internal const string TunReason = "The Windows TUN host requires administrator privileges.";
-    internal const string L3Reason = "The QUIC-L3 TUN host requires administrator/root privileges.";
     internal const string NetworkTuningReason = "Changing tcp_wmem/tcp_rmem requires effective root privileges.";
     internal const string RawFastTcpReason = "FastTCP raw needs WinDivert/TUN network access and administrator privileges.";
 
@@ -142,14 +141,12 @@ internal static class CliPrivilegeRules
         _ => null,
     };
 
-    internal static CliPrivilegeNeed? ForExplicitRun(bool systemDns, bool tun, bool l3)
+    internal static CliPrivilegeNeed? ForExplicitRun(bool systemDns, bool tun)
     {
         if (systemDns)
             return SystemDns;
         if (tun)
             return new CliPrivilegeNeed(PrivilegeCapability.Administrator, "cli.tun_privilege_required", TunReason, Required: true);
-        if (l3)
-            return new CliPrivilegeNeed(PrivilegeCapability.Administrator, "cli.l3_privilege_required", L3Reason, Required: true);
         return null;
     }
 

@@ -14,7 +14,7 @@ using Lingran.Tun.Windows;
 namespace Lingran.L3.Hosts.Windows;
 
 /// <summary>
-/// Windows NetTCPIP backend for the L3 client TUN. It consumes the Wintun adapter already opened by L3TunHost and
+/// Windows NetTCPIP backend for the L3 client TUN. It consumes the Wintun adapter already opened by the TUN host and
 /// never creates, deletes, resets, or re-opens the adapter. One journal entry captures the complete baseline and
 /// desired lease/capture/bypass state; a write re-validates that the plan still reaches the same desired state, then
 /// executes one ordered batch: interface flags/MTU/metric, lease host addresses, bypass routes, capture routes, and

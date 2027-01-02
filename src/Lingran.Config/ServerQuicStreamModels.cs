@@ -16,9 +16,6 @@ public enum QuicStreamTlsBackend
 /// <summary>Wire/carrier profile selected for the quicStream configuration section.</summary>
 public enum QuicStreamProfile
 {
-    /// <summary>HTTP/3 exit profile layered on the public cover endpoint (ALPN <c>h3</c>, standard HTTP/3 requests). Opt-in cover/anti-detection only; never the default data-plane candidate.</summary>
-    Http3Exit = 1,
-
     /// <summary>
     /// Default StreamCore UDP carrier: one independent StreamCore transport session per
     /// proxied TCP flow, carrying TLS 1.3 inside the StreamCore byte stream (ALPN
@@ -39,8 +36,8 @@ public enum QuicStreamProfile
 /// <summary>
 /// Exit listener configuration for the two supported product carriers: StreamCore (default
 /// UDP primary with optional TLS-TCP fallback on the same numeric port) and TLS-TCP
-/// (TCP only). Http3Exit is the explicit opt-in HTTP/3 cover profile. The section requires a
-/// real bearer token store plus an explicit numeric TCP destination allowlist.
+/// (TCP only). The section requires a real bearer token store plus an explicit numeric TCP
+/// destination allowlist.
 /// </summary>
 public sealed record ServerQuicStreamConfig
 {

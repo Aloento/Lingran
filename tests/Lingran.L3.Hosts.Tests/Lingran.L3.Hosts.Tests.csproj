@@ -13,5 +13,4 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Lingran.L3.Hosts/Lingran.L3.Hosts.csproj" />
   </ItemGroup>
-  <Import Project="..\..\native\msquic\MsQuicNative.targets" />
 </Project>

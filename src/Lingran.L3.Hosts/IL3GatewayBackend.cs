@@ -1,12 +1,12 @@
 namespace Lingran.L3.Hosts;
 
 /// <summary>
-/// Platform-owned L3 server gateway lifecycle. A backend prepares the native TUN/routing/firewall/NAT state,
-/// exposes the non-owning TUN adapter used by <see cref="Lingran.L3.Quic.L3QuicServer"/>, clears per-lease
-/// kernel state through <see cref="LeaseCleaner"/>, and rolls back only resources it owns. Startup failures must
-/// leave the backend rolled back or faulted closed; host wiring treats any rollback failure as fatal and retained.
-/// Backends expose the exact lease/policy instances they were configured with so <see cref="L3GatewayHost"/> can
-/// reject a composition whose kernel rules/leases would drift from the QUIC server before any platform state starts.
+/// Platform-owned L3 gateway lifecycle. A backend prepares the native TUN/routing/firewall/NAT state,
+/// exposes the non-owning TUN adapter to the L3 host, clears per-lease kernel state through
+/// <see cref="LeaseCleaner"/>, and rolls back only resources it owns. Startup failures must leave the
+/// backend rolled back or faulted closed; host wiring treats any rollback failure as fatal and retained.
+/// Backends expose the exact lease/policy instances they were configured with so host wiring can reject
+/// a composition whose kernel rules/leases would drift from the configured lease policy before any platform state starts.
 /// </summary>
 public interface IL3GatewayBackend : IL3LeaseCleaner, IAsyncDisposable
 {

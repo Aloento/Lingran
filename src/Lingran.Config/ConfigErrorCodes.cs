@@ -47,7 +47,6 @@ public static class ConfigErrorCodes
     public const string ReferenceNotFound = "config.reference_not_found";
     public const string OptionNotAllowed = "config.option_not_allowed";
     public const string ListenPortConflict = "config.listen_port_conflict";
-    public const string QuicStreamListenerMismatch = "config.quic_stream_listener_mismatch";
     public const string PortConflict = "config.port_conflict";
     public const string SelfSignedRiskNotAcknowledged = "config.self_signed_risk_not_acknowledged";
     public const string AcmeTermsNotAgreed = "config.acme_terms_not_agreed";
@@ -73,9 +72,4 @@ public static class ConfigErrorCodes
     public const string LocalProxyBindNotLoopback = "config.local_proxy_bind_not_loopback";
     public const string InvalidSecretName = "config.invalid_secret_name";
     public const string RedactedDocument = "config.redacted_document";
-    public const string L3RoutesRequired = "config.l3_routes_required";
-    public const string L3RoutesNotAllowed = "config.l3_routes_not_allowed";
-    public const string L3ProtocolsRequired = "config.l3_protocols_required";
-    public const string L3PortsRequired = "config.l3_ports_required";
-    public const string L3Conflict = "config.l3_conflict";
 }

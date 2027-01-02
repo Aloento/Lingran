@@ -5,8 +5,6 @@ using Lingran.Cover.Certificates;
 using Lingran.Auth;
 using Lingran.FastTcp.Appearance;
 using Lingran.FastTcp.Raw;
-using Lingran.L3.Hosts;
-using Lingran.QuicStreams;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Carrier;
 using Lingran.TlsTcp;
@@ -54,25 +52,6 @@ public sealed class ServerHostOptions
     /// alone (including allowIssuance) opts in; this object never contains credentials.
     /// </summary>
     public ServerHostAcmeOptions? Acme { get; init; }
-
-    /// <summary>
-    /// Optional embedding/test seam selecting the platform L3 gateway backend. Null uses the real Linux kernel
-    /// gateway on Linux and fails closed on unsupported platforms. The factory receives validated options.
-    /// </summary>
-    public Func<L3LinuxGatewayOptions, IL3GatewayBackend>? L3GatewayBackendFactory { get; init; }
-
-    /// <summary>
-    /// Optional embedding/test seam selecting the macOS PF/utun L3 gateway backend. When set (and the Linux factory
-    /// is null), the l3 section is mapped and validated as macOS gateway options regardless of the host OS.
-    /// </summary>
-    public Func<L3MacOsGatewayOptions, IL3GatewayBackend>? L3MacOsGatewayBackendFactory { get; init; }
-
-    /// <summary>
-    /// Optional embedding/test seam selecting the Windows WinDivert L3 gateway backend. When set (and the Linux/macOS
-    /// factories are null), the l3 section is mapped and validated as Windows gateway options regardless of the host OS.
-    /// The real Windows backend still validates its pinned WinDivert supply directory before loading native code.
-    /// </summary>
-    public Func<L3WindowsGatewayOptions, IL3GatewayBackend>? L3WindowsGatewayBackendFactory { get; init; }
 
     /// <summary>
     /// Test-only seam replacing the per-session TLS/admission establishment of <see cref="StreamCoreServerHost"/>

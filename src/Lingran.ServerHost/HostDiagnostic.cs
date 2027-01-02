@@ -47,13 +47,6 @@ public static class HostErrorCodes
     public const string QuicStreamCredentialStoreUnavailable = "host.quic_stream_credential_store_unavailable";
     public const string QuicStreamRuntimeUnavailable = "host.quic_stream_runtime_unavailable";
     public const string QuicStreamStartFailed = "host.quic_stream_start_failed";
-    public const string L3Tls12Conflict = "host.l3_tls12_conflict";
-    public const string L3OptionsInvalid = "host.l3_options_invalid";
-    // privacy-scan: allow-next-line secret.assignment reason="stable diagnostic code constant, not a credential"
-    public const string L3CredentialStoreUnavailable = "host.l3_credential_store_unavailable";
-    public const string L3PlatformUnsupported = "host.l3_platform_unsupported";
-    public const string L3RuntimeUnavailable = "host.l3_runtime_unavailable";
-    public const string L3StartFailed = "host.l3_start_failed";
     public const string HttpsStartupFailed = "host.https_startup_failed";
     public const string ListenerBindFailed = "host.listener_bind_failed";
     public const string StopFailed = "host.stop_failed";

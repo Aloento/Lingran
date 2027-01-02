@@ -1164,7 +1164,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     }
 
     /// <summary>
-    /// Router-generated ICMP errors on the WAN often carry a link-local/special or pool outer source. L3QuicServer
+    /// Router-generated ICMP errors on the WAN often carry a link-local/special or pool outer source. The L3 service
     /// rejects special and pool sources on its TUN read path, so a translated error is emitted as coming from the
     /// external NAT address (the outer checksum callers recompute immediately afterwards).
     /// </summary>
@@ -1351,7 +1351,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
 
     /// <summary>
     /// Policy gate for lease-sourced ICMP errors intercepted on the forward path. A rule that allows the family's
-    /// ICMP protocol already admits all error types; otherwise only the exact PMTU error that the shared QUIC-L3
+    /// ICMP protocol already admits all error types; otherwise only the exact PMTU error that the shared L3
     /// server synthesizes (IPv4 type 3 code 4 / IPv6 type 2 code 0) is admitted for an allowlisted destination.
     /// Mandatory-destination denials always win, and every other ICMP error type/code remains fail-closed.
     /// </summary>

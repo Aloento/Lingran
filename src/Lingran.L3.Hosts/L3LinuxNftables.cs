@@ -172,7 +172,7 @@ public static class L3LinuxNftables
             AppendRule(sb, forwardTags, "forward",
                 prefix + $"meta nfproto ipv6 ip6 saddr {options.LeaseOptions.Ipv6Pool!.ToString()} ip6 daddr {rule.Destination.ToString()} meta l4proto icmpv6 accept");
         }
-        // A packet that exceeds the destination lease's accepted MTU is dropped by the shared QUIC-L3
+        // A packet that exceeds the destination lease's accepted MTU is dropped by the shared L3
         // server, which synthesizes an IPv4 Fragmentation Needed / IPv6 Packet Too Big error and injects it
         // back through the gateway TUN on the normal lease->egress path. When this rule does not already
         // allow the matching ICMP protocol, admit only that single PMTU error type/code and only for

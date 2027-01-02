@@ -613,10 +613,6 @@ public sealed class CoverServer : IAsyncDisposable
                     (context.Response, altSvc));
                 if (!context.Response.HasStarted) context.Response.Headers["Alt-Svc"] = altSvc;
             }
-            if (_options.Http3TunnelHandler is not null && HttpProtocol.IsHttp3(context.Request.Protocol))
-            {
-                if (await _options.Http3TunnelHandler(context, context.RequestAborted).ConfigureAwait(false)) return;
-            }
             if (_options.Preprocessor is not null)
             {
                 var handled = await _options.Preprocessor(context, context.RequestAborted).ConfigureAwait(false);

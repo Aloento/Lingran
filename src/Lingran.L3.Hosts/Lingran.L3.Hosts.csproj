@@ -5,7 +5,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Lingran.L3/Lingran.L3.csproj" />
-    <ProjectReference Include="../Lingran.L3.Quic/Lingran.L3.Quic.csproj" />
     <ProjectReference Include="../Lingran.Tun.Primitives/Lingran.Tun.Primitives.csproj" />
     <ProjectReference Include="../Lingran.Client.Net/Lingran.Client.Net.csproj" />
     <ProjectReference Include="../Lingran.SplitTun/Lingran.SplitTun.csproj" />

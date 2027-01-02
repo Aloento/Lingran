@@ -71,16 +71,10 @@
   <Project Path="tests/Lingran.MsQuic.Tests/Lingran.MsQuic.Tests.csproj" />
   <Project Path="src/Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
   <Project Path="src/Lingran.MsQuic.Hosting/Lingran.MsQuic.Hosting.csproj" />
-  <Project Path="src/Lingran.QuicStreams/Lingran.QuicStreams.csproj" />
-  <Project Path="tests/Lingran.QuicStreams.Tests/Lingran.QuicStreams.Tests.csproj" />
-  <Project Path="src/Lingran.QuicLook/Lingran.QuicLook.csproj" />
-  <Project Path="tests/Lingran.QuicLook.Tests/Lingran.QuicLook.Tests.csproj" />
   <Project Path="src/Lingran.SystemTuning/Lingran.SystemTuning.csproj" />
   <Project Path="tests/Lingran.SystemTuning.Tests/Lingran.SystemTuning.Tests.csproj" />
   <Project Path="src/Lingran.L3/Lingran.L3.csproj" />
   <Project Path="tests/Lingran.L3.Tests/Lingran.L3.Tests.csproj" />
-  <Project Path="src/Lingran.L3.Quic/Lingran.L3.Quic.csproj" />
-  <Project Path="tests/Lingran.L3.Quic.Tests/Lingran.L3.Quic.Tests.csproj" />
   <Project Path="src/Lingran.L3.Hosts/Lingran.L3.Hosts.csproj" />
   <Project Path="tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj" />
   <Project Path="src/Lingran.StreamCore/Lingran.StreamCore.csproj" />

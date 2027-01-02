@@ -43,7 +43,6 @@ public static class FastTcpBootstrapCoverFrontDoor
             EnableHttp3 = options.EnableHttp3,
             TlsProtocols = options.TlsProtocols,
             ManagementPort = options.ManagementPort,
-            Http3TunnelHandler = options.Http3TunnelHandler,
             ConfigureServices = services =>
             {
                 priorConfigure?.Invoke(services);

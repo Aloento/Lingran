@@ -36,7 +36,6 @@ public static class ServerHostCheck
         options ??= new ServerHostOptions();
         var plan = await ServerHostPlanBuilder.BuildAsync(configuration, options, cancellationToken).ConfigureAwait(false);
         if (!plan.Succeeded) return new ServerHostCheckResult { Diagnostics = plan.Diagnostics };
-        using IDisposable? testingPortLease = plan.TestingPortLease;
 
         var coverOptions = plan.CoverOptions!;
         var tlsProtocols = DescribeTlsProtocols(coverOptions.TlsProtocols);

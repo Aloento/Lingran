@@ -1,21 +1,6 @@
 namespace Lingran.Config;
 
-/// <summary>Optional client-only wire-look profile layered on the HTTP/3 exit carrier.</summary>
-public enum QuicStreamLookProfile
-{
-    /// <summary>No look emulation: the platform HTTP/3 client uses its normal TLS/QUIC stack.</summary>
-    Default = 0,
-
-    /// <summary>Managed client-only U2 look profile for the HTTP/3 exit carrier.</summary>
-    U2Look = 1,
-}
-
-/// <summary>
-/// Tuning for the client carrier policy. The default profile is StreamCore with raw FastTCP and
-/// TLS-TCP fallback enabled; tlsTcp selects TLS-TCP only; http3Exit is the explicit HTTP/3 cover
-/// profile with no speed/data-plane role. Trust anchors are supplied by the operator with the
-/// CLI --trust-root file and are never stored in config.
-/// </summary>
+/// <summary>Tuning for the client carrier policy (StreamCore with raw FastTCP and TLS-TCP fallback, or TLS-TCP only).</summary>
 public sealed record ClientQuicStreamConfig
 {
     /// <summary>Carrier profile used for every configured node. Omitted in JSON means <see cref="QuicStreamProfile.StreamCore"/>.</summary>
@@ -28,8 +13,6 @@ public sealed record ClientQuicStreamConfig
     /// </summary>
     public QuicStreamTlsBackend TlsBackend { get; init; } = QuicStreamTlsBackend.Auto;
 
-    /// <summary>Optional client-only wire-look profile. Omitted in JSON means <see cref="QuicStreamLookProfile.Default"/>; <c>u2Look</c> requires <see cref="QuicStreamProfile.Http3Exit"/>.</summary>
-    public QuicStreamLookProfile LookProfile { get; init; } = QuicStreamLookProfile.Default;
 
     /// <summary>TLS-TCP per-flow receive window in 4 KiB..16 MiB. Defaults to 4 MiB. Used by tlsTcp or streamCore with TCP fallback.</summary>
     public int TlsTcpFlowWindowBytes { get; init; } = ConfigDefaults.TlsTcpFlowWindowBytes;
@@ -85,14 +68,13 @@ public sealed record ClientQuicStreamConfig
         other is not null
         && Profile == other.Profile
         && TlsBackend == other.TlsBackend
-        && LookProfile == other.LookProfile
         && TlsTcpFlowWindowBytes == other.TlsTcpFlowWindowBytes
         && TcpFallback == other.TcpFallback
         && FastTcpRaw == other.FastTcpRaw
         && FastTcpFallback == other.FastTcpFallback
         && QualityFallback == other.QualityFallback;
 
-    public override int GetHashCode() => HashCode.Combine(Profile, TlsBackend, LookProfile, TlsTcpFlowWindowBytes, TcpFallback, FastTcpRaw, FastTcpFallback, QualityFallback);
+    public override int GetHashCode() => HashCode.Combine(Profile, TlsBackend, TlsTcpFlowWindowBytes, TcpFallback, FastTcpRaw, FastTcpFallback, QualityFallback);
 }
 
 /// <summary>

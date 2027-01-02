@@ -1,5 +1,4 @@
 using System.Runtime.ExceptionServices;
-using Microsoft.AspNetCore.Http;
 using Lingran.Acme;
 using Lingran.Config;
 using Lingran.Cover;
@@ -44,18 +43,16 @@ public sealed class ServerHost : IAsyncDisposable
 {
     private readonly AcmeHostCertificateCoordinator? _acme;
     private readonly List<string> _warnings;
-    private IDisposable? _testingPortLease;
 
     private ServerHost(
         ServerConfig configuration, ServerHostOptions options, CoverServer coverServer, CoverServerOptions coverOptions,
-        AcmeHostCertificateCoordinator? acme, IDisposable? testingPortLease, IReadOnlyList<string> warnings)
+        AcmeHostCertificateCoordinator? acme, IReadOnlyList<string> warnings)
     {
         Configuration = configuration;
         Options = options;
         CoverServer = coverServer;
         _warnings = [.. warnings];
         _acme = acme;
-        _testingPortLease = testingPortLease;
     }
 
     public ServerConfig Configuration { get; }
@@ -102,40 +99,26 @@ public sealed class ServerHost : IAsyncDisposable
     /// <summary>Validates and composes, but does not start, a host. Diagnostics are value-free.</summary>
     public static async Task<ServerHostCreateResult> CreateAsync(
         ServerConfig configuration, ServerHostOptions? options = null, CancellationToken cancellationToken = default)
-        => await CreateCoreAsync(configuration, options, http3TunnelHandler: null, cancellationToken).ConfigureAwait(false);
-
-    internal static async Task<ServerHostCreateResult> CreateWithHttp3TunnelAsync(
-        ServerConfig configuration, ServerHostOptions? options,
-        Func<HttpContext, CancellationToken, ValueTask<bool>> http3TunnelHandler,
-        CancellationToken cancellationToken = default)
-        => await CreateCoreAsync(configuration, options, http3TunnelHandler, cancellationToken).ConfigureAwait(false);
-
-    private static async Task<ServerHostCreateResult> CreateCoreAsync(
-        ServerConfig configuration, ServerHostOptions? options,
-        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler,
-        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         options ??= new ServerHostOptions();
-        var plan = await ServerHostPlanBuilder.BuildAsync(configuration, options, http3TunnelHandler, cancellationToken).ConfigureAwait(false);
+        var plan = await ServerHostPlanBuilder.BuildAsync(configuration, options, cancellationToken).ConfigureAwait(false);
         if (!plan.Succeeded) return ServerHostCreateResult.Failure(plan.Diagnostics);
 
         try
         {
             var coverServer = new CoverServer(plan.CoverOptions!, options.LoggerFactory);
             return ServerHostCreateResult.Success(
-                new ServerHost(plan.Configuration!, plan.Options!, coverServer, plan.CoverOptions!, plan.Acme, plan.TestingPortLease, plan.Warnings));
+                new ServerHost(plan.Configuration!, plan.Options!, coverServer, plan.CoverOptions!, plan.Acme, plan.Warnings));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            plan.TestingPortLease?.Dispose();
             var source = plan.CoverOptions?.Certificates.Source;
             if (source is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(source).ConfigureAwait(false);
             throw;
         }
         catch (Exception exception)
         {
-            plan.TestingPortLease?.Dispose();
             var source = plan.CoverOptions?.Certificates.Source;
             if (source is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(source).ConfigureAwait(false);
             return ServerHostCreateResult.Failure(new HostDiagnostic(HostErrorCodes.CoverOptionsRejected, "$",
@@ -201,10 +184,6 @@ public sealed class ServerHost : IAsyncDisposable
                 new HostDiagnostic(HostErrorCodes.ListenerBindFailed, "$.listeners",
                     "The HTTPS listener could not be started (" + exception.GetType().Name + ")."), exception);
         }
-        finally
-        {
-            ReleaseTestingPortLease();
-        }
     }
 
     private async ValueTask CleanupAfterFailedStartAsync()
@@ -234,16 +213,7 @@ public sealed class ServerHost : IAsyncDisposable
         Exception? coverFailure = null;
         try { await CoverServer.DisposeAsync().ConfigureAwait(false); }
         catch (Exception exception) { coverFailure = exception; }
-        finally
-        {
-            ReleaseTestingPortLease();
-        }
         ThrowIfStopFailed(coverFailure);
-    }
-
-    private void ReleaseTestingPortLease()
-    {
-        Interlocked.Exchange(ref _testingPortLease, null)?.Dispose();
     }
 
     private static void ThrowIfStopFailed(Exception? coverFailure)
