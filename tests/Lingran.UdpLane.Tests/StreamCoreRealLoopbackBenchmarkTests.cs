@@ -341,7 +341,7 @@ public sealed class StreamCoreRealLoopbackBenchmarkTests
             };
             var associationOptions = new StreamCoreUdpAssociationServerOptions
             {
-                MaxQueuedDatagrams = 8192,
+                MaxQueuedDatagrams = 32768,
                 MaxPacketsPerSecond = 1_000_000,
                 MaxAssociations = 64,
                 MaxAssociationsPerIp = 64,
