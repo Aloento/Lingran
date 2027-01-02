@@ -433,7 +433,7 @@ public sealed class RuntimeVisibilityTests
         Assert.Empty(tools.RuntimeLogRows);
         Assert.Empty(tools.RuntimeDiagnosticRows);
         Assert.Equal(DesktopRuntimeCapabilities.All.Count, tools.CapabilityRows.Count);
-        Assert.Contains(tools.CapabilityRows, row => row.Id == "transport.quic-stream-tls13" && row.IsAvailable);
+        Assert.Contains(tools.CapabilityRows, row => row.Id == "transport.streamcore-tls13" && row.IsAvailable);
         Assert.Contains(tools.CapabilityRows, row => row.Id == "tun" && row.IsUnavailable);
     }
 
