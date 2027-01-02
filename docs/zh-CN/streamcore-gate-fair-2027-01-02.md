@@ -255,3 +255,11 @@ $DOT <ROOT>/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape ud
 - **同窗 T1/Tsubasa 内核对照未执行**：9 个 Xray 完成后到达 cutoff 13:05:49Z，L10 三臂 SKIP_CUTOFF，其余 6 个内核 run 未启动；不得用 W2b 的独立窗口数字冒充同窗对照。
 - 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W2c-20270102-results.tar.gz`，64289 bytes，SHA-256 `7ec38b96d1efc3a40aa98f8f61985fc89ab16aaa62e1c94a51b51442c984ccd7`。
 - 清理：自有 root/上传包/官方 Xray 副本/结果 tar/watchdog 标记与进程全部删除；`root_gone=yes`、`res_gone=yes`、`ip_forward=1`、netns/NAT/veth 空、无自有进程/临时文件；GO+7m12s 完成，早于 8min 硬窗口；**CLEANUP_OK**。W3 未执行。
+
+## 13. W3a A1 实测结果（2027-01-02，GO 13:11:33Z）
+
+- lead GO 后仅执行 W3a（120ms 高丢包 UDP shaper，1 smoke + 36 formal）；**37/37 valid、bytesExact、SHA-256 匹配**，37 START / 37 END rc=0，0 SKIP_CUTOFF，无失败/超时。逐格中位数与限制见 `docs/zh-CN/streamcore-gate-w3a-2027-01-02.md`。
+- Smoke：120ms UDP 4/1MiB 0% candidate42 valid/exact/SHA，official 51.014 Mbps，p95 482.1ms，SMOKE_OK 13:13:11Z。
+- candidate42/hy_multi official 中位数比：L10 1.2049×、L15 1.3006×、L20 1.3873×、GE5b4 0.9882×；cab62/HY 1.2287×、1.3161×、1.3899×、1.0091×；candidate42/cab62 0.9807×、0.9882×、0.9981×、0.9793×。StreamCore 两臂全行 qDrop=0、endpoints=2，HY endpoints=1 且 L10/L15/GE5b4 qDrop 分别为 246/73/879，HY 高 RTT 下 L10/L15/L20 各有明显低值尾部。
+- 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W3a-20270102-results.tar.gz`，330388 bytes，SHA-256 `c27d2408d6c87984ce4a367e0ec4626e56770833d0606e0605e42a45dea634fe`。
+- 清理：自有 root/结果 tar/watchdog 标记与进程删除，13:19:45Z 终验 `root_gone=yes`、`res_gone=yes`、`ip_forward=1`、netns/NAT/veth 空、无自有进程/临时文件；GO+8m12s 完成，早于 9min 硬窗口；**CLEANUP_OK**。W3b/W3c 未执行。
