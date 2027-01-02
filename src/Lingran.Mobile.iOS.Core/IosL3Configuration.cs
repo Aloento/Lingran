@@ -5,9 +5,6 @@ using Lingran.Mobile.Core.Proxy;
 
 namespace Lingran.Mobile.iOS.Core;
 
-/// <summary>Explicit file locations for the iOS VPN configuration inside the shared App Group container.</summary>
-public sealed record IosL3ConfigPaths(string ConfigPath, string SecretFileRoot, string TrustRootPemPath);
-
 /// <summary>Non-secret validated profile shown in diagnostics and used to build the tunnel plan.</summary>
 public sealed record IosL3Profile(
     string NodeId,
