@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Diagnostics;
 using System.Threading.Channels;
 using Lingran.Entry;
 using Lingran.Exit;
@@ -67,6 +68,47 @@ internal sealed class TlsTcpBoundedMessageQueue : IDisposable
         }
     }
 
+    /// <summary>Returns the next queued message immediately, or false when the queue is empty or disposed.</summary>
+    public bool TryDequeue(out byte[]? message)
+    {
+        try
+        {
+            if (!_available.Wait(0))
+            {
+                message = null;
+                return false;
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            message = null;
+            return false;
+        }
+        lock (_gate)
+        {
+            if (_items.Count > 0)
+            {
+                message = _items.Dequeue();
+                return true;
+            }
+        }
+        message = null;
+        return false;
+    }
+
+    /// <summary>Waits up to <paramref name="timeout"/> for the next message; null when none arrived in time.</summary>
+    public async ValueTask<byte[]?> TryDequeueAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (TryDequeue(out byte[]? message)) return message;
+        if (timeout <= TimeSpan.Zero) return null;
+        if (!await _available.WaitAsync(timeout, cancellationToken).ConfigureAwait(false)) return null;
+        lock (_gate)
+        {
+            if (_items.Count > 0) return _items.Dequeue();
+        }
+        return null;
+    }
+
     public long Dropped => Interlocked.Read(ref _dropped);
 
     public int QueuedCount
@@ -101,7 +143,14 @@ internal sealed class TlsTcpUdpFlow : IEntryUdpFlow
     private readonly CancellationToken _lifetimeToken;
     private readonly Task _writerTask;
     private readonly Task _readerTask;
+    private const int MaxWriteBatchBytes = 64 * 1024;
+    private const int WriteFlushThresholdBytes = 16 * 1024;
+    private static readonly TimeSpan WriteCoalesceDelay = TimeSpan.FromMilliseconds(2);
+    private static readonly TimeSpan RecentTrafficWindow = TimeSpan.FromMilliseconds(25);
     private long _receiveDropped;
+    private long _lastWriteTimestamp;
+    private long _writeBatches;
+    private long _writtenMessages;
     private int _completed;
     private int _disposed;
 
@@ -123,6 +172,8 @@ internal sealed class TlsTcpUdpFlow : IEntryUdpFlow
     internal long SendDroppedCount => _sendQueue.Dropped;
     internal long ReceiveDroppedCount => Interlocked.Read(ref _receiveDropped);
     internal int SendQueuedCount => _sendQueue.QueuedCount;
+    internal long WriteBatchCount => Interlocked.Read(ref _writeBatches);
+    internal long WrittenMessageCount => Interlocked.Read(ref _writtenMessages);
 
     public ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken = default)
     {
@@ -153,12 +204,41 @@ internal sealed class TlsTcpUdpFlow : IEntryUdpFlow
     private async Task WriterLoopAsync()
     {
         CancellationToken token = _lifetimeToken;
+        byte[]? pending = null;
+        using var batch = new TunnelMessageBatch(MaxWriteBatchBytes);
         try
         {
             while (!token.IsCancellationRequested)
             {
-                byte[] message = await _sendQueue.DequeueAsync(token).ConfigureAwait(false);
-                await TunnelMessageFraming.WriteMessageAsync(_flow, message, token).ConfigureAwait(false);
+                byte[] first = pending ?? await _sendQueue.DequeueAsync(token).ConfigureAwait(false);
+                pending = null;
+                if (!batch.TryAppend(first))
+                {
+                    await FlushBatchAsync(batch, token).ConfigureAwait(false);
+                    if (!batch.TryAppend(first)) throw new InvalidOperationException("The framed UDP message exceeds the write batch bound.");
+                }
+                DrainQueued(batch, ref pending);
+                long now = Stopwatch.GetTimestamp();
+                bool recentTraffic = _lastWriteTimestamp != 0
+                    && Stopwatch.GetElapsedTime(_lastWriteTimestamp, now) < RecentTrafficWindow;
+                if (pending is null && batch.Length < WriteFlushThresholdBytes && (recentTraffic || batch.Count > 1))
+                {
+                    long deadline = now + (long)(WriteCoalesceDelay.TotalSeconds * Stopwatch.Frequency);
+                    while (pending is null && batch.Length < WriteFlushThresholdBytes)
+                    {
+                        TimeSpan remaining = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), deadline);
+                        if (remaining <= TimeSpan.Zero) break;
+                        byte[]? next = await _sendQueue.TryDequeueAsync(remaining, token).ConfigureAwait(false);
+                        if (next is null) break;
+                        if (!batch.TryAppend(next))
+                        {
+                            pending = next;
+                            break;
+                        }
+                        DrainQueued(batch, ref pending);
+                    }
+                }
+                await FlushBatchAsync(batch, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) { }
@@ -166,6 +246,26 @@ internal sealed class TlsTcpUdpFlow : IEntryUdpFlow
         {
             Complete();
         }
+    }
+
+    private void DrainQueued(TunnelMessageBatch batch, ref byte[]? pending)
+    {
+        while (batch.Length < batch.MaxBytes && _sendQueue.TryDequeue(out byte[]? queued))
+        {
+            if (batch.TryAppend(queued)) continue;
+            pending = queued;
+            return;
+        }
+    }
+
+    private async ValueTask FlushBatchAsync(TunnelMessageBatch batch, CancellationToken token)
+    {
+        int messages = batch.Count;
+        if (messages == 0) return;
+        await batch.FlushAsync(_flow, token).ConfigureAwait(false);
+        _lastWriteTimestamp = Stopwatch.GetTimestamp();
+        Interlocked.Increment(ref _writeBatches);
+        Interlocked.Add(ref _writtenMessages, messages);
     }
 
     private async Task ReaderLoopAsync()

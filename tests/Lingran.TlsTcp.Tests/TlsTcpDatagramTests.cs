@@ -718,4 +718,43 @@ public sealed class TlsTcpDatagramTests
         await WaitUntilAsync(() => udpConnector.Disposed == 1 && icmpConnector.Disposed == 1, TimeSpan.FromSeconds(5));
         await session.DisposeAsync();
     }
+
+    [Fact]
+    public async Task TlsTcp_udp_burst_coalesces_flow_writes_preserves_order_and_bounded_queues()
+    {
+        using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
+        var udpConnector = new TestUdpExitConnector();
+        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PassthroughStreamFactory.Instance,
+            flowWindow: 128 * 1024, udpAuthorizer: new TestUdpExitAuthorizer(), udpConnector: udpConnector);
+        await using var session = TlsTcpTestData.Session(server, cert, PassthroughStreamFactory.Instance,
+            flowWindow: 256 * 1024, udpSendQueueCapacity: 512, udpReceiveQueueCapacity: 512);
+        await session.StartAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var udp = (TlsTcpUdpFlow)await session.OpenUdpExitAsync(new UdpExitRequest(IPAddress.Loopback, 5353), timeout.Token);
+        byte[][] payloads = new byte[180][];
+        for (int i = 0; i < payloads.Length; i++)
+            payloads[i] = i == 90 ? TlsTcpTestData.Payload(65507, (byte)i) : TlsTcpTestData.Payload(i == 0 ? 0 : 1000 + (i % 200), (byte)i);
+        Task receiver = Task.Run(async () =>
+        {
+            for (int i = 0; i < payloads.Length; i++)
+            {
+                EntryDatagram? received = await udp.ReceiveAsync(timeout.Token);
+                Assert.NotNull(received);
+                Assert.Equal(payloads[i], received.Value.Payload.ToArray());
+            }
+        }, timeout.Token);
+        for (int i = 0; i < payloads.Length; i++)
+        {
+            await udp.SendAsync(payloads[i], timeout.Token);
+            if (i % 16 == 15) await Task.Yield();
+        }
+        await receiver;
+        Assert.Equal(payloads.Length, udp.WrittenMessageCount);
+        Assert.InRange(udp.WriteBatchCount, 1, payloads.Length - 1);
+        Assert.Equal(0, udp.SendDroppedCount);
+        Assert.Equal(0, udp.ReceiveDroppedCount);
+        Assert.Equal(0, udp.SendQueuedCount);
+        await udp.DisposeAsync();
+        await WaitUntilAsync(() => udpConnector.Disposed == 1, TimeSpan.FromSeconds(5));
+    }
 }
