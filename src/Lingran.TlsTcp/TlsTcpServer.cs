@@ -60,12 +60,15 @@ public sealed class TlsTcpServer : IAsyncDisposable
         options.Validate();
         _options = options;
         int receiveWindowBytes = TlsTcpFlowTuning.FlowReceiveWindowBytes(options.FlowReceiveWindowBytes, Environment.GetEnvironmentVariable, log: true, out _);
-        TlsTcpFlowTuning.ValidateServerReceiveWindowBudget(receiveWindowBytes, options.MaxConcurrentFlows, options.MaxConcurrentSessions, options.MaxConcurrentFlowsPerConnection);
+        // Auto-high HB tier uses 24 MiB windows; cap both server flow limits at 8 so 8 x 24 MiB = 192 MiB <= 256 MiB.
+        int maxConcurrentFlows = TlsTcpFlowTuning.ServerMaxConcurrentFlows(options.MaxConcurrentFlows, Environment.GetEnvironmentVariable, log: true, out _);
+        int maxConcurrentFlowsPerConnection = TlsTcpFlowTuning.ServerMaxConcurrentFlows(options.MaxConcurrentFlowsPerConnection, Environment.GetEnvironmentVariable, log: true, out _);
+        TlsTcpFlowTuning.ValidateServerReceiveWindowBudget(receiveWindowBytes, maxConcurrentFlows, options.MaxConcurrentSessions, maxConcurrentFlowsPerConnection);
         var muxOptions = new TunnelFlowMuxOptions
         {
             FlowReceiveWindowBytes = receiveWindowBytes,
             WindowUpdateThresholdBytes = TlsTcpFlowTuning.WindowUpdateThresholdBytes(receiveWindowBytes),
-            MaxConcurrentFlows = options.MaxConcurrentFlowsPerConnection,
+            MaxConcurrentFlows = maxConcurrentFlowsPerConnection,
             IdleTimeout = options.IdleTimeout,
             FlowOpenTimeout = TimeSpan.FromSeconds(10),
         };
@@ -78,7 +81,7 @@ public sealed class TlsTcpServer : IAsyncDisposable
             Connector = connector,
             MuxOptions = muxOptions,
             MaxConcurrentSessions = options.MaxConcurrentSessions,
-            MaxConcurrentFlows = options.MaxConcurrentFlows,
+            MaxConcurrentFlows = maxConcurrentFlows,
             RelayBufferSize = options.RelayBufferSize,
             HandshakeTimeout = options.HandshakeTimeout,
             AdmissionTimeout = options.AdmissionTimeout,

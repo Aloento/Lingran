@@ -27,6 +27,10 @@ public sealed class TlsTcpAutoCarrierPolicyTests
         Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "100"))));
         Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "299.9"))));
         Assert.Equal(4, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "300"))));
+        Assert.Equal(4, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "500"), (TunnelLinkTuningPolicy.HbCarriersVariable, "4"))));
+        Assert.Equal(6, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "500"), (TunnelLinkTuningPolicy.HbCarriersVariable, "6"))));
+        Assert.Equal(4, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "500"), (TunnelLinkTuningPolicy.HbCarriersVariable, "7"))));
+        Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "100"), (TunnelLinkTuningPolicy.HbCarriersVariable, "6"))));
         Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "1"))));
         Assert.Equal(1, TlsTcpCarrierTuning.Carriers(Env((TunnelLinkTuningPolicy.AutoVariable, "0"), (TunnelLinkTuningPolicy.ProbeVariable, "500"))));
     }

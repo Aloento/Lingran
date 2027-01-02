@@ -67,4 +67,83 @@ public sealed class TlsTcpFlowWindowOverrideTests
         new TunnelFlowMuxOptions { FlowReceiveWindowBytes = 32 * 1024 * 1024, MaxConcurrentFlows = 8 }.Validate();
         Assert.Throws<ArgumentOutOfRangeException>(() => new TunnelFlowMuxOptions { FlowReceiveWindowBytes = 32 * 1024 * 1024 + 1, MaxConcurrentFlows = 8 }.Validate());
     }
+
+    [Fact]
+    public void Auto_high_selects_24MiB_window_and_eight_flow_caps_while_low_and_off_are_unchanged()
+    {
+        const int defaultWindow = 4 * 1024 * 1024;
+        const int defaultFlows = 64;
+        const int autoWindow = 24 * 1024 * 1024;
+        var high = Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "500"));
+
+        Assert.Equal(autoWindow, TlsTcpFlowTuning.FlowReceiveWindowBytes(defaultWindow, high, false, out bool windowOverridden));
+        Assert.True(windowOverridden);
+        Assert.Equal(8, TlsTcpFlowTuning.MaxConcurrentFlows(defaultFlows, high, false, out bool flowsOverridden));
+        Assert.True(flowsOverridden);
+        Assert.Equal(8, TlsTcpFlowTuning.ServerMaxConcurrentFlows(defaultFlows, high, false, out bool serverCapped));
+        Assert.True(serverCapped);
+        // Lower configured limits are respected; the auto tier never raises them.
+        Assert.Equal(4, TlsTcpFlowTuning.MaxConcurrentFlows(4, high, false, out bool lowerClient));
+        Assert.False(lowerClient);
+        Assert.Equal(4, TlsTcpFlowTuning.ServerMaxConcurrentFlows(4, high, false, out bool lowerServer));
+        Assert.False(lowerServer);
+
+        var low = Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "100"));
+        Assert.Equal(defaultWindow, TlsTcpFlowTuning.FlowReceiveWindowBytes(defaultWindow, low, false, out bool lowWindowOverridden));
+        Assert.False(lowWindowOverridden);
+        Assert.Equal(defaultFlows, TlsTcpFlowTuning.MaxConcurrentFlows(defaultFlows, low, false, out bool lowFlowsOverridden));
+        Assert.False(lowFlowsOverridden);
+        Assert.Equal(defaultFlows, TlsTcpFlowTuning.ServerMaxConcurrentFlows(defaultFlows, low, false, out bool lowServerCapped));
+        Assert.False(lowServerCapped);
+
+        var off = Env((TunnelLinkTuningPolicy.ProbeVariable, "500"));
+        Assert.Equal(defaultWindow, TlsTcpFlowTuning.FlowReceiveWindowBytes(defaultWindow, off, false, out _));
+        Assert.Equal(defaultFlows, TlsTcpFlowTuning.MaxConcurrentFlows(defaultFlows, off, false, out _));
+        Assert.Equal(defaultFlows, TlsTcpFlowTuning.ServerMaxConcurrentFlows(defaultFlows, off, false, out _));
+
+        // Explicit manual flow-window / flow-limit overrides win over the auto tier.
+        var manual = Env(
+            (TunnelLinkTuningPolicy.AutoVariable, "1"),
+            (TunnelLinkTuningPolicy.ProbeVariable, "500"),
+            (TlsTcpFlowTuning.FlowWindowVariable, "16777216"),
+            (TlsTcpFlowTuning.MaxConcurrentFlowsVariable, "4"));
+        Assert.Equal(16 * 1024 * 1024, TlsTcpFlowTuning.FlowReceiveWindowBytes(defaultWindow, manual, false, out bool manualWindow));
+        Assert.True(manualWindow);
+        Assert.Equal(4, TlsTcpFlowTuning.MaxConcurrentFlows(defaultFlows, manual, false, out bool manualFlows));
+        Assert.True(manualFlows);
+    }
+
+    [Fact]
+    public void Auto_high_24MiB_window_eight_flows_fits_budget_and_conflicting_limits_are_rejected()
+    {
+        const int autoWindow = 24 * 1024 * 1024;
+        var high = Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "500"));
+        int window = TlsTcpFlowTuning.FlowReceiveWindowBytes(4 * 1024 * 1024, high, false, out bool windowOverridden);
+        int maxFlows = TlsTcpFlowTuning.MaxConcurrentFlows(64, high, false, out bool flowsOverridden);
+        int serverMaxFlows = TlsTcpFlowTuning.ServerMaxConcurrentFlows(64, high, false, out bool serverCapped);
+        int serverPerConnection = TlsTcpFlowTuning.ServerMaxConcurrentFlows(64, high, false, out _);
+        Assert.True(windowOverridden && flowsOverridden && serverCapped);
+        Assert.Equal(autoWindow, window);
+        Assert.Equal(8, maxFlows);
+        Assert.Equal(8, serverMaxFlows);
+        Assert.Equal(192L * 1024 * 1024, (long)window * maxFlows);
+        TlsTcpFlowTuning.ValidateReceiveWindowBudget(window, maxFlows);
+        TlsTcpFlowTuning.ValidateServerReceiveWindowBudget(window, serverMaxFlows, 4, serverPerConnection);
+
+        // Uncapped 16-flow or 11-flow combinations with the 24 MiB window exceed the 256 MiB budget.
+        Assert.Throws<ArgumentOutOfRangeException>(() => TlsTcpFlowTuning.ValidateReceiveWindowBudget(autoWindow, 11));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TlsTcpFlowTuning.ValidateServerReceiveWindowBudget(autoWindow, 16, 4, 16));
+
+        // A conflicting manual client flow-limit override wins, then fails client budget validation instead of being silently clamped.
+        var conflict = Env(
+            (TunnelLinkTuningPolicy.AutoVariable, "1"),
+            (TunnelLinkTuningPolicy.ProbeVariable, "500"),
+            (TlsTcpFlowTuning.MaxConcurrentFlowsVariable, "16"));
+        int conflictWindow = TlsTcpFlowTuning.FlowReceiveWindowBytes(4 * 1024 * 1024, conflict, false, out bool conflictWindowOverridden);
+        int conflictFlows = TlsTcpFlowTuning.MaxConcurrentFlows(64, conflict, false, out bool conflictFlowsOverridden);
+        Assert.True(conflictWindowOverridden && conflictFlowsOverridden);
+        Assert.Equal(autoWindow, conflictWindow);
+        Assert.Equal(16, conflictFlows);
+        Assert.Throws<ArgumentOutOfRangeException>(() => TlsTcpFlowTuning.ValidateReceiveWindowBudget(conflictWindow, conflictFlows));
+    }
 }
