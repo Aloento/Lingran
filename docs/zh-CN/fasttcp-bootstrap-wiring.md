@@ -37,10 +37,19 @@ var bootstrap = new ClientHostFastTcpBootstrapOptions
     LocalAddress = localAddress,
     ServerEndPoint = new IPEndPoint(serverAddress, 18443),
     AdmissionKey = admissionKey,
+    // 可选：显式信任根（例如 CLI --trust-root 加载的证书）。为空时保留系统证书校验。
+    TrustRoots = trustRoots,
 };
 var host = ClientHost.Create(plan, policy, exits, secrets, new ClientHostOptions { FastTcpBootstrap = bootstrap });
 await host.StartAsync();
 ```
+
+### bootstrap HTTPS 的证书校验
+
+- `FakeTcpBootstrapHttpClient` 默认构造 `SocketsHttpHandler`，仅允许 TLS 1.3、禁重定向/cookie/压缩，并要求 `CoverBaseUri` 为 HTTPS。
+- 自签名/私有 CA 的 cover 前门可通过 `ClientHostFastTcpBootstrapOptions.TrustRoots`（最多 64 个 `X509Certificate2`）或 `FakeTcpBootstrapHttpClient` 的可选 `trustRoots` 参数配置显式信任根。传入非空 roots 时，内置处理器用 `X509Chain` 的 `CustomRootTrust` 替换系统信任库，同时要求：叶子证书 SAN 匹配 `CoverBaseUri` 主机名/IP（IPv6 去括号）、证书在 `VerificationTime` 有效期内、链构建成功、EKU 包含 serverAuth（`1.3.6.1.5.5.7.3.1`，缺失 EKU 时仍由链 ApplicationPolicy 强制要求），以及平台报告的 `RemoteCertificateNotAvailable`/`RemoteCertificateNameMismatch` 不出现。未传 roots 时保持原有系统信任校验，不降低默认安全性。
+- `TrustRoots` 只作用于内置 TLS 处理器：显式注入 `HttpHandler` 时如同时提供非空 `TrustRoots` 会被 `Validate()`/构造函数以 `ArgumentException` 拒绝，由注入处理器自行负责校验。
+- `FastTcpRawClientHostComposer.Bind/CreateHost` 会把配置的信任根（CLI `--trust-root` 加载结果）同时传入 raw StreamCore TLS 与 bootstrap 选项；`FastTcpRawExitSession` 每个 flow 重新获取 bootstrap token 时复用同一 `BootstrapOptions`，因此每流 token 获取也使用相同信任根。CLI 已解析 raw 出站配置并走该组合；其他宿主（Desktop/嵌入组合）按各自传入的 trust roots 生效。
 
 `IClientHostFastTcpCarrier` 继承 `IClientHostDirectTcpExit`，新增 `ConfigureFastTcpAsync(context, ct)`。`context.AppearanceOptions` 来自公共档并已设置 `BootstrapToken`；carrier 必须在真实 TCP 载体中用它调用 `FakeTcpAppearanceClient`，不得丢弃或重放给其他端口/地址。
 
@@ -48,7 +57,7 @@ await host.StartAsync();
 - HTTPS 获取 token 失败：抛 `client_host.fasttcp_bootstrap_failed`，不会配置或启动任何 exit。
 - carrier 拒绝配置：抛 `client_host.fasttcp_carrier_configure_failed`，不会启动 exit。
 - 取消：`StartAsync` 按调用方 token 传播 `OperationCanceledException`，不启动 exit。
-- 客户端 raw carrier 已实现为 `FastTcpRawExitSession`（见下节）；CLI/Desktop 尚未解析客户端 raw 出站配置，目前通过 C# API 组合注入 `ClientHostExit`。
+- 客户端 raw carrier 已实现为 `FastTcpRawExitSession`（见下节）；CLI 已解析 `quicStream.fastTcpRaw` 出站配置并通过上述 composer 注入 `ClientHostExit`，bootstrap HTTPS 与 raw TLS 共用 `--trust-root` 信任根；其他宿主以各自组合代码为准。
 
 ## Raw packet opt-in（服务端监听 + 客户端出口）
 

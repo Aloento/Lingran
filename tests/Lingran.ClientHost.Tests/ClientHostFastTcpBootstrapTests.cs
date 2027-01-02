@@ -1,6 +1,11 @@
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using Lingran.Config;
+using Lingran.FastTcp.Raw;
+using Lingran.StreamCore.Client;
 using Lingran.ClientHost;
 using Lingran.Entry;
 using Lingran.Exit;
@@ -152,6 +157,59 @@ public sealed class ClientHostFastTcpBootstrapTests
         Assert.Equal(0, carrier.StartCalls);
     }
 
+    [Fact]
+    public async Task AcquireAsync_RejectsTrustRootsWithInjectedHandlerAndInvalidRootLists()
+    {
+        using RSA rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=bootstrap-test-root", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using X509Certificate2 root = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        foreach (ClientHostFastTcpBootstrapOptions invalid in new[]
+        {
+            CreateBootstrapOptions(new StubBootstrapHttpHandler(), o => o.TrustRoots = [root]),
+            CreateBootstrapOptions(new StubBootstrapHttpHandler(), o => o.TrustRoots = [null!]),
+            CreateBootstrapOptions(new StubBootstrapHttpHandler(), o => o.TrustRoots = Enumerable.Repeat(root, 65).ToArray()),
+        })
+        {
+            await Assert.ThrowsAnyAsync<ArgumentException>(async () => await ClientHostFastTcpBootstrap.AcquireAsync(invalid));
+        }
+    }
+
+    [Fact]
+    public async Task Bind_RawComposerCarriesTrustRootsIntoBootstrapOptions()
+    {
+        int port = ClientHostTestData.ReserveLoopbackPort();
+        ClientHostPlan plan = ClientHostTestData.LoadPlan(port);
+        var resolver = new TestOnlySecretResolver();
+        ClientHostSecretResult secretResult = await ClientHostSecretLoader.ResolveAsync(plan, resolver);
+        Assert.True(secretResult.IsValid, string.Join(" | ", secretResult.Diagnostics));
+        ClientHostSecrets secrets = secretResult.GetSecretsOrThrow();
+        using RSA rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=bootstrap-test-root", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using X509Certificate2 root = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        var raw = new ClientFastTcpRawConfig
+        {
+            CoverBaseUri = new Uri("https://cover.example/"),
+            LocalAddress = "10.77.0.1",
+            ServerAddress = "10.77.0.2",
+            LinuxTunInterface = "t2tun",
+            WinDivertDllPath = "C:/tmp/operator-windivert",
+            WinDivertFilter = "tcp",
+            AdmissionKeyEnv = "LINGRAN_FB_RAW_KEY",
+            ProtocolProfile = FastTcpRawProtocolProfile.LossyWan,
+        };
+        FastTcpRawNodeBinding binding = FastTcpRawClientHostComposer.Bind(plan, secrets, [root], raw, RandomNumberGenerator.GetBytes(32));
+        try
+        {
+            Assert.Same(root, Assert.Single(binding.Bootstrap.TrustRoots));
+            Assert.Equal("https://cover.example/", binding.Bootstrap.CoverBaseUri.ToString());
+            Assert.Equal(8443, binding.Bootstrap.TargetPort);
+        }
+        finally
+        {
+            await binding.Session.DisposeAsync();
+        }
+    }
+
     private static string CreateToken() =>
         Convert.ToBase64String(Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
@@ -206,6 +264,7 @@ public sealed class ClientHostFastTcpBootstrapTests
         private IPAddress _localAddress = ClientAddress;
         private IPEndPoint _serverEndPoint = new(IPAddress.Parse("10.77.0.2"), 18443);
         private byte[] _admissionKey = Enumerable.Repeat((byte)0x5a, 32).ToArray();
+        private IReadOnlyList<X509Certificate2> _trustRoots = [];
 
         public ClientHostFastTcpBootstrapBuilder(StubBootstrapHttpHandler handler) => _handler = handler;
         public Uri CoverBaseUri { set => _coverBaseUri = value; }
@@ -214,6 +273,7 @@ public sealed class ClientHostFastTcpBootstrapTests
         public string BootstrapPath { set => _bootstrapPath = value; }
         public IPEndPoint ServerEndPoint { set => _serverEndPoint = value; }
         public byte[] AdmissionKey { set => _admissionKey = value; }
+        public IReadOnlyList<X509Certificate2> TrustRoots { set => _trustRoots = value; }
         public ClientHostFastTcpBootstrapOptions Build() => new()
         {
             CoverBaseUri = _coverBaseUri,
@@ -224,6 +284,7 @@ public sealed class ClientHostFastTcpBootstrapTests
             LocalAddress = _localAddress,
             ServerEndPoint = _serverEndPoint,
             AdmissionKey = _admissionKey,
+            TrustRoots = _trustRoots,
         };
     }
 }
