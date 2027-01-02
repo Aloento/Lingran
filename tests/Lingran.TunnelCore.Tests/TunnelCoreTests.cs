@@ -70,6 +70,26 @@ public sealed class TunnelCoreSessionTests
     }
 
     [Fact]
+    public void AdaptiveFlowWindowProfile_HasValidatedBoundedDefaults_AndPerFlowLimit()
+    {
+        TunnelFlowMuxOptions defaults = TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile();
+        defaults.Validate();
+        Assert.Equal(4 * 1024 * 1024, defaults.FlowReceiveWindowBytes);
+        Assert.True(defaults.AdaptiveFlowWindow);
+        Assert.Equal(1024 * 1024, defaults.AdaptiveFlowWindowMinBytes);
+        Assert.Equal(2.0, defaults.AdaptiveFlowWindowBdpFactor);
+        Assert.Equal(35.0, defaults.AdaptiveFlowWindowUpgradeMbps);
+        Assert.Equal(64, defaults.MaxConcurrentFlows);
+        Assert.Equal(8, TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile(8).MaxConcurrentFlows);
+        Assert.Throws<ArgumentOutOfRangeException>(() => TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile(1025));
+        var legacy = new TunnelFlowMuxOptions();
+        legacy.Validate();
+        Assert.False(legacy.AdaptiveFlowWindow);
+        Assert.Equal(4 * 1024 * 1024, legacy.FlowReceiveWindowBytes);
+    }
+
+    [Fact]
     public async Task Client_and_server_sessions_run_ts1q_mux_tcpexit_relay_and_stats_over_shared_core()
     {
         (BearerTokenService tokens, string token, IssuedBearerToken issued) = Tokens();

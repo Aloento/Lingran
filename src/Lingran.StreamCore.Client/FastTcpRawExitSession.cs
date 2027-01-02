@@ -8,6 +8,7 @@ using Lingran.FastTcp.Appearance;
 using Lingran.FastTcp.Raw;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Security;
+using Lingran.TunnelCore;
 
 namespace Lingran.StreamCore.Client;
 
@@ -223,6 +224,27 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
                 };
                 session = await StreamCoreTlsSecurity.CreateClientAsync(transport, tlsOptions, flowToken).ConfigureAwait(false);
                 transport = null;
+                if (_options.ProtocolProfile == FastTcpRawProtocolProfile.LossyWan)
+                {
+                    TunnelClientSession muxSession = TunnelClientSession.CreateAdmitted(
+                        session, TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile());
+                    session = null;
+                    try
+                    {
+                        TunnelFlow tunnelFlow = await muxSession.OpenFlowAsync(open, flowToken).ConfigureAwait(false);
+                        Volatile.Write(ref _connectedRemoteEndPoint, appearance.ServerEndPoint);
+                        return new AdmittedTunnelTcpFlow(tunnelFlow, muxSession);
+                    }
+                    catch (TunnelOpenRejectedException rejected)
+                    {
+                        throw StreamCoreExitErrors.Map(rejected.Status);
+                    }
+                    catch
+                    {
+                        try { await muxSession.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                        throw;
+                    }
+                }
                 await session.WriteAsync(open, flowToken).ConfigureAwait(false);
                 await session.FlushAsync(flowToken).ConfigureAwait(false);
                 byte[] response = new byte[TcpExitProtocol.ResponseLength];
@@ -308,6 +330,35 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
         if (_carrier is not null) { try { await _carrier.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
         if (_device is not null) { try { await _device.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
         try { _lifetimeCts.Dispose(); } catch (Exception) { }
+    }
+
+    private sealed class AdmittedTunnelTcpFlow : IEntryTcpFlow
+    {
+        private readonly TunnelFlow _flow;
+        private readonly TunnelClientSession _session;
+        private int _disposed;
+
+        internal AdmittedTunnelTcpFlow(TunnelFlow flow, TunnelClientSession session)
+        {
+            _flow = flow;
+            _session = session;
+        }
+
+        public ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken = default)
+            => _flow.ReadAsync(destination, cancellationToken);
+
+        public ValueTask WriteAsync(ReadOnlyMemory<byte> source, CancellationToken cancellationToken = default)
+            => _flow.WriteAsync(source, cancellationToken);
+
+        public ValueTask CompleteWritesAsync(CancellationToken cancellationToken = default)
+            => _flow.CompleteWritesAsync(cancellationToken);
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try { await _flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { await _session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
     }
 
     private static async ValueTask DisposeQuietlyAsync(StreamCoreTlsSession session)

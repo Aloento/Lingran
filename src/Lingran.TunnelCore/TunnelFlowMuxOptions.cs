@@ -24,6 +24,26 @@ public sealed class TunnelFlowMuxOptions
     /// <summary>Client-side timeout waiting for an OpenResult.</summary>
     public TimeSpan FlowOpenTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// Adaptive flow-window defaults validated for the raw lossyWAN profile: one 4 MiB receive window with a
+    /// 1 MiB minimum local outstanding cap, 2x BDP multiplier, and a 35 Mbps upgrade threshold. Both tunnel
+    /// peers must use the same profile options so their credit and framing stay compatible.
+    /// </summary>
+    public static TunnelFlowMuxOptions CreateAdaptiveFlowWindowProfile(int maxConcurrentFlows = 64)
+    {
+        var options = new TunnelFlowMuxOptions
+        {
+            FlowReceiveWindowBytes = 4 * 1024 * 1024,
+            AdaptiveFlowWindow = true,
+            AdaptiveFlowWindowMinBytes = 1024 * 1024,
+            AdaptiveFlowWindowBdpFactor = 2.0,
+            AdaptiveFlowWindowUpgradeMbps = 35.0,
+            MaxConcurrentFlows = maxConcurrentFlows,
+        };
+        options.Validate();
+        return options;
+    }
+
     /// <summary>Validates all bounds and throws <see cref="ArgumentException"/> on an invalid setting.</summary>
     public void Validate()
     {

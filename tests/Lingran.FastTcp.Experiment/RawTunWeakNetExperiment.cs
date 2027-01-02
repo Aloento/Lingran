@@ -42,6 +42,7 @@ internal static class RawTunWeakNetExperiment
         double rateMbps = 50.0;
         ulong seed = 7;
         int timeoutSeconds = 120;
+        bool directRaw = false;
         var tuning = new FastTcpWeakNetBench.ProtocolTuning();
         for (int i = 0; i < args.Length; i++)
         {
@@ -62,6 +63,15 @@ internal static class RawTunWeakNetExperiment
                 case "--rate-mbps": rateMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--seed": seed = ulong.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--timeout-seconds": timeoutSeconds = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--raw-transport-mode":
+                    string mode = Value().ToLowerInvariant();
+                    directRaw = mode switch
+                    {
+                        "full" or "full-mux" => false,
+                        "direct" or "direct-product-wire" => true,
+                        _ => throw new ArgumentException("--raw-transport-mode must be full or direct."),
+                    };
+                    break;
                 default: throw new ArgumentException("Unknown raw-weaknet argument: " + arg);
             }
         }
@@ -76,8 +86,8 @@ internal static class RawTunWeakNetExperiment
         IPAddress serverIp = IPAddress.Parse(serverIpText), clientIp = IPAddress.Parse(clientIpText);
         try
         {
-            if (role == "server") await RunServerAsync(runDir, iface, serverIp, clientIp, port, totalMib, warmupMib, flowWindowBytes, rateMbps, seed, timeoutSeconds, tuning).ConfigureAwait(false);
-            else await RunClientAsync(runDir, iface, serverIp, clientIp, port, totalMib, warmupMib, flowWindowBytes, rateMbps, seed, timeoutSeconds, tuning).ConfigureAwait(false);
+            if (role == "server") await RunServerAsync(runDir, iface, serverIp, clientIp, port, totalMib, warmupMib, flowWindowBytes, rateMbps, seed, timeoutSeconds, tuning, directRaw).ConfigureAwait(false);
+            else await RunClientAsync(runDir, iface, serverIp, clientIp, port, totalMib, warmupMib, flowWindowBytes, rateMbps, seed, timeoutSeconds, tuning, directRaw).ConfigureAwait(false);
             return 0;
         }
         catch (Exception exception)
@@ -129,7 +139,7 @@ internal static class RawTunWeakNetExperiment
     };
 
     private static async Task RunServerAsync(string runDir, string iface, IPAddress serverIp, IPAddress clientIp, int port,
-        int totalMib, int warmupMib, long flowWindowBytes, double rateMbps, ulong seed, int timeoutSeconds, FastTcpWeakNetBench.ProtocolTuning tuning)
+        int totalMib, int warmupMib, long flowWindowBytes, double rateMbps, ulong seed, int timeoutSeconds, FastTcpWeakNetBench.ProtocolTuning tuning, bool directRaw)
     {
         long totalBytes = (long)totalMib * 1024 * 1024;
         int chunkCount = (int)(totalBytes / ChunkBytes);
@@ -145,7 +155,7 @@ internal static class RawTunWeakNetExperiment
         FakeTcpAppearanceServerOptions appearanceOptions = CreateServerAppearance(serverEndpoint, fixtures.AdmissionKey);
         ProtocolConfig serverProtocol = appearanceOptions.CreateSessionProtocolConfig(s => BuildLabProtocol(rateMbps, s, tuning));
         await using var listener = new FastTcpRawListener(device, appearanceOptions, protocolConfig: serverProtocol, receiveBatchSize: 32, sendBatchSize: 32, outboundCapacity: 4096);
-        TunnelSessionServer tunnelServer = new(new TunnelEstablishedServerOptions
+        TunnelSessionServer? tunnelServer = directRaw ? null : new(new TunnelEstablishedServerOptions
         {
             Authorizer = new AllowAllExitAuthorizer(),
             Connector = new SocketTcpExitConnector(),
@@ -209,13 +219,26 @@ internal static class RawTunWeakNetExperiment
         try
         {
             tlsSession = await acceptTask.WaitAsync(timeout.Token).ConfigureAwait(false);
-            if (!tunnelServer.TryStartAdmittedSession(tlsSession.Session)) throw new IOException("TunnelSessionServer refused admitted TLS session.");
-            File.WriteAllText(Path.Combine(runDir, "admitted"), "ok");
-            await backendTask.WaitAsync(timeout.Token).ConfigureAwait(false);
+            Task directTask = Task.CompletedTask;
+            if (tunnelServer is not null)
+            {
+                if (!tunnelServer.TryStartAdmittedSession(tlsSession.Session)) throw new IOException("TunnelSessionServer refused admitted TLS session.");
+                File.WriteAllText(Path.Combine(runDir, "admitted"), "ok");
+                await backendTask.WaitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                // Raw-product-wire control: one TLS session carries the TcpExit open header and payload directly,
+                // without TunnelCore frames, flow credit or the adaptive flow window (mirrors FastTcpRawServerRuntime default).
+                File.WriteAllText(Path.Combine(runDir, "admitted"), "ok");
+                directTask = ServeDirectOnceAsync(tlsSession.Session, backendPort, timeout.Token);
+                await Task.WhenAll(backendTask, directTask).WaitAsync(timeout.Token).ConfigureAwait(false);
+            }
             string resultPath = Path.Combine(runDir, "server-result.json");
             File.WriteAllText(resultPath, JsonSerializer.Serialize(new Dictionary<string, object?>
             {
                 ["role"] = "server",
+                ["transportMode"] = directRaw ? "direct-product-wire" : "full-mux",
                 ["totalBytes"] = totalBytes,
                 ["bytesReceived"] = bytesReceived,
                 ["expectedChunks"] = chunkCount,
@@ -233,7 +256,7 @@ internal static class RawTunWeakNetExperiment
                     ["sendBatches"] = listener.SendBatches, ["receiveBatches"] = listener.ReceiveBatches,
                     ["outboundDroppedPackets"] = listener.OutboundDroppedPackets,
                 },
-                ["tunnel"] = tunnelServer.GetStats(),
+                ["tunnel"] = tunnelServer?.GetStats(),
             }));
             Console.WriteLine("RAW_TUN_SERVER_DONE bytes=" + bytesReceived + " sha=" + (actualHash is null ? "" : Convert.ToHexString(actualHash)));
         }
@@ -241,7 +264,7 @@ internal static class RawTunWeakNetExperiment
         {
             timeout.Cancel();
             try { if (tlsSession is not null) await tlsSession.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
-            try { await tunnelServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { if (tunnelServer is not null) await tunnelServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
             try { backend.Stop(); } catch (Exception) { }
             try { await Task.WhenAny(acceptTask, Task.Delay(500)).ConfigureAwait(false); } catch (Exception) { }
             try { await Task.WhenAny(backendTask, Task.Delay(500)).ConfigureAwait(false); } catch (Exception) { }
@@ -249,7 +272,7 @@ internal static class RawTunWeakNetExperiment
     }
 
     private static async Task RunClientAsync(string runDir, string iface, IPAddress serverIp, IPAddress clientIp, int port,
-        int totalMib, int warmupMib, long flowWindowBytes, double rateMbps, ulong seed, int timeoutSeconds, FastTcpWeakNetBench.ProtocolTuning tuning)
+        int totalMib, int warmupMib, long flowWindowBytes, double rateMbps, ulong seed, int timeoutSeconds, FastTcpWeakNetBench.ProtocolTuning tuning, bool directRaw)
     {
         long totalBytes = (long)totalMib * 1024 * 1024;
         int chunkCount = (int)(totalBytes / ChunkBytes);
@@ -280,9 +303,21 @@ internal static class RawTunWeakNetExperiment
         try
         {
             tlsSession = await carrier.ConnectTlsAsync(clientTlsOptions, 0, timeout.Token).ConfigureAwait(false);
-        tunnelClient = TunnelClientSession.CreateAdmitted(tlsSession.Session, CreateMuxOptions(flowWindowBytes, tuning));
             await WaitForFileAsync(Path.Combine(runDir, "admitted"), timeoutSeconds, "server admitted marker").ConfigureAwait(false);
-            flow = await tunnelClient.OpenFlowAsync(TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, backendPort)), timeout.Token).ConfigureAwait(false);
+            if (directRaw)
+            {
+                await tlsSession.Session.WriteAsync(TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, backendPort)), timeout.Token).ConfigureAwait(false);
+                await tlsSession.Session.FlushAsync(timeout.Token).ConfigureAwait(false);
+                byte[] statusBytes = new byte[TcpExitProtocol.ResponseLength];
+                await ReadExactlyRoleAsync(tlsSession.Session, statusBytes, timeout.Token).ConfigureAwait(false);
+                if (!TcpExitProtocol.TryDecodeResponse(statusBytes, out TcpExitStatus status, out _) || status != TcpExitStatus.Success)
+                    throw new IOException("Direct raw TcpExit open failed: " + status);
+            }
+            else
+            {
+                tunnelClient = TunnelClientSession.CreateAdmitted(tlsSession.Session, CreateMuxOptions(flowWindowBytes, tuning));
+                flow = await tunnelClient.OpenFlowAsync(TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, backendPort)), timeout.Token).ConfigureAwait(false);
+            }
             Process process = Process.GetCurrentProcess();
             int warmupChunks = (int)((long)warmupMib * 1024 * 1024 / ChunkBytes);
             TimeSpan cpuBefore = process.TotalProcessorTime;
@@ -293,10 +328,16 @@ internal static class RawTunWeakNetExperiment
             {
                 FastTcpWeakNetBench.FillChunk(chunk, i, seed);
                 submitTicks[i] = Stopwatch.GetTimestamp();
-                await flow.WriteAsync(chunk, timeout.Token).ConfigureAwait(false);
+                if (directRaw)
+                {
+                    await tlsSession.Session.WriteAsync(chunk, timeout.Token).ConfigureAwait(false);
+                    await tlsSession.Session.FlushAsync(timeout.Token).ConfigureAwait(false);
+                }
+                else await flow!.WriteAsync(chunk, timeout.Token).ConfigureAwait(false);
                 if (i + 1 == warmupChunks) { process.Refresh(); cpuWarmupEnd = process.TotalProcessorTime; }
             }
-            await flow.CompleteWritesAsync(timeout.Token).ConfigureAwait(false);
+            if (directRaw) await tlsSession.Session.CompleteWritingAsync(timeout.Token).ConfigureAwait(false);
+            else await flow!.CompleteWritesAsync(timeout.Token).ConfigureAwait(false);
             process.Refresh();
             TimeSpan cpuAfter = process.TotalProcessorTime;
             long endTick = Stopwatch.GetTimestamp();
@@ -304,13 +345,16 @@ internal static class RawTunWeakNetExperiment
             File.WriteAllText(Path.Combine(runDir, "client-result.json"), JsonSerializer.Serialize(new Dictionary<string, object?>
             {
                 ["role"] = "client",
+                ["transportMode"] = directRaw ? "direct-product-wire" : "full-mux",
                 ["totalBytes"] = totalBytes,
                 ["expectedChunks"] = chunkCount,
                 ["submitTicks"] = submitTicks,
                 ["cpuSecondsTotal"] = (cpuAfter - cpuBefore).TotalSeconds,
                 ["cpuSecondsWarmupAndSetup"] = (cpuWarmupEnd - cpuBefore).TotalSeconds,
                 ["cpuSecondsAfterWarmup"] = (cpuAfter - cpuWarmupEnd).TotalSeconds,
-                ["cpuAccounting"] = "client process CPU from before first TunnelFlow write to after CompleteWritesAsync (whole run), split at the write completion of the last warmup chunk into setup+warmup and post-warmup phases", 
+                ["cpuAccounting"] = directRaw
+                    ? "client process CPU from before first direct TLS write to after CompleteWritingAsync (whole run), split at the write completion of the last warmup chunk"
+                    : "client process CPU from before first TunnelFlow write to after CompleteWritesAsync (whole run), split at the write completion of the last warmup chunk into setup+warmup and post-warmup phases",
                 ["elapsedSeconds"] = (endTick - startTick) / (double)Stopwatch.Frequency,
                 ["appearance"] = tlsSession.AppearanceTransport.GetStats(),
                 ["streamCore"] = tlsSession.Session.GetStreamCoreStats(),
@@ -343,6 +387,47 @@ internal static class RawTunWeakNetExperiment
         }
     }
 
+    private static async Task<bool> ReadExactlyRoleAsync(StreamCoreTlsSession session, Memory<byte> destination, CancellationToken cancellationToken)
+    {
+        int offset = 0;
+        while (offset < destination.Length)
+        {
+            int read = await session.ReadAsync(destination[offset..], cancellationToken).ConfigureAwait(false);
+            if (read <= 0) return false;
+            offset += read;
+        }
+        return true;
+    }
+
+    private static async Task ServeDirectOnceAsync(StreamCoreTlsSession session, int backendPort, CancellationToken cancellationToken)
+    {
+        byte[] header = new byte[TcpExitProtocol.MaxRequestLength];
+        if (!await ReadExactlyRoleAsync(session, header.AsMemory(0, TcpExitProtocol.RequestPrefixLength), cancellationToken).ConfigureAwait(false))
+            throw new EndOfStreamException("Direct raw server ended before the TcpExit open header.");
+        if (!TcpExitProtocol.TryDecodeRequest(header.AsSpan(0, TcpExitProtocol.RequestPrefixLength), out _, out TcpExitProtocolError prefixError)
+            && prefixError != TcpExitProtocolError.Truncated)
+            throw new InvalidDataException("Direct raw server received an invalid TcpExit open prefix: " + prefixError);
+        int totalLength = header[2] == 4 ? TcpExitProtocol.MinRequestLength : TcpExitProtocol.MaxRequestLength;
+        if (!await ReadExactlyRoleAsync(session, header.AsMemory(TcpExitProtocol.RequestPrefixLength, totalLength - TcpExitProtocol.RequestPrefixLength), cancellationToken).ConfigureAwait(false)
+            || !TcpExitProtocol.TryDecodeRequest(header.AsSpan(0, totalLength), out TcpExitRequest? request, out _) || request is null)
+            throw new InvalidDataException("Direct raw server received a malformed TcpExit open header.");
+        using var backendClient = new TcpClient();
+        await backendClient.ConnectAsync(IPAddress.Loopback, backendPort, cancellationToken).ConfigureAwait(false);
+        await session.WriteAsync(TcpExitProtocol.EncodeResponse(TcpExitStatus.Success), cancellationToken).ConfigureAwait(false);
+        await session.FlushAsync(cancellationToken).ConfigureAwait(false);
+        NetworkStream backendStream = backendClient.GetStream();
+        byte[] buffer = new byte[64 * 1024];
+        long forwarded = 0;
+        while (true)
+        {
+            int read = await session.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (read <= 0) break;
+            await backendStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            forwarded += read;
+        }
+        backendClient.Client.Shutdown(SocketShutdown.Send);
+    }
+
     public static async Task<int> RunMatrixAsync(string[] args)
     {
         string runDir = "";
@@ -351,6 +436,7 @@ internal static class RawTunWeakNetExperiment
         long flowWindowBytes = 4L << 20;
         double linkMbps = 100.0, rateMbps = 50.0;
         ulong seed = 7;
+        bool directRaw = false;
         string? outPath = null;
         string prefix = "";
         var tuning = new FastTcpWeakNetBench.ProtocolTuning();
@@ -372,6 +458,15 @@ internal static class RawTunWeakNetExperiment
                 case "--seed": seed = ulong.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--reps": reps = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--timeout-seconds": timeoutSeconds = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--raw-transport-mode":
+                    string mode = Value().ToLowerInvariant();
+                    directRaw = mode switch
+                    {
+                        "full" or "full-mux" => false,
+                        "direct" or "direct-product-wire" => true,
+                        _ => throw new ArgumentException("--raw-transport-mode must be full or direct."),
+                    };
+                    break;
                 case "--out": outPath = Value(); break;
                 case "--prefix": prefix = Value(); break;
                 default: throw new ArgumentException("Unknown raw-tun-matrix argument: " + arg);
@@ -426,6 +521,8 @@ internal static class RawTunWeakNetExperiment
                         await SetupTopologyAsync(nsClient, nsServer, vethClient, vethServer, rttMs, lossPct, 0.0, linkMbps, queueKib).ConfigureAwait(false);
                         await DumpTopologyAsync(cellDir, nsClient, nsServer, vethClient, vethServer).ConfigureAwait(false);
                         List<string> baseArgs = new() { "--interface", TunName, "--port", "18443", "--bytes-mib", totalMib.ToString(CultureInfo.InvariantCulture), "--warmup-mib", warmupMib.ToString(CultureInfo.InvariantCulture), "--flow-window-bytes", flowWindowBytes.ToString(CultureInfo.InvariantCulture), "--rate-mbps", rateMbps.ToString(CultureInfo.InvariantCulture), "--seed", seed.ToString(CultureInfo.InvariantCulture), "--timeout-seconds", timeoutSeconds.ToString(CultureInfo.InvariantCulture) };
+                        baseArgs.Add("--raw-transport-mode");
+                        baseArgs.Add(directRaw ? "direct" : "full");
                         FastTcpWeakNetBench.AppendTuningArgs(baseArgs, tuning);
                         (serverProcess, serverOut, serverErr) = StartRole(host, hostIsDotnet, hostAssembly, nsServer, cellDir, "server", baseArgs);
                         await WaitReadyOrExitAsync(Path.Combine(cellDir, "ready.json"), serverProcess, 25, serverOut, serverErr).ConfigureAwait(false);
@@ -443,7 +540,7 @@ internal static class RawTunWeakNetExperiment
                             {
                                 using JsonDocument serverDoc = JsonDocument.Parse(File.ReadAllText(serverResultPath));
                                 using JsonDocument clientDoc = JsonDocument.Parse(File.ReadAllText(clientResultPath));
-                                string rawResult = BuildRawResult(label, lossPct, rttMs, linkMbps, rateMbps, totalMib, warmupMib, queueKib, flowWindowBytes, seed, serverDoc.RootElement, clientDoc.RootElement, serverProcess.ExitCode, clientProcess.ExitCode, vethClient, vethServer, nsClient, nsServer, tuning);
+                                string rawResult = BuildRawResult(label, lossPct, rttMs, linkMbps, rateMbps, totalMib, warmupMib, queueKib, flowWindowBytes, seed, serverDoc.RootElement, clientDoc.RootElement, serverProcess.ExitCode, clientProcess.ExitCode, vethClient, vethServer, nsClient, nsServer, tuning, directRaw);
                                 Console.WriteLine("WEAKNET_FASTTCP_RAW " + rawResult);
                                 if (!string.IsNullOrEmpty(outPath))
                                 {
@@ -664,7 +761,7 @@ internal static class RawTunWeakNetExperiment
         }
     }
 
-    private static string BuildRawResult(string label, double lossPct, double rttMs, double linkMbps, double rateMbps, int totalMib, int warmupMib, int queueKib, long flowWindowBytes, ulong seed, JsonElement server, JsonElement client, int serverExit, int clientExit, string vethClient, string vethServer, string nsClient, string nsServer, FastTcpWeakNetBench.ProtocolTuning tuning)
+    private static string BuildRawResult(string label, double lossPct, double rttMs, double linkMbps, double rateMbps, int totalMib, int warmupMib, int queueKib, long flowWindowBytes, ulong seed, JsonElement server, JsonElement client, int serverExit, int clientExit, string vethClient, string vethServer, string nsClient, string nsServer, FastTcpWeakNetBench.ProtocolTuning tuning, bool directRaw)
     {
         int chunkCount = (int)((long)totalMib * 1024 * 1024 / ChunkBytes);
         int warmupChunks = (int)((long)warmupMib * 1024 * 1024 / ChunkBytes);
@@ -713,6 +810,7 @@ internal static class RawTunWeakNetExperiment
         rawConfig["rawPacketIo"] = true; rawConfig["transport"] = "linux-tun";
         rawConfig["topology"] = "two netns, TUN+t2tun each, veth " + vethClient + "/" + vethServer + ", tc netem on both veth egress";
         rawConfig["namespaces"] = nsClient + "," + nsServer;
+        rawConfig["rawTransportMode"] = directRaw ? "direct-product-wire" : "full-mux";
         var result = new Dictionary<string, object?>
         {
             ["kind"] = "fasttcp-weaknet-raw-tun",
@@ -760,7 +858,9 @@ internal static class RawTunWeakNetExperiment
             ["config"] = rawConfig,
             ["serverExitCode"] = serverExit,
             ["clientExitCode"] = clientExit,
-            ["notes"] = "Real Linux TUN/raw-packet path: FastTcpRawCarrier/Listener over LinuxTunPacketProvider in two root network namespaces connected by veth with tc-netem delay/loss/rate; client TunnelFlow write -> appearance/TLS/TunnelCore -> TcpExit loopback backend read. Root/netns lab measurement, NOT WAN/hard-gate; wireBytes counts forward+reverse sent once per packet; cpuSeconds is whole-run and cpuMeasuredAlignedSeconds is a two-process warmup-aligned approximation.",
+            ["notes"] = directRaw
+                ? "Real Linux TUN/raw-packet direct-wire control: client appearance/TLS/TcpExit header and payload without TunnelCore mux/frames or flow credit, loopback TcpExit backend read. Mirrors the product raw default direct path; root/netns lab measurement, NOT WAN/hard-gate; wireBytes counts forward+reverse sent once per packet; cpuSeconds is whole-run and cpuMeasuredAlignedSeconds is a two-process warmup-aligned approximation."
+                : "Real Linux TUN/raw-packet path: FastTcpRawCarrier/Listener over LinuxTunPacketProvider in two root network namespaces connected by veth with tc-netem delay/loss/rate; client TunnelFlow write -> appearance/TLS/TunnelCore -> TcpExit loopback backend read. Root/netns lab measurement, NOT WAN/hard-gate; wireBytes counts forward+reverse sent once per packet; cpuSeconds is whole-run and cpuMeasuredAlignedSeconds is a two-process warmup-aligned approximation.",
             ["server"] = server.Clone(),
             ["client"] = client.Clone(),
         };

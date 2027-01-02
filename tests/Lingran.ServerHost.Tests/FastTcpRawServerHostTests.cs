@@ -1,14 +1,18 @@
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Nodes;
 using Lingran.Auth;
+using Lingran.ClientHost;
 using Lingran.Config;
+using Lingran.Entry;
 using Lingran.Exit;
 using Lingran.FastTcp.Appearance;
 using Lingran.FastTcp.Raw;
 using Lingran.StreamCore;
+using Lingran.StreamCore.Client;
 using Lingran.StreamCore.Security;
 
 namespace Lingran.ServerHost.Tests;
@@ -93,6 +97,120 @@ public sealed class FastTcpRawServerHostTests
             ["privateKey"] = HostConfigJson.PathReference(pki.KeyPath),
         };
         return document;
+    }
+
+    private sealed class IssueRawBootstrapHandler(FakeTcpBootstrapTokenAuthority authority, int targetPort) : HttpMessageHandler
+    {
+        private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            FakeTcpBootstrapTokenIssueResult issued = authority.Issue(IPAddress.Parse("127.0.0.2"), targetPort);
+            string json = $"{{\"token\":\"{issued.Ticket!.Token}\",\"expiresAt\":\"{issued.Ticket.ExpiresAt:O}\",\"targetPort\":{targetPort}}}";
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+            };
+            return Task.FromResult(response);
+        }
+    }
+
+    [Fact]
+    public async Task RawServerHost_LossyWanProfile_UsesSharedTunnelMux_AndRelaysMultipleFlowsExact()
+    {
+        using var workspace = new TestDirectory();
+        await using var echo = new LoopbackEchoServer();
+        string store = workspace.PathOf("tokens");
+        var bearerStore = new JsonFileBearerTokenStore(store);
+        var tokens = new BearerTokenService(bearerStore);
+        using IssuedBearerToken issued = await tokens.IssueAsync("fasttcp-raw-lossy-host", TimeSpan.FromMinutes(10));
+        string bearer = issued.RevealSecret();
+        using var authority = TestCertificateAuthority.CreateRoot();
+        using IssuedTestCertificate leaf = authority.IssueLeaf([HostConfigJson.Domain]);
+        TestPkiFiles pki = TestPkiFilesFactory.Write(workspace, authority, leaf);
+        int coverPort = ReserveLoopbackPort(SocketType.Stream, ProtocolType.Tcp);
+        int rawPort = ReserveLoopbackPort(SocketType.Dgram, ProtocolType.Udp);
+        ServerConfig config = HostConfigJson.Parse(RawDocument(store, echo.Port, pki, coverPort, rawPort));
+        byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+        var bootstrapAuthority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        (InMemoryFastTcpPacketNetwork network, InMemoryFastTcpPacketDevice clientDevice, InMemoryFastTcpPacketDevice serverDevice) = await CreateDevices();
+        var options = new ServerHostOptions
+        {
+            AllowExternalCertificateFiles = true,
+            FastTcpBootstrap = new ServerHostFastTcpBootstrapOptions
+            {
+                Authority = bootstrapAuthority,
+                TargetPort = rawPort,
+            },
+            FastTcpRaw = new ServerHostFastTcpRawOptions
+            {
+                Device = new FastTcpRawDeviceOptions { PacketDeviceFactory = () => serverDevice },
+                AdmissionKey = admissionKey,
+                Authority = bootstrapAuthority,
+                ProtocolProfile = FastTcpRawProtocolProfile.LossyWan,
+            },
+        };
+        await using StreamCoreServerHost host = await StreamCoreServerHost.StartAsync(config, options);
+        Assert.True(host.IsFastTcpRawEnabled);
+        Assert.NotNull(host.FastTcpRaw);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var handler = new IssueRawBootstrapHandler(bootstrapAuthority, rawPort);
+        var bootstrap = new ClientHostFastTcpBootstrapOptions
+        {
+            CoverBaseUri = new Uri("https://cover.test/"),
+            BearerToken = bearer,
+            TargetPort = rawPort,
+            HttpHandler = handler,
+            LocalAddress = IPAddress.Parse("127.0.0.2"),
+            ServerEndPoint = new IPEndPoint(IPAddress.Loopback, rawPort),
+            AdmissionKey = admissionKey,
+        };
+        ClientHostFastTcpBootstrapContext context = await ClientHostFastTcpBootstrap.AcquireAsync(bootstrap, cts.Token);
+        await using var rawExit = new FastTcpRawExitSession("node-raw-lossy", new FastTcpRawExitOptions
+        {
+            NodeId = "node-raw-lossy",
+            ServerName = HostConfigJson.Domain,
+            TrustRoots = [authority.Certificate],
+            Device = new FastTcpRawDeviceOptions { PacketDeviceFactory = () => clientDevice },
+            TlsBackend = StreamCoreTlsBackend.Portable,
+            HandshakeTimeout = TimeSpan.FromSeconds(15),
+            AdmissionTimeout = TimeSpan.FromSeconds(15),
+            ProtocolProfile = FastTcpRawProtocolProfile.LossyWan,
+        });
+        await rawExit.ConfigureFastTcpAsync(context, cts.Token);
+        await rawExit.StartAsync(cts.Token);
+        for (int flowIndex = 0; flowIndex < 2; flowIndex++)
+        {
+            IEntryTcpFlow flow = await rawExit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, echo.Port), cts.Token);
+            try
+            {
+                byte[] payload = RandomNumberGenerator.GetBytes(64 * 1024 + 123);
+                await flow.WriteAsync(payload, cts.Token);
+                byte[] echoed = new byte[payload.Length];
+                int got = 0;
+                while (got < echoed.Length)
+                {
+                    int read = await flow.ReadAsync(echoed.AsMemory(got), cts.Token);
+                    if (read <= 0) throw new IOException("flow ended before echo completed");
+                    got += read;
+                }
+                Assert.Equal(payload, echoed);
+            }
+            finally { await flow.DisposeAsync(); }
+        }
+        FastTcpRawServerRuntime runtime = host.FastTcpRaw!;
+        Assert.Equal(2, runtime.AcceptedSessions);
+        Assert.Equal(2, bootstrapAuthority.RedeemedTokenCount);
+        Assert.Equal(2, runtime.Listener.Appearance.BootstrapTokensAccepted);
+        Assert.Equal(0, runtime.Listener.Appearance.BootstrapTokenRejections);
+        Assert.Equal(2, runtime.Listener.Appearance.AcceptedSessions);
+        Assert.Equal(0, runtime.Listener.Appearance.CoverBackendConnections);
+        Assert.Equal(2, handler.Requests);
+        Assert.Null(host.FastTcpRaw!.LastAcceptError);
+        await host.DisposeAsync();
     }
 
     private static async Task<(InMemoryFastTcpPacketNetwork Network, InMemoryFastTcpPacketDevice Client, InMemoryFastTcpPacketDevice Server)> CreateDevices()

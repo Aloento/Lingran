@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\src\Lingran.Acme.Hosting\Lingran.Acme.Hosting.csproj" />
     <ProjectReference Include="..\..\src\Lingran.QuicStreams\Lingran.QuicStreams.csproj" />
     <ProjectReference Include="..\Lingran.Acme.Tests\Lingran.Acme.Tests.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.StreamCore.Client\Lingran.StreamCore.Client.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
