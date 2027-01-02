@@ -710,6 +710,16 @@
       "rule": "domain.url",
       "path": "tests/Lingran.StreamCore.Blackbox.Tests/run-qa.ps1",
       "reason": "Official Microsoft Visual Studio TeamTest TRX XML namespace URI used for parsing local test results; not a network endpoint or deployed domain"
+    },
+    {
+      "rule": "ip.public",
+      "path": "src/Lingran.FastTcp/Appearance/FastTcpBootstrapCertificateValidator.cs",
+      "reason": "ASN.1 extended key usage object identifier (serverAuth) is misdetected as a public IPv4 address; not a network endpoint"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/Lingran.FastTcp.Tests/FastTcpBootstrapHttpClientTrustTests.cs",
+      "reason": "Synthetic bearer header assertion for a loopback-only portable TLS test server; not a credential"
     }
   ]
 }
