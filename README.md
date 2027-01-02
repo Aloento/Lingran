@@ -85,7 +85,7 @@ python packaging/release/smoke.py --bundle artifacts/release/lingran-1.0.0-linux
 
 - StreamCoreV1, T1 and HTTP/3 cover carry TCP exits only; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3/1 carries IPv4/IPv6 raw IP and is a separate explicit mode.
 - Desktop and mobile apps do not provide configuration import UI; Android and iOS clients load their shared client JSON from app-private storage. Android packages are debug-signed and the iOS simulator package is unsigned; no store-signed mobile release or IPA is provided.
-- Custom DNS and Fake-IP do not run inside TUN or L3 capture modes; an OS-wide kill switch, system DNS takeover and traffic/speed measurement are not provided.
+- Custom DNS and Fake-IP do not run inside TUN or L3 capture modes; an OS-wide kill switch and system DNS takeover are not provided. The desktop runtime measures TCP payload traffic and live speed for flows through its local loopback entry; CLI, TUN, L3 and mobile hosts do not report those desktop counters.
 - Windows TUN and the Windows L3 gateway require operator-provided runtime components (`wintun.dll`/WinDivert 2.2.2) and elevation; WinDivert is not bundled with desktop archives.
 - FastTCP raw and `lossyWan`, T1 direct, HTTP/3 cover, Linux GSO/GRO and Windows TUN are explicit opt-ins and are not part of the default configuration.
 

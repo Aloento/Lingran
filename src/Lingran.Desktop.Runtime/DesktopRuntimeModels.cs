@@ -223,6 +223,43 @@ public sealed record DesktopRuntimeLocalProxy
     public override string ToString() => Authority;
 }
 
+/// <summary>Traffic counters for one configured node over the current connection session.</summary>
+public sealed record DesktopRuntimeNodeTrafficSnapshot
+{
+    public required string NodeId { get; init; }
+    public long UploadedBytes { get; init; }
+    public long DownloadedBytes { get; init; }
+    public double UploadBytesPerSecond { get; init; }
+    public double DownloadBytesPerSecond { get; init; }
+    public int ActiveFlows { get; init; }
+    public long TotalConnections { get; init; }
+
+    public override string ToString() => NodeId + " ↑" + UploadedBytes.ToString(CultureInfo.InvariantCulture)
+        + " B ↓" + DownloadedBytes.ToString(CultureInfo.InvariantCulture) + " B";
+}
+
+/// <summary>
+/// TCP traffic measured by the desktop ClientHost. UploadedBytes counts payload written to exits
+/// (client to exit); DownloadedBytes counts payload read from exits (exit to client). Speeds are
+/// averaged over <see cref="Window"/> using monotonic time and drop to zero when the flow is idle.
+/// No latency or carrier wire overhead is reported.
+/// </summary>
+public sealed record DesktopRuntimeTrafficSnapshot
+{
+    public long UploadedBytes { get; init; }
+    public long DownloadedBytes { get; init; }
+    public double UploadBytesPerSecond { get; init; }
+    public double DownloadBytesPerSecond { get; init; }
+    public int ActiveFlows { get; init; }
+    public long TotalConnections { get; init; }
+    public TimeSpan Window { get; init; }
+    public IReadOnlyList<DesktopRuntimeNodeTrafficSnapshot> Nodes { get; init; } = [];
+
+    public override string ToString() => "↑" + UploadedBytes.ToString(CultureInfo.InvariantCulture)
+        + " B ↓" + DownloadedBytes.ToString(CultureInfo.InvariantCulture) + " B, "
+        + ActiveFlows.ToString(CultureInfo.InvariantCulture) + " active flows";
+}
+
 /// <summary>The carrier actually in use by a connected exit (StreamCoreV1, T1/TLS-TCP, explicit opt-in FastTCP raw or HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
 public sealed record DesktopRuntimeCarrier
 {
@@ -284,7 +321,7 @@ public static class DesktopRuntimeCapabilities
         new() { Id = "lan-share", Name = "LAN sharing", Available = false, Detail = "Not supported. The entry listens on loopback only." },
         new() { Id = "relay", Name = "Relay", Available = false, Detail = "Not exposed by this runtime or its configuration." },
         new() { Id = "http3", Name = "HTTP/3 cover exit profile", Available = true, Detail = "Explicit opt-in through quicStream.profile: http3Exit, including the client lookProfile: u2Look selection; never a default or speed carrier." },
-        new() { Id = "traffic-metrics", Name = "Latency / throughput / carrier connections", Available = false, Detail = "Not measured. Values are omitted rather than fabricated; only the local entry connection count is reported from ClientHost." },
+        new() { Id = "traffic-metrics", Name = "TCP traffic and live speed", Available = true, Detail = "Counts TCP payload bytes forwarded by the loopback entry (client to exit upload, exit to client download), active flows, total flows and per-node totals from ClientHost. Current speed is averaged over a 3-second sliding window and drops to zero when idle; latency and carrier wire overhead are not measured." },
     ];
 }
 
@@ -356,6 +393,8 @@ public sealed record DesktopRuntimeSnapshot
     public IReadOnlyList<DesktopRuntimeExitSnapshot> Exits { get; init; } = [];
     /// <summary>Real ClientHostStatus.ActiveConnections of the loopback entry server. This is not a carrier connection count.</summary>
     public int? LocalProxyActiveConnections { get; init; }
+    /// <summary>Real TCP traffic counters for the current connection, or null while no host is connected.</summary>
+    public DesktopRuntimeTrafficSnapshot? Traffic { get; init; }
     public IReadOnlyList<DesktopRuntimeLogEntry> LogEntries { get; init; } = [];
     public IReadOnlyList<DesktopRuntimeFeature> Features { get; init; } = DesktopRuntimeCapabilities.All;
 

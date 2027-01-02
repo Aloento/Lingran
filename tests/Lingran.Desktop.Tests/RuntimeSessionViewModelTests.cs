@@ -322,7 +322,10 @@ public sealed class RuntimeSessionViewModelTests
         Assert.True(shell.Network.IsRuntimeConnected);
         Assert.Equal("StreamCoreV1 · TLS 1.3", shell.Dashboard.Metrics[0].Value);
         Assert.Equal("127.0.0.1:7890", shell.Network.LocalProxyText);
-        Assert.Equal("3", shell.Dashboard.Metrics[2].Value);
+        Assert.Equal("2", shell.Dashboard.Metrics[2].Value);
+        Assert.Equal("2.0 KiB", shell.Dashboard.Metrics[3].Value);
+        Assert.Equal("4.0 KiB", shell.Dashboard.Metrics[4].Value);
+        Assert.Equal("↑ 512 B/s · ↓ 1.0 KiB/s", shell.Dashboard.Metrics[5].Value);
         Assert.Equal(text["runtime.health.healthy"], shell.Dashboard.Metrics[1].Value);
 
         await shell.Runtime.DisposeAsync();
@@ -354,6 +357,29 @@ public sealed class RuntimeSessionViewModelTests
         LocalProxy = new DesktopRuntimeLocalProxy { Address = "127.0.0.1", Port = 7890 },
         Uptime = new TimeSpan(1, 2, 3),
         LocalProxyActiveConnections = 3,
+        Traffic = new DesktopRuntimeTrafficSnapshot
+        {
+            UploadedBytes = 2048,
+            DownloadedBytes = 4096,
+            UploadBytesPerSecond = 512,
+            DownloadBytesPerSecond = 1024,
+            ActiveFlows = 2,
+            TotalConnections = 5,
+            Window = TimeSpan.FromSeconds(3),
+            Nodes =
+            [
+                new DesktopRuntimeNodeTrafficSnapshot
+                {
+                    NodeId = "edge-a",
+                    UploadedBytes = 2048,
+                    DownloadedBytes = 4096,
+                    UploadBytesPerSecond = 512,
+                    DownloadBytesPerSecond = 1024,
+                    ActiveFlows = 2,
+                    TotalConnections = 5,
+                },
+            ],
+        },
         Exits =
         [
             new DesktopRuntimeExitSnapshot

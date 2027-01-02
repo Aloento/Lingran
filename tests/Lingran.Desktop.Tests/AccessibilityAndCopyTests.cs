@@ -111,7 +111,9 @@ public sealed class LocalizedDiagnosticsTests
         foreach (AppLanguage language in Enum.GetValues<AppLanguage>())
         {
             AppLocalizer text = new(language);
-            Assert.Contains(text["common.notMeasured"], text["dashboard.metrics.note"]);
+            Assert.Contains(language == AppLanguage.English ? "TCP payload" : "TCP 载荷", text["dashboard.metrics.note"]);
+            Assert.Contains(language == AppLanguage.English ? "3 seconds" : "3 秒", text["dashboard.metrics.note"]);
+            Assert.DoesNotContain(language == AppLanguage.English ? "not measured" : "未测量", text["dashboard.metrics.note"]);
             string boundary = text["tools.runtime.boundary"];
             Assert.Contains(language == AppLanguage.English ? "No network probe" : "不会执行网络探测", boundary);
             Assert.Contains(language == AppLanguage.English ? "OS enforcement" : "系统强制", boundary);

@@ -85,7 +85,7 @@ python packaging/release/smoke.py --bundle artifacts/release/lingran-1.0.0-linux
 
 - StreamCoreV1、T1 与 HTTP/3 cover 仅承载 TCP 出口；SOCKS5 UDP ASSOCIATE 失败关闭。QUIC-L3/1 承载 IPv4/IPv6 原始 IP，是独立的显式模式。
 - 桌面与移动应用不提供配置导入界面；Android 与 iOS 客户端从应用私有存储加载共享客户端 JSON。Android 包使用 debug 签名，iOS 模拟器包未签名；不提供商店签名的移动版本或 IPA。
-- 自定义 DNS 与 Fake-IP 不会运行在 TUN 或 L3 捕获模式内；不提供全系统断路开关、系统 DNS 接管或流量/速度测量。
+- 自定义 DNS 与 Fake-IP 不会运行在 TUN 或 L3 捕获模式内；不提供全系统断路开关或系统 DNS 接管。桌面运行时统计经其本地回环入口转发的 TCP 载荷流量与实时速度；CLI、TUN、L3 与移动端宿主不报告这些桌面计数。
 - Windows TUN 与 Windows L3 网关需要操作者提供运行时组件（`wintun.dll`/WinDivert 2.2.2）并提升权限；WinDivert 不随桌面归档打包。
 - FastTCP raw 与 `lossyWan`、T1 直选、HTTP/3 cover、Linux GSO/GRO 与 Windows TUN 都是显式 opt-in，不属于默认配置。
 

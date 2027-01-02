@@ -49,5 +49,5 @@ QUIC-L3/1 is independent of `quicStream`: configure an `l3` section and run with
 ## Transport limits
 
 - TCP exits only for StreamCoreV1, T1, http3Exit and FastTCP raw; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3/1 carries IPv4/IPv6 raw IP in its own explicit mode.
-- No direct fallback, open relay, exit-side DNS lookup, QUIC DATAGRAM exit, 0-RTT, HTTP/2 fallback, WebTransport or traffic/speed measurement.
+- No direct fallback, open relay, exit-side DNS lookup, QUIC DATAGRAM exit, 0-RTT, HTTP/2 fallback or WebTransport. Traffic and speed counters cover only TCP payload through the desktop runtime's loopback entry (see [Desktop traffic metrics](client.md#desktop-traffic-metrics)); CLI, TUN, L3 and mobile hosts do not report them.
 - FastTCP raw, Windows TUN, Linux GSO/GRO and L3 require explicit configuration and operator-provided drivers/privileges where noted.
