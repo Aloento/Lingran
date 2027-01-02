@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Net.Security;
 using Lingran.Auth;
+using Lingran.Config;
 using Lingran.FastTcp.Appearance;
 using Lingran.FastTcp.Raw;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Security;
+using Lingran.TunnelCore;
 
 namespace Lingran.ServerHost;
 
@@ -21,6 +23,7 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
     private readonly StreamCoreServerSettings _settings;
     private readonly StreamCoreCoverCertificateSource _certificateSource;
     private readonly ProtocolConfig _protocolConfig;
+    private readonly TunnelSessionServer? _muxServer;
     private readonly CancellationTokenSource _stopCts = new();
     private readonly Task _acceptLoop;
     private readonly ConcurrentDictionary<Task, byte> _sessions = new();
@@ -38,7 +41,8 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
         StreamCoreServerSettings settings,
         StreamCoreCoverCertificateSource certificateSource,
         ProtocolConfig protocolConfig,
-        int maxConcurrentSessions)
+        int maxConcurrentSessions,
+        FastTcpRawProtocolProfile protocolProfile)
     {
         _listener = listener ?? throw new ArgumentNullException(nameof(listener));
         _processor = processor ?? throw new ArgumentNullException(nameof(processor));
@@ -46,6 +50,19 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
         _certificateSource = certificateSource ?? throw new ArgumentNullException(nameof(certificateSource));
         _protocolConfig = protocolConfig ?? throw new ArgumentNullException(nameof(protocolConfig));
         _maxConcurrentSessions = maxConcurrentSessions;
+        if (protocolProfile == FastTcpRawProtocolProfile.LossyWan)
+        {
+            _muxServer = new TunnelSessionServer(new TunnelEstablishedServerOptions
+            {
+                Authorizer = settings.Authorizer,
+                Connector = settings.Connector,
+                MuxOptions = TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile(settings.MaxConcurrentFlowsPerConnection),
+                MaxConcurrentSessions = maxConcurrentSessions,
+                MaxConcurrentFlows = settings.MaxConcurrentFlows,
+                RelayBufferSize = 256 * 1024,
+                ConnectTimeout = settings.ConnectTimeout,
+            });
+        }
         _acceptLoop = Task.Run(AcceptLoopAsync);
     }
 
@@ -111,6 +128,15 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
             };
             tlsSession = await StreamCoreTlsSecurity.CreateServerAsync(
                 accepted.Transport, accepted.Context, tlsOptions, token).ConfigureAwait(false);
+            if (_muxServer is not null)
+            {
+                // The admitted tunnel server owns the TLS session from here on (on both success and refusal).
+                TunnelSessionServer muxServer = _muxServer;
+                StreamCoreTlsSession admitted = tlsSession;
+                tlsSession = null;
+                _ = muxServer.TryStartAdmittedSession(admitted);
+                return;
+            }
             await _processor.ServeSessionAsync(new StreamCoreTlsHostSession(tlsSession), token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -140,6 +166,10 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
         {
             Task all = Task.WhenAll(active);
             await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+        }
+        if (_muxServer is not null)
+        {
+            try { await _muxServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         }
         _stopCts.Dispose();
     }

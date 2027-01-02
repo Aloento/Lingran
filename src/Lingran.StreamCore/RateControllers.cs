@@ -121,6 +121,9 @@ internal sealed class BbrRateController : IRateController
     private readonly long _rttAlarmMinUs;
     private readonly double _floorBps;
     private readonly double _initialBps;
+    private readonly double _startupGuardBps;
+    private readonly bool _ignoreCongestedLossBaseline;
+    private bool _lossBucketSawCongestion;
     private readonly double _baseScale;
     private readonly double[] _bwValues = new double[FilterCapacity];
     private readonly long[] _bwTimes = new long[FilterCapacity];
@@ -165,8 +168,12 @@ internal sealed class BbrRateController : IRateController
         _rttAlarmMinUs = (long)(config.BbrRttAlarmMinMs * 1000.0);
         _floorBps = config.FloorMbps * 1_000_000.0;
         _initialBps = Math.Max(config.InitialRateMbps * 1_000_000.0, _floorBps);
+        _startupGuardBps = config.BbrStartupRateGuardMbps > 0
+            ? Math.Max(Math.Min(config.BbrStartupRateGuardMbps, config.InitialRateMbps) * 1_000_000.0, _floorBps)
+            : _initialBps;
+        _ignoreCongestedLossBaseline = config.BbrIgnoreCongestedLossBaseline;
         _baseScale = 1.0 - config.BbrPacingMargin;
-        PacingRateBps = _initialBps;
+        PacingRateBps = _startupGuardBps;
         if (config.InitialRateMbps <= 0) throw new ArgumentOutOfRangeException(nameof(config.InitialRateMbps));
     }
 
@@ -361,6 +368,8 @@ internal sealed class BbrRateController : IRateController
         if (lostPackets < 0) lostPackets = 0;
         if (lostPackets > sentPackets) lostPackets = sentPackets;
         if (State == RateControlState.Drain) return; // queue-drain losses are congestion, never random headroom
+        if (_ignoreCongestedLossBaseline && (State == RateControlState.Startup || IsRttInflated() || HasLossSpike()))
+            _lossBucketSawCongestion = true;
         if (_lossBucketStartUs < 0) _lossBucketStartUs = nowUs;
         else if (nowUs - _lossBucketStartUs >= LossBucketUs)
         {
@@ -377,7 +386,14 @@ internal sealed class BbrRateController : IRateController
     {
         // _lossBucketSent already includes lost packets (AddLossSample's sentPackets spans both outcomes).
         long total = _lossBucketSent;
+        bool congested = _lossBucketSawCongestion;
+        _lossBucketSawCongestion = false;
         if (total <= 0) return;
+        // Startup overshoot and standing-queue episodes can drop a large fraction of a send bucket. Learning that
+        // fraction as the random-loss baseline feeds it back as permanent 1/(1-loss) pacing headroom, which keeps
+        // the queue full and causes repeated drain/probe cycles on capacity-limited links. Only clean-path buckets
+        // (outside Startup/Drain and without RTT inflation or a loss spike) are eligible as baseline samples.
+        if (_ignoreCongestedLossBaseline && congested) return;
         double instant = _lossBucketLost / (double)total;
         if (!_hasLossBaseline)
         {
@@ -452,6 +468,7 @@ internal sealed class BbrRateController : IRateController
         _lossBucketStartUs = -1;
         _lossBucketSent = 0;
         _lossBucketLost = 0;
+        _lossBucketSawCongestion = false;
         _probeRoundsLeft = 0;
         _probeCooldownRoundsLeft = 0;
         _roundsSinceProbe = 0;
@@ -514,7 +531,12 @@ internal sealed class BbrRateController : IRateController
                     _startupStallUpdates++;
                 }
                 double factor = CurrentLossFactor();
-                if (_startupStallUpdates >= 2)
+                // A guarded startup deliberately begins below the configured initial rate. Keep using the configured
+                // overshoot cap while delivery supports the current pace so a lower guard rate cannot pin a capable
+                // path into Startup's 1.05x plateau behavior (e.g. 75 Mbps stuck at 75 on a 100 Mbps path). RTT/loss
+                // congestion above still drains first; at the configured target normal plateau rules resume.
+                bool guardedClimb = _startupGuardBps < _initialBps && PacingRateBps < _initialBps;
+                if (_startupStallUpdates >= 2 && !guardedClimb)
                 {
                     EnterDrain("drain-startup-stall");
                     break;
@@ -531,8 +553,10 @@ internal sealed class BbrRateController : IRateController
                 double overshoot = (_cfg.BbrStartupOvershootCapRatio - 1.0)
                     * Math.Min(1.0, 80_000.0 / Math.Max(_roundUs, _hasRtt ? _srttUs : _roundUs));
                 double capRatio = deliveryGrowing ? 1.0 + overshoot : 1.05;
+                if (guardedClimb && delivered * factor * _baseScale >= PacingRateBps * 0.95) capRatio = 1.0 + overshoot;
                 double cap = delivered * factor * capRatio;
                 if (cap > 0 && next > cap) next = cap;
+                if (guardedClimb && next > _initialBps) next = _initialBps;
                 PacingRateBps = Math.Max(next, _floorBps);
                 break;
             }

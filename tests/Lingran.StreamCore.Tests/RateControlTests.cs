@@ -166,6 +166,118 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void Bbr_StartupRateGuardStartsBelowInitialAndClimbsOnCapablePath()
+    {
+        var cfg = new ProtocolConfig
+        {
+            RateControlMode = RateControlMode.Bbr,
+            InitialRateMbps = 100.0,
+            BbrStartupRateGuardMbps = 75.0,
+            FloorMbps = 1.0,
+            RoundMs = 50,
+            BbrPacingMargin = 0.02,
+            BbrBandwidthFilterMs = 2000,
+            EnableLinuxBatchIo = false,
+        };
+        cfg.Validate();
+        var c = Assert.IsType<BbrRateController>(RateControllerFactory.Create(cfg));
+        Assert.Equal(75e6, c.PacingRateBps, 6);
+        long now = 0; double packets = 0; bool reachedTarget = false;
+        for (int i = 0; i < 240; i++)
+        {
+            FeedBbrStep(c, cfg, ref now, ref packets, 100e6, 120_000);
+            if (c.PacingRateBps >= 95e6) reachedTarget = true;
+            Assert.True(c.PacingRateBps <= 130e6, $"guarded startup ran away: {c.PacingRateBps / 1e6:F1} Mbps");
+        }
+        Assert.True(reachedTarget, $"guarded startup never climbed back toward InitialRateMbps: {c.PacingRateBps / 1e6:F1} Mbps");
+        Assert.InRange(c.DeliveredRateMaxBps, 80e6, 115e6);
+        Assert.InRange(c.PacingRateBps, 75e6, 130e6);
+        Assert.NotEqual(RateControlState.Startup, c.State);
+    }
+
+    [Fact]
+    public void Bbr_StartupRateGuardStillDrainsOnRttInflation()
+    {
+        var cfg = new ProtocolConfig
+        {
+            RateControlMode = RateControlMode.Bbr,
+            InitialRateMbps = 100.0,
+            BbrStartupRateGuardMbps = 75.0,
+            FloorMbps = 1.0,
+            RoundMs = 50,
+            BbrPacingMargin = 0.02,
+            BbrBandwidthFilterMs = 2000,
+            EnableLinuxBatchIo = false,
+        };
+        cfg.Validate();
+        var c = Assert.IsType<BbrRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0;
+        FeedBbrStep(c, cfg, ref now, ref packets, 100e6, 120_000);
+        bool sawDrain = false;
+        for (int i = 0; i < 20 && !sawDrain; i++)
+        {
+            // A shallow bottleneck turns the guarded 75 Mbps start into a standing queue; the existing fixed-delay
+            // RTT alarm must still drain it instead of letting guardedClimb ignore congestion.
+            now += 50_000;
+            double offered = Math.Min(c.PacingRateBps, 100e6);
+            packets += offered * 0.05 / 8.0 / Wire;
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.OnRttSample(now, 180_000);
+            c.OnRound(now);
+            sawDrain |= c.State == RateControlState.Drain;
+        }
+        Assert.True(sawDrain, "guarded startup suppressed RTT-inflation congestion");
+        Assert.True(c.PacingRateBps < 75e6, $"drain did not reduce guarded pace: {c.PacingRateBps / 1e6:F1} Mbps");
+    }
+
+    [Fact]
+    public void Bbr_StartupRateGuardZeroPreservesInitialRateAndRejectsNegativeValues()
+    {
+        var cfg = BbrConfig();
+        cfg.Validate();
+        var c = Assert.IsType<BbrRateController>(RateControllerFactory.Create(cfg));
+        Assert.Equal(100e6, c.PacingRateBps, 6);
+        Assert.Equal(0.0, cfg.BbrStartupRateGuardMbps);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { BbrStartupRateGuardMbps = -1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { BbrStartupRateGuardMbps = double.NaN }.Validate());
+    }
+
+    [Fact]
+    public void Bbr_IgnoreCongestedLossBaseline_SkipsStartupBurstThatLegacyModeLearnsAsRandomLoss()
+    {
+        ProtocolConfig Make(bool ignore) => new()
+        {
+            RateControlMode = RateControlMode.Bbr,
+            InitialRateMbps = 100.0,
+            FloorMbps = 1.0,
+            RoundMs = 50,
+            BbrPacingMargin = 0.04,
+            BbrBandwidthFilterMs = 2000,
+            EnableLinuxBatchIo = false,
+            BbrIgnoreCongestedLossBaseline = ignore,
+        };
+        var guardedCfg = Make(true);
+        guardedCfg.Validate();
+        var guarded = Assert.IsType<BbrRateController>(RateControllerFactory.Create(guardedCfg));
+        // A startup queue-overflow bucket: 50% loss while State==Startup. Legacy BBR adopts 0.5 as the random-loss
+        // baseline and then permanently paces 1/(1-0.5)=2x headroom; the opt-in capacity guard must ignore it.
+        guarded.OnRttSample(0, 120_000);
+        guarded.AddLossSample(0, 100, 50, false);
+        guarded.AddLossSample(120_000, 100, 50, false);
+        Assert.False(guarded.HasLossBaseline);
+        Assert.Equal(0.0, guarded.LossBaseline, 6);
+
+        var legacyCfg = Make(false);
+        legacyCfg.Validate();
+        var legacy = Assert.IsType<BbrRateController>(RateControllerFactory.Create(legacyCfg));
+        legacy.OnRttSample(0, 120_000);
+        legacy.AddLossSample(0, 100, 50, false);
+        legacy.AddLossSample(120_000, 100, 50, false);
+        Assert.True(legacy.HasLossBaseline);
+        Assert.Equal(0.5, legacy.LossBaseline, 3);
+    }
+
+    [Fact]
     public void Bbr_StartupPlateauDropsOvershootToProbeCap()
     {
         var cfg = BbrConfig();

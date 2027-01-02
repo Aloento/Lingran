@@ -6,12 +6,13 @@ namespace Lingran.StreamCore.Tests;
 
 internal static class TestSupport
 {
-    public static ProtocolConfig DirectConfig(int symbolBytes = 1400, int symbolCount = 64, int baseRows = 12, int extraRows = 8, int tailFlushMs = 10, int maxReceiveBytes = 4 << 20, int maxSendBytes = 4 << 20, long flowWindowBytes = 32L << 20, int repairMaxPerReport = 4, int repairBytesPerReport = 8192, int repairBytesPerSecond = 8 << 20, int maxRepairQueueItems = 1024, int maxRepairQueueBytes = 2 << 20, long flowWindowMinBytes = 0, double flowWindowRttFactor = 1.25, bool adaptiveParity = false, double adaptiveInitialLossEstimate = 0.02, double adaptiveBlockFailureTarget = 0.30, int adaptiveMidLossMaxBaseRows = 3, bool adaptivePartialBlockParityScaling = false, bool adaptiveParitySuppressCongestionExpansion = false, int adaptiveMinDeltaPackets = 64, double adaptiveLossEwmaAlpha = 0.20, double? adaptiveInitialLoss = null) => new()
+    public static ProtocolConfig DirectConfig(int symbolBytes = 1400, int symbolCount = 64, int baseRows = 12, int extraRows = 8, int tailFlushMs = 10, int maxReceiveBytes = 4 << 20, int maxSendBytes = 4 << 20, long flowWindowBytes = 32L << 20, int repairMaxPerReport = 4, int repairBytesPerReport = 8192, int repairBytesPerSecond = 8 << 20, int maxRepairQueueItems = 1024, int maxRepairQueueBytes = 2 << 20, long flowWindowMinBytes = 0, double flowWindowRttFactor = 1.25, bool adaptiveParity = false, double adaptiveInitialLossEstimate = 0.02, double adaptiveBlockFailureTarget = 0.30, int adaptiveMidLossMaxBaseRows = 3, bool adaptivePartialBlockParityScaling = false, bool adaptiveParitySuppressCongestionExpansion = false, int adaptiveMinDeltaPackets = 64, double adaptiveLossEwmaAlpha = 0.20, double? adaptiveInitialLoss = null, RateControlMode rateControlMode = RateControlMode.Fate) => new()
     {
         K = symbolCount,
         SymbolBytes = symbolBytes,
         BaseParityRows = baseRows,
         MaxExtraRepairRows = extraRows,
+        RateControlMode = rateControlMode,
         AdaptiveParity = adaptiveParity,
         AdaptiveInitialLossEstimate = adaptiveInitialLoss ?? adaptiveInitialLossEstimate,
         AdaptiveBlockFailureTarget = adaptiveBlockFailureTarget,
@@ -104,6 +105,12 @@ internal static class TestSupport
 
     public static (StreamSender sender, StreamReceiver receiver, ByteRingBuffer sendRing, ByteRingBuffer recvRing, StreamCoreSessionContext senderCtx, StreamCoreSessionContext receiverCtx) CreateDirectPair(ProtocolConfig? cfg = null, StreamCoreSessionId? session = null)
     {
+        var (sender, receiver, sendRing, recvRing, senderCtx, receiverCtx, _) = CreateDirectPairWithController(cfg, session);
+        return (sender, receiver, sendRing, recvRing, senderCtx, receiverCtx);
+    }
+
+    public static (StreamSender sender, StreamReceiver receiver, ByteRingBuffer sendRing, ByteRingBuffer recvRing, StreamCoreSessionContext senderCtx, StreamCoreSessionContext receiverCtx, IRateController controller) CreateDirectPairWithController(ProtocolConfig? cfg = null, StreamCoreSessionId? session = null)
+    {
         cfg ??= DirectConfig();
         cfg.Validate();
         StreamCoreSessionId id = session ?? StreamCoreSessionId.CreateRandom();
@@ -111,10 +118,10 @@ internal static class TestSupport
         var receiverCtx = new StreamCoreSessionContext(id, StreamCoreRole.Responder);
         var sendRing = new ByteRingBuffer(cfg.MaxSendBufferBytes);
         var recvRing = new ByteRingBuffer(cfg.MaxReceiveBufferBytes);
-        var controller = new FateRateController(cfg);
+        var controller = RateControllerFactory.Create(cfg);
         var sender = new StreamSender(cfg, sendRing, controller, senderCtx);
         var receiver = new StreamReceiver(cfg, recvRing, receiverCtx);
-        return (sender, receiver, sendRing, recvRing, senderCtx, receiverCtx);
+        return (sender, receiver, sendRing, recvRing, senderCtx, receiverCtx, controller);
     }
 
     public static int PumpOnce(StreamSender sender, StreamReceiver receiver, ProtocolConfig cfg, long nowUs, Func<OutgoingPacket, bool>? drop = null, bool deliverReports = true, byte[]? reportBuffer = null)

@@ -95,9 +95,11 @@ lingran-server serve --config server.json --fasttcp-raw-linux-tun tun0 --fasttcp
 
 错误码：`host.fasttcp_raw_options_invalid`（配置/组合校验失败，`check-config` exit 1，诊断路径 `$.fastTcpRaw`）、`host.fasttcp_raw_runtime_unavailable`（native provider 不可用/无权限/缺少 WinDivert 供应）、`host.fasttcp_raw_start_failed`（监听启动并清理失败）。CLI 组合错误 exit 2；输出 `fasttcp-raw: device=linux-tun interface=<if>` 或 `device=windivert supply=operator-provided filter=explicit` 及 `cover=real-kestrel tls=TLS 1.3 recordLook=on mtu=... maxSessions=... protocolProfile=default|lossy-wan`，不打印 key、env 名或 WinDivert 路径。
 
-`--fasttcp-raw-protocol-profile default|lossy-wan`（C#：`ServerHostFastTcpRawOptions.ProtocolProfile`）是显式 opt-in 的协议档位。`default` 保持既有默认（Fate、初始速率 50 Mbps、mid-loss base parity 封顶 3）；`lossy-wan` 为高丢包/高 RTT 链路实测候选：BBR、初始 100 Mbps、自适应目标失败率 0.02、初始丢包估计 0.05、EWMA alpha 0.10、mid-loss base parity 封顶 20（不超过 base protocol 的 `AdaptiveMaxBaseParityRows`）。`lossy-wan` 与 brutal base rate control 或非 bbr 的 `--streamcore-rate-control` 冲突会被拒绝；客户端配置必须选择相同 `protocolProfile`。
+`--fasttcp-raw-protocol-profile default|lossy-wan`（C#：`ServerHostFastTcpRawOptions.ProtocolProfile`）是显式 opt-in 的协议档位。`default` 保持既有默认（Fate、初始速率 50 Mbps、mid-loss base parity 封顶 3、partial parity scaling 关、congestion-aware parity 关、startup rate guard 0、忽略拥塞丢包基线关）；`lossy-wan` 为高丢包/高 RTT 链路实测候选：BBR、初始 100 Mbps、自适应目标失败率 0.02、初始丢包估计 0.05、EWMA alpha 0.10、mid-loss base parity 封顶 20（不超过 base protocol 的 `AdaptiveMaxBaseParityRows`），并显式启用 `AdaptivePartialBlockParityScaling=true`、`AdaptiveParitySuppressCongestionExpansion=false`、`BbrStartupRateGuardMbps=0`、`BbrIgnoreCongestedLossBaseline=true`；BBR 在 `LossBaseline>=0.01` 时自动使用短混合修复重试超时，无需额外开关。`lossy-wan` 与 brutal base rate control 或非 bbr 的 `--streamcore-rate-control` 冲突会被拒绝；客户端配置必须选择相同 `protocolProfile`。`default` 路径逐字段保留 base protocol 的上述四值。
 
-服务端运行链：`FastTcpRawDeviceOptions.Open()` → `NativePacketProviderFastTcpDevice`（保留全部 8 个 native metadata 字段）→ `FastTcpRawListener` → `FakeTcpStreamCoreServer`/Appearance → TLS 1.3(ALPN `ts1-streamcore/1`)+TS1Q → 现有 `StreamCoreServerHost.SessionProcessor` + `TcpExitProtocol` allowlist/connector。后台 pump 批量接收/发送，未认证流经真实 Kestrel cover 代理逐字节透传。
+> 路径边界（2027-01-02 更新）：`default` 产品 raw 仍保持原直连路径（`FastTcpRawExitSession` 的 `StreamCoreTcpFlow` / `FastTcpRawServerRuntime` 的 `SessionProcessor`），不启用 mux 或自适应流窗，逐字段行为不变。显式选择 `lossyWan`（服务端 `ProtocolProfile=LossyWan`）时，两端都把已通过 TLS 1.3 + TS1Q 的 `StreamCoreTlsSession` 交给共享 TunnelCore mux：客户端 `TunnelClientSession.CreateAdmitted` → `OpenFlowAsync`，服务端 `TunnelSessionServer.TryStartAdmittedSession`；mux 使用 `TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile` 的 4 MiB 接收窗、`AdaptiveFlowWindow=true`、最小 1 MiB、BDP 2×、升级阈值 35 Mbps。两端必须使用相同 `lossyWan` profile（与旧版/直连 `lossyWan` 对端 wire 不兼容，会被拒绝或无法打开 flow）；`default` 对端不解析 mux 帧。多 flow 共享该 mux 会话，单 flow 的 TcpExit authorizer/connector 与 allowlist 继续由服务端配置执行。
+
+服务端运行链：`FastTcpRawDeviceOptions.Open()` → `NativePacketProviderFastTcpDevice`（保留全部 8 个 native metadata 字段）→ `FastTcpRawListener` → `FakeTcpStreamCoreServer`/Appearance → TLS 1.3(ALPN `ts1-streamcore/1`)+TS1Q → 现有 `StreamCoreServerHost.SessionProcessor` + `TcpExitProtocol` allowlist/connector（`default`）；`lossyWan` 则交给 `TunnelSessionServer.TryStartAdmittedSession`，由共享 mux 的 authorizer/connector/allowlist 处理每个 flow。后台 pump 批量接收/发送，未认证流经真实 Kestrel cover 代理逐字节透传。
 
 客户端 raw 出口（C# API）：`FastTcpRawExitSession` 实现 `IClientHostDirectTcpExit`、`IClientHostDirectExitEndpoint`、`IClientHostFastTcpCarrier`，`CarrierKind = ClientCarrierKind.FastTcpRaw`。组合示例：
 
@@ -119,9 +121,9 @@ await host.StartAsync();
 ```
 
 - `ConfigureFastTcpAsync` 保留 `BootstrapOptions` 并接收初始外观选项；`StartAsync` 只打开配置的 raw device（无设备/参数错时 fail closed 为 `Unavailable`，不落到 UDP/TCP）。
-- 每个被策略允许的 TCP flow 建一条独立 appearance TCP + record-look + TLS 1.3 + TS1Q + TcpExit 会话；首个 flow 使用 ClientHost 初始 token，后续 flow 由同一 `BootstrapOptions` 实时请求新的 one-time token（`ConnectWithBootstrapTokenAsync`），不跨 flow 重放；无 `BootstrapOptions` 的独立用法只带初始 token（仅适合单 flow）。
+- 每个被策略允许的 TCP flow 建一条独立 appearance TCP + record-look + TLS 1.3 + TS1Q 会话；首个 flow 使用 ClientHost 初始 token，后续 flow 由同一 `BootstrapOptions` 实时请求新的 one-time token（`ConnectWithBootstrapTokenAsync`），不跨 flow 重放；无 `BootstrapOptions` 的独立用法只带初始 token（仅适合单 flow）。`default` 在该会话上直接发送 TcpExit open + 字节流；`lossyWan` 在该会话上创建共享 TunnelCore mux 并 `OpenFlowAsync`，返回值包装 `TunnelFlow` 并在释放时同步释放 mux/TLS 会话。
 - `ProtocolConfig` 通过 `CreateSessionProtocolConfig` 按 MTU/record-look 几何自动选 symbol 预算；TLS 1.3 无 0-RTT，Bearer 只经 HTTPS 前门和 TLS 内 TS1Q，bootstrap token 只进首个外观载荷。
-- `FastTcpRawExitOptions.ProtocolProfile` 与客户端 `fastTcpRaw.protocolProfile` 对应：`default` 保持既有默认（Fate、50 Mbps、mid-loss 3）；`lossyWan` 显式启用 BBR、初始 100 Mbps、失败目标 0.02、初始丢包估计 0.05、EWMA 0.10、mid-loss 封顶 20。非 default profile 不能与自定义 `ProtocolConfigFactory` 同时使用。
+- `FastTcpRawExitOptions.ProtocolProfile` 与客户端 `fastTcpRaw.protocolProfile` 对应：`default` 保持既有默认（Fate、50 Mbps、mid-loss 3、partial scaling 关、congestion-aware parity 关、startup guard 0、忽略拥塞丢包基线关），直连且不用 mux；`lossyWan` 显式启用 BBR、初始 100 Mbps、失败目标 0.02、初始丢包估计 0.05、EWMA 0.10、mid-loss 封顶 20，并设置 `AdaptivePartialBlockParityScaling=true`、`AdaptiveParitySuppressCongestionExpansion=false`、`BbrStartupRateGuardMbps=0`、`BbrIgnoreCongestedLossBaseline=true`；BBR 短修复重试在 LossBaseline≥1% 时自动生效。`lossyWan` 同时启用共享 TunnelCore mux + 自适应流窗（见上节），不是仅协议字段叠加。非 default profile 不能与自定义 `ProtocolConfigFactory` 同时使用。
 
 ## Raw 回归入口
 
@@ -131,7 +133,7 @@ dotnet test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj --fil
 dotnet test tests/Lingran.ClientHost.Tests/Lingran.ClientHost.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawExitSessionTests'
 ```
 
-- `FastTcpRawServerHostTests` 使用内存 packet device（无需 root）启动真实 ServerHost/Kestrel/authority：TLS1.3+TS1Q+TcpExit echo 9000B，随后重放同 token 流落真实 cover 且 session 计数不增；也验证没有显式 bootstrap 选项时自动挂载前门（复用配置的 Bearer store），以及错误 profile/fallback/端口在绑定前拒绝。
+- `FastTcpRawServerHostTests` 使用内存 packet device（无需 root）启动真实 ServerHost/Kestrel/authority：`default` TLS1.3+TS1Q+TcpExit echo 9000B，随后重放同 token 流落真实 cover 且 session 计数不增；并新增 `lossyWan` 产品客户端/服务端双端用例（两次独立 flow、各拿新 token、64 KiB+echo exact、mux 路径与 allowlist 生效）；也验证没有显式 bootstrap 选项时自动挂载前门（复用配置的 Bearer store）、缺少 bootstrap/同 authority、错误 profile/fallback/端口在绑定前拒绝。
 - `FastTcpRawExitSessionTests` 使用真实 Portable TLS1.3/TS1Q 与内存 device：连续两个 flow 分别取到并消费不同 token（Redeemed=2，Accepted=2，cover=0），以及无 configure/坏选项 fail closed。
 - `FakeTcpAppearanceRedTeamTests` 覆盖 64 槽 pending/每 IP 8 槽与半开过期、cover 代理 256 乱序段上限与 512 未确认段上限（超限发 RST 并释放）、畸形 TLS record 长度/类型/明文 TS/错误 bootstrap token 逐字节落真实 cover、静态 HTTP 错误路径与无软件水印/无 option 253 扫描。
 
@@ -167,7 +169,7 @@ CLI 与 Desktop 使用同一份客户端配置（`Lingran.Config.ClientQuicStrea
 ```
 
 - `serverAddress` 是 FastTCP 服务的 IP 字面量，端口取 client plan 中该节点 endpoint 的端口；`coverBaseUri` 是真实 Kestrel HTTPS 前门地址（通常 443，可与 FastTCP 端口不同）；`localAddress`/`serverAddress` 必须同地址族。
-- `protocolProfile` 可省略（默认 `default`）或设为 `lossyWan`；设为 `lossyWan` 时服务端必须加 `--fasttcp-raw-protocol-profile lossy-wan`（或 C# 设置相同的 `ProtocolProfile`）。未知值给出 `invalid_enum`。默认档行为不变。
+- `protocolProfile` 可省略（默认 `default`）或设为 `lossyWan`；设为 `lossyWan` 时服务端必须加 `--fasttcp-raw-protocol-profile lossy-wan`（或 C# 设置相同的 `ProtocolProfile`），启用上节所述 BBR/自适应FEC/partial scaling/忽略拥塞丢包基线/BBR短重试超时，并让两端走共享 TunnelCore mux + `AdaptiveFlowWindow` 自适应流窗。未同步升级的两端不可混用 `lossyWan` 直连版与 mux 版。未知值给出 `invalid_enum`。默认档行为与直连路径不变。
 - `admissionKeyEnv` 是环境变量名（不写 key）：CLI 从进程环境读取，Desktop 优先从 `DesktopRuntimeLoadOptions.SecretEnvironment`、否则从进程环境读取；值可为 base64/base64url/hex，解码后至少 16 字节，两端一致。缺失/过短/格式错误给 `cli.fasttcp_raw_admission_key_invalid`，不输出原值。
 - 长期 Bearer 来自 plan 节点 secret（与 TS1Q/前门共享同一 Bearer token store）；HTTPS bootstrap token 请求只携带到前门，不进入日志。
 - Linux 至少配置 `linuxTunInterface`；Windows 同时配置 `winDivertDllPath` 与 `winDivertFilter`（同一配置可同时保留两平台字段，平台相关校验在组合期只检查当前系统）。`validateOfficialWinDivertSupply` 默认 true。

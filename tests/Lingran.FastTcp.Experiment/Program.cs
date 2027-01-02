@@ -91,6 +91,7 @@ public static class Program
         Console.WriteLine("      wireBytes = forward(client carrier sent) + reverse(server listener sent); each packet is counted once.");
         Console.WriteLine("      raw-weaknet/raw-tun-matrix also accept the weaknet-fasttcp cc/parity/repair tuning flags; raw JSON adds");
         Console.WriteLine("      cpuMeasuredAlignedSeconds (server warmup->final + client post-warmup->CompleteWrites) alongside whole-run CPU.");
+        Console.WriteLine("      --raw-transport-mode full|direct selects full-mux (default) or the product direct-wire control (TcpExit over TLS without TunnelCore mux/frames).");
         return 0;
     }
 

@@ -267,6 +267,10 @@ public sealed class FastTcpRawExitSessionTests
         Assert.Equal(0.30, defaults.AdaptiveBlockFailureTarget);
         Assert.Equal(0.02, defaults.AdaptiveInitialLossEstimate);
         Assert.Equal(0.20, defaults.AdaptiveLossEwmaAlpha);
+        Assert.False(defaults.AdaptivePartialBlockParityScaling);
+        Assert.False(defaults.AdaptiveParitySuppressCongestionExpansion);
+        Assert.Equal(0.0, defaults.BbrStartupRateGuardMbps);
+        Assert.False(defaults.BbrIgnoreCongestedLossBaseline);
         Assert.Equal(64, defaults.K);
         Assert.Equal(1408, defaults.SymbolBytes);
         Assert.Equal(1500, defaults.MtuBytes);
@@ -280,6 +284,10 @@ public sealed class FastTcpRawExitSessionTests
         Assert.Equal(0.02, lossy.AdaptiveBlockFailureTarget);
         Assert.Equal(0.05, lossy.AdaptiveInitialLossEstimate);
         Assert.Equal(0.10, lossy.AdaptiveLossEwmaAlpha);
+        Assert.True(lossy.AdaptivePartialBlockParityScaling);
+        Assert.False(lossy.AdaptiveParitySuppressCongestionExpansion);
+        Assert.Equal(0.0, lossy.BbrStartupRateGuardMbps);
+        Assert.True(lossy.BbrIgnoreCongestedLossBaseline);
         Assert.Equal(8, lossy.BaseRowsForLoss(0.05));
         lossy.Validate();
 

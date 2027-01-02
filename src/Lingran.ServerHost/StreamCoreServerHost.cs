@@ -344,7 +344,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                         receiveBatchSize: rawOptions.PumpReceiveBatchSize, sendBatchSize: rawOptions.PumpSendBatchSize,
                         outboundCapacity: rawOptions.OutboundCapacity);
                     fastTcpRaw = new FastTcpRawServerRuntime(rawListener, processor, settings, certificateSource, rawProtocol,
-                        rawOptions.MaxConcurrentSessions);
+                        rawOptions.MaxConcurrentSessions, rawOptions.ProtocolProfile);
                 }
                 catch (Exception exception)
                 {
@@ -888,6 +888,10 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             AdaptiveMaxBaseParityRows = maxBaseRows,
             AdaptiveInitialLossEstimate = lossy ? 0.05 : baseProtocol.AdaptiveInitialLossEstimate,
             AdaptiveLossEwmaAlpha = lossy ? 0.10 : baseProtocol.AdaptiveLossEwmaAlpha,
+            AdaptivePartialBlockParityScaling = lossy ? true : baseProtocol.AdaptivePartialBlockParityScaling,
+            AdaptiveParitySuppressCongestionExpansion = lossy ? false : baseProtocol.AdaptiveParitySuppressCongestionExpansion,
+            BbrStartupRateGuardMbps = lossy ? 0.0 : baseProtocol.BbrStartupRateGuardMbps,
+            BbrIgnoreCongestedLossBaseline = lossy ? true : baseProtocol.BbrIgnoreCongestedLossBaseline,
             AdaptiveMinDeltaPackets = baseProtocol.AdaptiveMinDeltaPackets,
             AdaptiveZeroLossBelow = baseProtocol.AdaptiveZeroLossBelow,
             AdaptiveLowLossBelow = baseProtocol.AdaptiveLowLossBelow,

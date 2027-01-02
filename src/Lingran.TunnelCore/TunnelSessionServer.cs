@@ -245,7 +245,8 @@ public sealed class TunnelSessionServer : IAsyncDisposable
                 _muxOptions,
                 HandleOpenAsync,
                 OnMuxClosed,
-                () => { _ = lifetime.DisposeQuietlyAsync(); });
+                () => { _ = lifetime.DisposeQuietlyAsync(); },
+                statsProvider: () => tlsSession.GetStreamCoreStats());
             mux = created;
             _activeMuxes[mux] = 0;
             Interlocked.Increment(ref _acceptedSessions);

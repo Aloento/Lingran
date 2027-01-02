@@ -396,15 +396,42 @@ public sealed class ReportSecurityTests
         Assert.True(sender.AdaptiveLossEwma < 0.005, $"ewma={sender.AdaptiveLossEwma}");
     }
 
-    private static ProtocolConfig RepairPacingConfig(double initialLoss) => TestSupport.DirectConfig(
+    private static ProtocolConfig RepairPacingConfig(double initialLoss, RateControlMode rateControlMode = RateControlMode.Fate) => TestSupport.DirectConfig(
         symbolBytes: 100, symbolCount: 8, baseRows: 1, extraRows: 0, repairMaxPerReport: 1,
-        repairBytesPerReport: 20 * 140, repairBytesPerSecond: 200 * 140, adaptiveInitialLoss: initialLoss);
+        repairBytesPerReport: 20 * 140, repairBytesPerSecond: 200 * 140, adaptiveInitialLoss: initialLoss, rateControlMode: rateControlMode);
 
     private static ReportEntry Partial(uint blockId, ulong mask, byte receivedData) => new()
     {
         BlockId = blockId, DataCount = 8, ValidAppBytes = 800, DataMask = mask, ParityMask = 0,
         ReceivedData = receivedData, ReceivedParity = 0,
     };
+
+    private static (StreamSender sender, StreamReceiver receiver, StreamCoreSessionContext receiverCtx, ProtocolConfig cfg, uint largest, BbrRateController controller) ActiveBbrSender(
+        ProtocolConfig cfg, double? lossBaseline = 0.02, int payloadBytes = 800)
+    {
+        var (sender, receiver, sendRing, _, _, receiverCtx, rawController) = TestSupport.CreateDirectPairWithController(cfg);
+        var controller = (BbrRateController)rawController;
+        if (lossBaseline is double baseline)
+        {
+            // FinishLossBucket runs when the second sample arrives 100 ms after the first, seeding BBR's
+            // long-term LossBaseline before StreamSender sees any reports.
+            controller.AddLossSample(0, 1000, (long)Math.Round(baseline * 1000.0), highRate: true);
+            controller.AddLossSample(100_000, 1, 0, highRate: true);
+        }
+        Assert.Equal(lossBaseline ?? 0.0, controller.LossBaseline, 6);
+        sendRing.Write(TestSupport.MakePattern(5, payloadBytes));
+        sendRing.CompleteWriting();
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(0, cfg.BurstPackets, batch);
+        byte[] packet = new byte[cfg.PacketWireBytes];
+        uint largest = 0;
+        foreach (OutgoingPacket p in batch)
+        {
+            sender.WritePacket(p, packet);
+            if (p.Kind != StreamCorePacketKind.End && p.Seq > largest) largest = p.Seq;
+        }
+        return (sender, receiver, receiverCtx, cfg, largest, controller);
+    }
 
     [Fact]
     public void LowRttHighLossKeepsLegacyRepairWatermark()
@@ -536,5 +563,134 @@ public sealed class ReportSecurityTests
         Assert.True(sender2.RepairBytesReportLimited > 0);
         Assert.Equal(0, sender.InvalidReports);
         Assert.Equal(0, sender2.InvalidReports);
+    }
+
+    [Theory]
+    [InlineData(0.20, 129_000L, 0)] // high-RTT BBR hybrid interval is SRTT(120)+Report(5)+5 = 130ms
+    [InlineData(0.20, 131_000L, 1)]
+    [InlineData(0.02, 131_000L, 1)] // BBR keeps the hybrid interval at low loss too
+    public void BbrHighRttUsesShortHybridRetryInterval(double initialLoss, long elapsedUs, int expectedQueued)
+    {
+        var cfg = RepairPacingConfig(initialLoss, RateControlMode.Bbr);
+        var (sender, _, receiverCtx, _, largest, _) = ActiveBbrSender(cfg, lossBaseline: 0.02, payloadBytes: 800);
+        sender.ProcessReport(120_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry missingOne = Partial(0, 0x7F, 7);
+        sender.ProcessReport(150_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(151_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        // Re-echo the original base watermark (no new RTT sample): BBR uses the fixed watermark and a 130 ms timeout.
+        sender.ProcessReport(150_000 + elapsedUs, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(expectedQueued, sender.RepairQueueCount);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.Equal(0, sender.InvalidReports);
+    }
+
+    [Fact]
+    public void BbrLowRttHighLossKeepsFixedRepairWatermarkUnlikeFate()
+    {
+        var cfg = RepairPacingConfig(0.20, RateControlMode.Bbr);
+        var (sender, _, receiverCtx, _, largest, _) = ActiveBbrSender(cfg, lossBaseline: 0.02, payloadBytes: 800);
+        sender.ProcessReport(40_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry missingTwo = Partial(0, 0x7E, 6);
+        sender.ProcessReport(80_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, missingTwo));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(81_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        // BBR always keeps the fixed watermark (the Fate cond2 legacy watermark path must not leak into BBR):
+        // the block stays settled and the second missing symbol is queued 1 ms later.
+        sender.ProcessReport(82_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, missingTwo));
+        Assert.Equal(1, sender.RepairQueueCount);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.Equal(0, sender.InvalidReports);
+    }
+
+    [Theory]
+    [InlineData(29_000L, 0)] // < 0.75*SRTT(40ms)=30ms
+    [InlineData(31_000L, 1)] // >= 30ms
+    public void BbrLowRttRetryTimeoutUsesThreeQuarterSrtt(long elapsedUs, int expectedQueued)
+    {
+        var cfg = RepairPacingConfig(0.20, RateControlMode.Bbr);
+        var (sender, _, receiverCtx, _, largest, _) = ActiveBbrSender(cfg, lossBaseline: 0.02, payloadBytes: 800);
+        sender.ProcessReport(40_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry missingOne = Partial(0, 0x7F, 7);
+        sender.ProcessReport(80_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(81_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        sender.ProcessReport(80_000 + elapsedUs, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(expectedQueued, sender.RepairQueueCount);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.Equal(0, sender.InvalidReports);
+    }
+
+    [Theory]
+    [InlineData(79_999L, 1)] // 0.75*SRTT ~60ms < elapsed 70ms -> retry
+    [InlineData(80_000L, 0)] // 80ms+Report+5ms = 90ms > elapsed 70ms -> no retry
+    public void BbrRepairTimeoutSwitchesAt80MsSrtt(long rttUs, int expectedQueued)
+    {
+        var cfg = RepairPacingConfig(0.20, RateControlMode.Bbr);
+        var (sender, _, receiverCtx, _, largest, _) = ActiveBbrSender(cfg, lossBaseline: 0.02, payloadBytes: 800);
+        sender.ProcessReport(rttUs, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry missingOne = Partial(0, 0x7F, 7);
+        sender.ProcessReport(2 * rttUs, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(2 * rttUs + 1_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        sender.ProcessReport(2 * rttUs + 70_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(expectedQueued, sender.RepairQueueCount);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.Equal(0, sender.InvalidReports);
+    }
+
+    [Theory]
+    [InlineData(0.02)] // default low-loss Fate sender
+    [InlineData(0.20)] // high-loss Fate sender
+    public void DefaultFateConfigKeepsCond2FullRttTimeoutNotBbrShortTimeout(double initialLoss)
+    {
+        var defaults = new ProtocolConfig();
+        Assert.Equal(RateControlMode.Fate, defaults.RateControlMode);
+        Assert.Equal(0.075, defaults.AdaptiveMidLossBelow);
+        var cfg = RepairPacingConfig(initialLoss);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 800);
+        sender.ProcessReport(120_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry missingOne = Partial(0, 0x7F, 7);
+        sender.ProcessReport(150_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(151_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        // 135 ms exceeds BBR's 130 ms hybrid interval but not Fate's full-RTT 190 ms interval: no Fate hybrid regression.
+        sender.ProcessReport(285_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(0, sender.RepairQueueCount);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.True(sender.RepairBytesReportLimited > 0);
+        Assert.Equal(0, sender.InvalidReports);
+    }
+
+    [Theory]
+    [InlineData(0.005, 0)] // startup queue-drop baseline below 1% -> full-RTT interval (190 ms > 135 ms)
+    [InlineData(0.01, 1)]  // exactly at the gate -> BBR hybrid interval (130 ms <= 135 ms)
+    [InlineData(0.02, 1)]  // 5%/120 random-loss baseline -> hybrid interval
+    [InlineData(-1.0, 0)]  // no loss baseline observed yet -> full-RTT interval
+    public void BbrShortRetryRequiresObservedLossBaseline(double baseline, int expectedQueued)
+    {
+        var cfg = RepairPacingConfig(0.20, RateControlMode.Bbr);
+        var (sender, _, receiverCtx, _, largest, _) = ActiveBbrSender(cfg, lossBaseline: baseline < 0 ? null : baseline, payloadBytes: 800);
+        sender.ProcessReport(120_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry missingOne = Partial(0, 0x7F, 7);
+        sender.ProcessReport(150_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(151_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        sender.ProcessReport(285_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, missingOne));
+        Assert.Equal(expectedQueued, sender.RepairQueueCount);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.Equal(0, sender.InvalidReports);
     }
 }

@@ -197,6 +197,33 @@ internal sealed class StreamSender
     // bursts and HasRtt prevents classifying a high-RTT path before its first RTT sample arrives.
     private bool UseLegacyLowRttHighLossRepairPacing => _controller is FateRateController fate
         && fate.HasRtt && fate.MinRttUs > 0 && fate.MinRttUs < 80_000 && _adaptiveLossEwma >= _cfg.AdaptiveMidLossBelow;
+
+    // BBR's recovery path uses the shorter hybrid repair retry interval (high-RTT SRTT + one report interval + 5ms,
+    // low-RTT 0.75*SRTT) while keeping the fixed edffa355 watermark behavior. Fate keeps the cond2 rules above
+    // (legacy low-RTT high-loss pacing, full-RTT feedback timeout elsewhere); the two controllers must not share
+    // the same retry interval blindly. Require an observed BBR loss baseline >= 1%: pure zero-loss startup queue
+    // drops (raw 0%/120 reports a baseline of 0.36-0.57%) must keep the full-RTT interval, while 5%/120 random
+    // loss (~2%) and low30 high loss (>=4%) use the shorter BBR interval. This prevents reintroducing the hybrid
+    // HARQ amplification on 0%/120 without affecting Fate.
+    private const double BbrHybridRetryMinLossBaseline = 0.01;
+    private bool BbrUsesShortHybridRepairRetry => _controller is BbrRateController bbr
+        && bbr.HasLossBaseline && bbr.LossBaseline >= BbrHybridRetryMinLossBaseline;
+
+    private long RepairRetryIntervalUs()
+    {
+        long minUs = _cfg.RepairMinIntervalMs * 1000L;
+        if (BbrUsesShortHybridRepairRetry)
+        {
+            return _controller.SrttMs >= 80.0
+                ? Math.Max(minUs, (long)(_controller.SrttMs * 1000.0) + _cfg.ReportIntervalMs * 1000L + 5_000L)
+                : Math.Max(minUs, (long)(_controller.SrttMs * 750.0));
+        }
+        if (UseLegacyLowRttHighLossRepairPacing)
+        {
+            return Math.Max(minUs, (long)(_controller.SrttMs * 750.0));
+        }
+        return Math.Max(minUs, (long)(_controller.SrttMs * 1250.0) + 2L * _cfg.ReportIntervalMs * 1000L + 30_000L);
+    }
     public long BlocksSealedWithZeroParity => _blocksSealedWithZeroParity;
     public long BlocksSealed => _blocksSealed;
     public long BlocksSealedPartial => _blocksSealedPartial;
@@ -789,13 +816,8 @@ internal sealed class StreamSender
         }
         int repairs = 0;
         // A RepairData symbol needs one full RTT plus report-timer slack to be reflected in a receiver report.
-        // On high-RTT paths the old 0.75*SRTT timeout declared in-flight repairs lost before their receipt could be
-        // reported, re-clearing HarqInFlightMask and re-sending whole missing sets. On a confirmed low-RTT high-loss
-        // path, removing the settle guard under the full product repair budget instead causes a repair burst and
-        // lower goodput, so keep both legacy pacing behaviors there.
-        long repairIntervalUs = UseLegacyLowRttHighLossRepairPacing
-            ? Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 750.0))
-            : Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 1250.0) + 2L * _cfg.ReportIntervalMs * 1000L + 30_000L);
+        // Fate keeps the cond2 rules; BBR uses its shorter hybrid retry interval (see RepairRetryIntervalUs).
+        long repairIntervalUs = RepairRetryIntervalUs();
         if (entries > 0)
         {
             if (DiagnosticRepairTrace && nowUs - _lastRepairTraceUs >= 100_000)

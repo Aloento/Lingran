@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using Lingran.Exit;
+using Lingran.StreamCore;
 
 namespace Lingran.TunnelCore;
 
@@ -29,6 +30,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     // boundaries so a queued control frame can be written between record-sized quanta instead of waiting for
     // a whole 64 KiB frame or a multi-frame batch stuck behind socket backpressure.
     internal const int TlsRecordPlaintextBytes = 16354;
+    private readonly Func<StreamCoreSessionStats?>? _statsProvider;
     // Serializes client flow-id allocation with the OPEN frame write so concurrent opens reach the peer in
     // strictly sequential flow-id order (the server treats out-of-order Open frames as a protocol violation).
     private readonly SemaphoreSlim _openLock = new(1, 1);
@@ -75,7 +77,8 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         TunnelFlowMuxOptions options,
         TunnelServerOpenHandler? openHandler = null,
         Action<Exception?>? onClosed = null,
-        Action? abortTransport = null)
+        Action? abortTransport = null,
+        Func<StreamCoreSessionStats?>? statsProvider = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(options);
@@ -90,6 +93,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         _abortTransport = abortTransport ?? (() => stream.Dispose());
         _effectiveWindowSettings = options.EffectiveSendWindow ?? TunnelEffectiveWindowTuning.Current;
         _carrierHealth = stream as ITunnelCarrierHealth;
+        _statsProvider = statsProvider;
         _lifetimeToken = _lifetimeCts.Token;
     }
 
@@ -301,7 +305,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
             }
             else
             {
-            flow = new TunnelFlow(this, frame.FlowId, _options.FlowReceiveWindowBytes, _options.WindowUpdateThresholdBytes, clientOpened: false);
+                flow = new TunnelFlow(this, frame.FlowId, _options, clientOpened: false, _statsProvider);
                 _flows.Add(frame.FlowId, flow);
             }
         }
@@ -417,7 +421,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
                 if (_nextFlowId == uint.MaxValue) throw new IOException("The tunnel flow id space is exhausted.");
                 uint id = ++_nextFlowId;
                 _highestFlowId = id;
-            flow = new TunnelFlow(this, id, _options.FlowReceiveWindowBytes, _options.WindowUpdateThresholdBytes, clientOpened: true);
+                flow = new TunnelFlow(this, id, _options, clientOpened: true, _statsProvider);
                 _flows.Add(id, flow);
             }
             try
