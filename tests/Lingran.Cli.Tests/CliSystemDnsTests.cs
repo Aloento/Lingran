@@ -162,9 +162,9 @@ public sealed class CliSystemDnsTests
         Assert.Equal(2, orphanInterface.ExitCode);
         Assert.Contains("--system-dns-interface requires --system-dns", orphanInterface.StandardError);
 
-        CliHarnessResult conflict = await CliHarness.RunAsync(["run", "--config", configPath, "--system-dns", "--system-dns-state-dir", stateDirectory, "--l3", "--l3-state-dir", stateDirectory], systemDnsRuntime: runtime);
+        CliHarnessResult conflict = await CliHarness.RunAsync(["run", "--config", configPath, "--system-dns", "--system-dns-state-dir", stateDirectory, "--tun-adapter", "ts-tun0"], systemDnsRuntime: runtime);
         Assert.Equal(2, conflict.ExitCode);
-        Assert.Contains("--system-dns cannot be combined with --l3 or --tun-* options.", conflict.StandardError);
+        Assert.Contains("--system-dns cannot be combined with --tun-* options.", conflict.StandardError);
 
         CliHarnessResult missingMaintenanceState = await CliHarness.RunAsync(["system-dns-restore"], systemDnsRuntime: runtime);
         Assert.Equal(2, missingMaintenanceState.ExitCode);

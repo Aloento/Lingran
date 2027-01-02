@@ -238,7 +238,6 @@ public sealed class FluentExperienceBindingTests
         [
             ("settings.carrier.CarrierProfileLabel", "CarrierProfileOptions", "SelectedCarrierProfile", null),
             ("settings.carrier.CarrierTlsBackendLabel", "CarrierTlsBackendOptions", "SelectedCarrierTlsBackend", "IsCarrierTlsBackendEnabled"),
-            ("settings.carrier.CarrierLookProfileLabel", "CarrierLookProfileOptions", "SelectedCarrierLookProfile", "IsCarrierLookProfileEnabled"),
             ("settings.carrier.CarrierTcpFallbackLabel", "CarrierTcpFallbackOptions", "SelectedCarrierTcpFallback", "IsCarrierTcpFallbackEnabled"),
             ("settings.carrier.CarrierFastTcpModeLabel", "CarrierFastTcpModeOptions", "SelectedCarrierFastTcpMode", "IsCarrierFastTcpModeEnabled"),
             ("settings.carrier.CarrierRawProtocolLabel", "CarrierRawProtocolOptions", "SelectedCarrierRawProtocol", null),

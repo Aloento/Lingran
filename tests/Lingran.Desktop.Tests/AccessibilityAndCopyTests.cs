@@ -24,7 +24,7 @@ public sealed class LocalizedDiagnosticsTests
             .Select(field => (string)field.GetRawConstantValue()!)
             .ToArray();
 
-        Assert.Equal(69, codes.Length);
+        Assert.Equal(63, codes.Length);
         Assert.Equal(codes.Length, ConfigDiagnosticTextCatalog.Texts.Count);
         foreach (string code in codes)
         {

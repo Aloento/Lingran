@@ -8,7 +8,6 @@ using Lingran.Config;
 using Lingran.Desktop.Core.State;
 using Lingran.Mobile.Android.Platforms.Android;
 using Lingran.Mobile.Core.Import;
-using Lingran.Mobile.Core.L3;
 
 namespace Lingran.Mobile.Android.Views;
 
@@ -138,7 +137,7 @@ public partial class MobileShellView : UserControl
     private async void OnConfirmImportClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not AndroidShellViewModel root) return;
-        if (await root.Import.ConfirmConfigAsync()) AndroidL3ClientRuntime.BeginReload();
+        await root.Import.ConfirmConfigAsync();
     }
 
     private async void OnPickTrustRootsClick(object? sender, RoutedEventArgs e)
@@ -176,7 +175,7 @@ public partial class MobileShellView : UserControl
 
             await using (stream)
             {
-                MobileImportFileRead read = await MobileImportFile.ReadBoundedAsync(stream, MobileL3ConfigurationLoader.MaxTrustRootBytes);
+                MobileImportFileRead read = await MobileImportFile.ReadBoundedAsync(stream, MobileConfigImporter.MaxTrustRootBytes);
                 if (!read.IsSuccess || read.Bytes is null)
                 {
                     root.Import.ReportReadError(read.ErrorCode);
@@ -198,6 +197,6 @@ public partial class MobileShellView : UserControl
     private async void OnConfirmTrustRootsClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not AndroidShellViewModel root) return;
-        if (await root.Import.ConfirmTrustRootsAsync()) AndroidL3ClientRuntime.BeginReload();
+        await root.Import.ConfirmTrustRootsAsync();
     }
 }

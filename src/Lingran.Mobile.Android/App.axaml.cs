@@ -9,7 +9,6 @@ using Lingran.Desktop.Core.ViewModels;
 using Lingran.Mobile.Android.Platforms.Android;
 using Lingran.Mobile.Android.Views;
 using Lingran.Mobile.Core.Import;
-using Lingran.Mobile.Core.L3;
 
 namespace Lingran.Mobile.Android;
 
@@ -61,10 +60,10 @@ public partial class App : Avalonia.Application
     {
         try
         {
-            string directory = AndroidL3ClientRuntime.ConfigurationDirectory;
+            string directory = Path.Combine(SnapshotRoot(), "l3");
             return new MobileConfigImportStore(
-                Path.Combine(directory, MobileL3ConfigurationLoader.ConfigurationFileName),
-                Path.Combine(directory, MobileL3ConfigurationLoader.TrustRootFileName));
+                Path.Combine(directory, "client.json"),
+                Path.Combine(directory, "trust-roots.pem"));
         }
         catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or NotSupportedException
             or PathTooLongException or System.Security.SecurityException)

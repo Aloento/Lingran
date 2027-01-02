@@ -9,7 +9,6 @@ using Lingran.Auth;
 using Lingran.Config;
 using Lingran.Cover.Certificates;
 using Lingran.Exit;
-using Lingran.QuicStreams;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Carrier;
 using Lingran.StreamCore.Security;
@@ -79,7 +78,6 @@ public sealed class StreamCoreServerHostTests
         Assert.Contains("profile: streamCore", stdout, StringComparison.Ordinal);
         Assert.Contains("carrier: StreamCore", stdout, StringComparison.Ordinal);
         Assert.Contains("streamcore: bind=127.0.0.1 port=4443 alpn=h3 tls=TLS 1.3 allowRules=1 maxConcurrentFlows=64 tlsBackend=auto", stdout, StringComparison.Ordinal);
-        Assert.DoesNotContain("carrier: HTTP/3 exit", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain(store, stdout + stderr, StringComparison.Ordinal);
         Assert.DoesNotContain(token, stdout + stderr, StringComparison.Ordinal);
     }
