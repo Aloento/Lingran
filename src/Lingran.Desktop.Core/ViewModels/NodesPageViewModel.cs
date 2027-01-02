@@ -71,7 +71,7 @@ public sealed class NodesPageViewModel : PageViewModel
                 string.IsNullOrWhiteSpace(node.Name) ? node.NodeId : node.Name!,
                 connected ? ExitStateText(node.State) : Text["nodes.runtime.state.unknown"],
                 connected ? HealthStateText(node.Health) : Text["nodes.runtime.health.unknown"],
-        connected && node.Carrier is { } carrier ? CarrierPresentation.FormatActive(carrier) : "—",
+                connected && node.Carrier is { } carrier ? CarrierPresentation.FormatActive(carrier) : "—",
                 connected && node.ObservedAtUtc is { } observed
                     ? observed.UtcDateTime.ToString("u", CultureInfo.InvariantCulture)
                     : "—",
