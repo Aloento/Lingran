@@ -30,6 +30,7 @@
     <ProjectReference Include="..\..\src\Lingran.Nodes\Lingran.Nodes.csproj" />
     <ProjectReference Include="..\..\src\Lingran.Policy\Lingran.Policy.csproj" />
     <ProjectReference Include="..\..\src\Lingran.ServerHost\Lingran.ServerHost.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.StreamCore.Carrier\Lingran.StreamCore.Carrier.csproj" />
     <ProjectReference Include="..\..\src\Lingran.StreamCore.Client\Lingran.StreamCore.Client.csproj" />
     <ProjectReference Include="..\..\src\Lingran.StreamCore.Security\Lingran.StreamCore.Security.csproj" />
     <ProjectReference Include="..\..\src\Lingran.TlsTcp\Lingran.TlsTcp.csproj" />
