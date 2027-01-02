@@ -602,15 +602,20 @@ public sealed class AccessibilityResourceTests
     public void Results_errors_and_loading_states_are_polite_live_regions()
     {
         XDocument settings = LoadUi("Views/SettingsView.axaml");
-        foreach (string binding in new[] { "ResultTitle", "ResultBody", "DiagnosticsEmpty", "FileNoticeText", "FileErrorText" })
+        foreach (string binding in new[] { "ResultTitle", "ResultBody", "DiagnosticsEmpty", "FileNoticeText", "FileErrorText",
+            "ImportNoticeText", "ImportErrorText", "ImportPreviewTitle" })
         {
             AssertLiveRegion(settings, binding);
         }
 
-        XElement detail = settings.Descendants().Single(element =>
-            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding CoreDetail}");
-        Assert.Equal("{Binding HasCoreDetail}", (string?)detail.Attribute("IsVisible"));
-        Assert.Contains("small", (string?)detail.Attribute("Classes") ?? string.Empty);
+        XElement[] details = settings.Descendants().Where(element =>
+            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding CoreDetail}").ToArray();
+        Assert.NotEmpty(details);
+        foreach (XElement detail in details)
+        {
+            Assert.Equal("{Binding HasCoreDetail}", (string?)detail.Attribute("IsVisible"));
+            Assert.Contains("small", (string?)detail.Attribute("Classes") ?? string.Empty);
+        }
 
         XDocument nodes = LoadUi("Views/NodesView.axaml");
         foreach (string binding in new[]
@@ -642,14 +647,16 @@ public sealed class AccessibilityResourceTests
     [Fact]
     public void Settings_file_picker_uses_a_localized_json_filter()
     {
-        string path = Path.Combine(AppContext.BaseDirectory, "UiSource", "Views", "SettingsView.axaml.cs");
+        string path = Path.Combine(AppContext.BaseDirectory, "UiSource", "Services", "AvaloniaConfigImportPlatform.cs");
         Assert.True(File.Exists(path), "The UI code-behind source was not copied for static inspection.");
         string code = File.ReadAllText(path);
         Assert.Contains("FileTypeFilter = new[]", code);
-        Assert.Contains("new FilePickerFileType(viewModel.FileFilterName)", code);
+        Assert.Contains("new FilePickerFileType(filterName)", code);
         Assert.Contains("Patterns = new[] { \"*.json\" }", code);
         Assert.Contains("MimeTypes = new[] { \"application/json\" }", code);
         Assert.Contains("AllowMultiple = false", code);
+        Assert.Contains("topLevel.StorageProvider.OpenFilePickerAsync", code);
+        Assert.Contains("clipboard.TryGetTextAsync()", code);
     }
 
     private static XDocument LoadUi(string relativePath)

@@ -30,7 +30,7 @@ dotnet build src/Lingran.Mobile.iOS/Lingran.Mobile.iOS.csproj -c Release -p:Runt
 - `IosSecretResolver` 只接受 `environment` 与 `file` 凭据引用。文件名必须是配置密钥根目录下的单个路径段；符号链接或重解析点、Unix 上组/其他用户可访问的文件、无效 UTF-8、超大文件与不支持的引用类型都会失败关闭。诊断绝不包含令牌值或密钥文件名。
 - 中继端点在设备上从节点端点主机解析：IP 字面量直接校验；主机名优先解析 IPv4，再 IPv6，并解包 IPv4 映射的 IPv6。Any、IPv6 组播与不支持的地址族结果会被拒绝。UDP 端口为 `l3.port`，TLS 名称为节点 `serverName` 或端点主机。
 - 应用与扩展各自独立加载并校验这些文件。在应用中，启动会在接触 NetworkExtension 之前校验配置：缺失容器、无效配置、缺失密钥或错误信任根会转为脱敏的 `Faulted` 状态，不发起隧道请求。成功后查找或创建 `NETunnelProviderManager`，保存 `NETunnelProviderProtocol`（提供者配置仅为标记 `{"l3":"v1"}`，绝不是密钥配置），重载偏好并启动或停止隧道会话。
-- 没有配置导入或设置界面。操作者必须放置 App Group 文件，并安装带 App Groups 与 Network Extensions 能力的配置描述文件。没有 App Group 容器时，应用与扩展都失败关闭。
+- 应用的 **导入配置** 区域可接受 `l3-client.json` JSON 文件或粘贴的文本，先通过共享客户端解析器校验，只有有效时才会原子写入 App Group 中的 `l3-client.json`；未通过校验的输入绝不会覆盖现有文件。它也可以用相同的校验与原子写入方式导入 `trust-roots.pem`。不会导入凭据与私钥；令牌仍必须放置在 `secrets/` 下。导入不会启动隧道；请停止 VPN 并重启应用以加载新文件，并安装带 App Groups 与 Network Extensions 能力的配置描述文件。没有 App Group 容器时无法导入，应用与扩展都失败关闭。
 
 ## 根据 L3 OFFER 构建隧道计划
 
@@ -51,7 +51,7 @@ dotnet build src/Lingran.Mobile.iOS/Lingran.Mobile.iOS.csproj -c Release -p:Runt
 ## 限制
 
 - 打包限制：模拟器应用未签名，不交付签名 IPA、TestFlight 或 App Store 包。真实设备使用需要你的 Apple Developer 团队注册匹配的 App ID、App Groups 与 Network Extensions 能力，创建配置描述文件并签名归档。
-- 配置通过 App Group 容器手工交付。没有应用内导入、设置或校验界面，没有二维码/配置引导，没有 Keychain 支持的密钥存储，也不包含内置凭据。
+- 配置可通过上文的应用内导入或手工写入 App Group 容器交付。没有二维码/配置引导，没有 Keychain 支持的密钥存储，也不包含内置凭据；替换文件后请重启应用。
 - 未实现自动路径变化监控与自动 reassert 触发；reassert 只通过 `ReassertAsync` 与提供者 `reassert` 消息暴露。
 - 不提供 DNS 代理。Full 捕获使用失败关闭的占位地址，split 捕获继续使用系统 DNS。仅 IPv6 的 OFFER 会在 CONFIRM 前被拒绝，split IPv6 路由需要 IPv6 租约。
 - 模拟器构建未签名；设备签名、配置描述文件与 App Group 容器由操作者提供。并行的 Android 客户端见 [Android 客户端](android-client.md)。

@@ -112,11 +112,77 @@
                             <Button Classes="accent" Margin="0,0,8,6" Content="{Binding VpnStartText}" Click="OnStartVpnClick" />
                             <Button Margin="0,0,8,6" Content="{Binding VpnStopText}" Click="OnStopVpnClick" />
                         </WrapPanel>
-                        <TextBlock Classes="caption" Text="{Binding VpnNote}" TextWrapping="Wrap" />
+                       <TextBlock Classes="caption" Text="{Binding VpnNote}" TextWrapping="Wrap" />
+                   </StackPanel>
+               </Border>
+                <Border Classes="card" AutomationProperties.AutomationId="mobile.import.card">
+                    <StackPanel Spacing="8">
+                        <TextBlock Classes="sectionTitle" Text="{Binding Import.ImportTitle}" />
+                        <TextBlock Classes="caption" Text="{Binding Import.Note}" TextWrapping="Wrap" />
+                        <TextBlock Classes="caption" Text="{Binding Import.DestinationText}" TextWrapping="Wrap" />
+                        <TextBlock FontWeight="SemiBold" Text="{Binding Import.ConfigHeading}" Margin="0,4,0,0" />
+                        <TextBlock Classes="caption" Text="{Binding Import.InputLabel}" />
+                        <TextBox Text="{Binding Import.ImportText, Mode=TwoWay}"
+                                 AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap"
+                                 MinHeight="140" MaxHeight="240"
+                                 PlaceholderText="{Binding Import.Placeholder}"
+                                 AutomationProperties.AutomationId="mobile.import.editor"
+                                 AutomationProperties.Name="{Binding Import.InputLabel}"
+                                 AutomationProperties.HelpText="{Binding Import.Note}" />
+                        <WrapPanel>
+                            <Button Margin="0,0,8,6" Content="{Binding Import.PickFileText}" Click="OnPickConfigFileClick" />
+                            <Button Margin="0,0,8,6" Content="{Binding Import.PasteText}" Click="OnPasteConfigClick" />
+                        </WrapPanel>
+                        <Border Margin="0,2,0,0" Padding="10" CornerRadius="8"
+                                Background="{DynamicResource SystemControlBackgroundBaseLowBrush}"
+                                IsVisible="{Binding Import.HasConfigPreview}">
+                            <StackPanel Spacing="4">
+                                <TextBlock FontWeight="SemiBold" Text="{Binding Import.ConfigPreviewTitle}" TextWrapping="Wrap" />
+                                <ItemsControl ItemsSource="{Binding Import.ConfigDiagnosticLines}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="x:String">
+                                            <TextBlock Classes="caption" Text="{Binding}" TextWrapping="Wrap" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                        <Button Classes="accent" HorizontalAlignment="Left" Content="{Binding Import.ConfirmText}"
+                                IsEnabled="{Binding Import.ConfirmEnabled}" Click="OnConfirmImportClick" />
+                        <Border Classes="errorCard" IsVisible="{Binding Import.HasErrorStatus}">
+                            <TextBlock Text="{Binding Import.StatusText}" TextWrapping="Wrap" />
+                        </Border>
+                        <Border Margin="0,2,0,0" Padding="10" CornerRadius="8"
+                                Background="{DynamicResource SystemControlBackgroundBaseLowBrush}"
+                                IsVisible="{Binding Import.HasSuccessStatus}">
+                            <TextBlock Text="{Binding Import.StatusText}" TextWrapping="Wrap" />
+                        </Border>
+                        <TextBlock FontWeight="SemiBold" Text="{Binding Import.TrustTitle}" Margin="0,8,0,0" />
+                        <TextBlock Classes="caption" Text="{Binding Import.TrustNote}" TextWrapping="Wrap" />
+                        <TextBlock Classes="caption" Text="{Binding Import.TrustDestinationText}" TextWrapping="Wrap" />
+                        <WrapPanel>
+                            <Button Margin="0,0,8,6" Content="{Binding Import.TrustPickText}" Click="OnPickTrustRootsClick" />
+                            <Button Margin="0,0,8,6" Content="{Binding Import.TrustConfirmText}"
+                                    IsEnabled="{Binding Import.CanConfirmTrustRoots}" Click="OnConfirmTrustRootsClick" />
+                        </WrapPanel>
+                        <Border Margin="0,2,0,0" Padding="10" CornerRadius="8"
+                                Background="{DynamicResource SystemControlBackgroundBaseLowBrush}"
+                                IsVisible="{Binding Import.HasTrustPreview}">
+                            <StackPanel Spacing="4">
+                                <TextBlock FontWeight="SemiBold" Text="{Binding Import.TrustPreviewTitle}" TextWrapping="Wrap" />
+                                <ItemsControl ItemsSource="{Binding Import.TrustDiagnosticLines}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="x:String">
+                                            <TextBlock Classes="caption" Text="{Binding}" TextWrapping="Wrap" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </Border>
-            </StackPanel>
-        </ScrollViewer>
+           </StackPanel>
+       </ScrollViewer>
 
         <Border Grid.Row="3" Padding="16,10" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,1,0,0" Background="{DynamicResource SystemControlBackgroundAltHighBrush}">
             <StackPanel Spacing="6">

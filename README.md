@@ -27,7 +27,7 @@ Lingran is a C# L3 proxy built for high-loss and unstable links. Applications us
 | **Windows TUN** | Explicit foreground opt-in for numeric IPv4 TCP capture through Wintun 0.14.1 with elevation. Requires the `tun` section and `run --tun-adapter ... --tun-state-dir ...`. See [Windows TUN](docs/en/windows-tun.md). |
 | **Loopback proxy, DNS and policy** | HTTP CONNECT and SOCKS5 CONNECT on loopback; in-process DNS over UDP, TCP, DoH and DoT; ordered first-match policy, pools, protection floor and 16 embedded rule sets with GitHub feed updates. TCP exits only; SOCKS5 UDP ASSOCIATE fails closed. See [Client](docs/en/client.md). |
 | **Exit server** | HTTPS cover site (welcome, static or reverse mirror), manual PEM/PFX, self-signed or host-owned ACME certificates, bearer token issue/list/revoke/rotate, numeric TCP/UDP allowlists, foreground `serve` and optional `service` management commands. See [Server](docs/en/server.md). |
-| **Desktop and mobile** | Fluent 2 desktop app on the same client runtime; Android and iOS L3 clients configured through shared client JSON (`files/l3/` on Android, App Group on iOS) and packaged separately. See [Android](docs/en/android-client.md) and [iOS](docs/en/ios-client.md). |
+| **Desktop and mobile** | Fluent 2 desktop app on the same client runtime; Android and iOS QUIC-L3 clients load shared client JSON (`files/l3/` on Android, App Group on iOS) and can import configuration JSON and trust roots in the app. See [Android](docs/en/android-client.md) and [iOS](docs/en/ios-client.md). |
 
 ## Quick start
 
@@ -84,7 +84,7 @@ python packaging/release/smoke.py --bundle artifacts/release/lingran-1.0.0-linux
 ## Known limitations
 
 - StreamCoreV1, T1 and HTTP/3 cover carry TCP exits only; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3/1 carries IPv4/IPv6 raw IP and is a separate explicit mode.
-- Desktop and mobile apps do not provide configuration import UI; Android and iOS clients load their shared client JSON from app-private storage. Android packages are debug-signed and the iOS simulator package is unsigned; no store-signed mobile release or IPA is provided.
+- Desktop and mobile apps provide in-app configuration import from a JSON file or clipboard. Android and iOS clients load their shared client JSON from app-private or App Group storage. Android packages are debug-signed and the iOS simulator package is unsigned; no store-signed mobile release or IPA is provided.
 - Custom DNS and Fake-IP do not run inside TUN or L3 capture modes; an OS-wide kill switch, system DNS takeover and traffic/speed measurement are not provided.
 - Windows TUN and the Windows L3 gateway require operator-provided runtime components (`wintun.dll`/WinDivert 2.2.2) and elevation; WinDivert is not bundled with desktop archives.
 - FastTCP raw and `lossyWan`, T1 direct, HTTP/3 cover, Linux GSO/GRO and Windows TUN are explicit opt-ins and are not part of the default configuration.

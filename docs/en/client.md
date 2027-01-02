@@ -12,6 +12,15 @@
 - Credentials use references, never raw tokens in the document.
 - Validation is static unless noted. Restart the client after editing the configuration.
 
+## Importing configuration in the desktop app
+
+The Settings page has an **Import configuration** section in addition to the manual JSON editor:
+
+- **Choose JSON file…** opens the system file picker for a `.json` file; **Paste from clipboard** reads text from the system clipboard. Input is limited to 262,144 bytes of strict UTF-8 and is read locally.
+- The existing client parser validates the document before any change: unknown fields, malformed JSON, invalid references and other schema errors appear as diagnostics in the import preview, and rejected input never replaces the editor content.
+- Credentials must remain references; raw tokens and private keys are not accepted into the configuration JSON. Importing replaces the editor content only and writes nothing to disk. Trust roots are not imported here and remain under the explicit runtime options.
+- **Replace editor with this configuration** replaces the editor content with the validated text and validates it again automatically. **Discard preview** leaves the editor unchanged. You can still edit the JSON manually and load it into the runtime with the usual controls.
+
 ## Default client configuration
 
 Omitting `quicStream` selects `streamCoreV1` with `tcpFallback` defaulting to `true`, so the node endpoint host and numeric port are used for StreamCoreV1 UDP and same-port T1 fallback. Adjust paths and the endpoint to your server, and pass explicit PEM trust roots.
@@ -243,7 +252,7 @@ The report lists decisions, selector results and rule explanations. It assumes s
 - LAN sharing: `lanShare.enabled` is rejected.
 - Fake-IP on the CLI: the schema field exists but is rejected.
 - A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; TUN, L3 and system-proxy modes are explicit opt-ins.
-- Relay hops are not implemented. Mobile clients are configured from app-private files; see [Android client](android-client.md) and [iOS client](ios-client.md).
+- Relay hops are not implemented. Mobile clients load configuration from app-private storage or the iOS App Group and provide in-app import from a JSON file or clipboard; see [Android client](android-client.md) and [iOS client](ios-client.md).
 - Windows/macOS full-tunnel L3 and Windows client-to-Windows L3 have platform limitations; see [QUIC-L3/1 host](l3-host.md).
 
 ---
