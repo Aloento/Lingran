@@ -50,6 +50,9 @@ public sealed class WinDivertCaptureProbeTests
             DllPath = dllDirectory,
             Filter = filter,
             Layer = WinDivertAddress.LayerNetwork,
+            // WINDIVERT_FLAG_SNIFF (1): copy packets to this probe without diverting/dropping them, so the
+            // kernel UDP socket still receives the datagrams and the probe can verify both sides.
+            Flags = 1UL,
             ValidateOfficialSupply = true,
             QueueCapacity = 256,
         });

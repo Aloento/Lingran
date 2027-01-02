@@ -42,8 +42,8 @@ attempts UAC or system prompts; this must run in a terminal that is already elev
 ```powershell
 $env:LINGRAN_FASTTCP_WINDIVERT_PROBE = '1'
 $env:LINGRAN_FASTTCP_WINDIVERT_DLL_DIR = 'C:\path\to\official\WinDivert-2.2.2-Windows'
-$env:LINGRAN_FASTTCP_WINDIVERT_EVIDENCE = 'C:\Codes\Lingran-wt\quality-fallback\artifacts\quality-fallback\windivert-capture.json'
-& 'C:\Users\Aloento\.dotnet\dotnet.exe' test 'C:\Codes\Lingran-wt\quality-fallback\tests\Lingran.FastTcp.Tests\Lingran.FastTcp.Tests.csproj' -c Release --nologo --filter 'FullyQualifiedName~WinDivertCaptureProbeTests' --logger 'console;verbosity=normal'
+$env:LINGRAN_FASTTCP_WINDIVERT_EVIDENCE = '<worktree>\artifacts\quality-fallback\windivert-capture.json'
+dotnet test '<worktree>\tests\Lingran.FastTcp.Tests\Lingran.FastTcp.Tests.csproj' -c Release --nologo --filter 'FullyQualifiedName~WinDivertCaptureProbeTests' --logger 'console;verbosity=normal'
 ```
 
 Expected: 1 passed. The JSON evidence at `artifacts/quality-fallback/windivert-capture.json` (or the path
