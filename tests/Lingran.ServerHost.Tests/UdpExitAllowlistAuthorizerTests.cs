@@ -5,7 +5,7 @@ using Lingran.Exit;
 
 namespace Lingran.ServerHost.Tests;
 
-public sealed class IcmpExitAllowlistAuthorizerTests
+public sealed class UdpExitAllowlistAuthorizerTests
 {
     private static ExitAllowRuleConfig Rule(string cidr, params int[] ports) => new()
     {
@@ -16,7 +16,7 @@ public sealed class IcmpExitAllowlistAuthorizerTests
     [Fact]
     public async Task Authorizes_only_destinations_inside_configured_prefixes()
     {
-        var authorizer = new IcmpExitAllowlistAuthorizer([Rule("1.1.1.0/24", 443), Rule("2606:4700:4700::/48", 53)]);
+        var authorizer = new UdpExitAllowlistAuthorizer([Rule("1.1.1.0/24", 443), Rule("2606:4700:4700::/48", 53)]);
         Assert.True(authorizer.IsAllowed(IPAddress.Parse("1.1.1.1")));
         Assert.True(authorizer.IsAllowed(IPAddress.Parse("1.1.1.254")));
         Assert.False(authorizer.IsAllowed(IPAddress.Parse("1.1.2.1")));
@@ -29,7 +29,7 @@ public sealed class IcmpExitAllowlistAuthorizerTests
     [Fact]
     public void Empty_allowlist_denies_every_destination()
     {
-        var authorizer = new IcmpExitAllowlistAuthorizer([]);
+        var authorizer = new UdpExitAllowlistAuthorizer([]);
         Assert.False(authorizer.IsAllowed(IPAddress.Parse("1.1.1.1")));
     }
 
@@ -41,6 +41,6 @@ public sealed class IcmpExitAllowlistAuthorizerTests
     [InlineData("not-a-prefix/24")]
     public void Invalid_prefixes_are_rejected(string cidr)
     {
-        Assert.Throws<ArgumentException>(() => new IcmpExitAllowlistAuthorizer([Rule(cidr, 443)]));
+        Assert.Throws<ArgumentException>(() => new UdpExitAllowlistAuthorizer([Rule(cidr, 443)]));
     }
 }
