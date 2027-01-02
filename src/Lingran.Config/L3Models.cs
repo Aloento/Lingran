@@ -135,7 +135,7 @@ public sealed record ServerL3Config
     public int TtlSeconds { get; init; } = 60;
     public string? IpCommandPath { get; init; }
     public string? NftCommandPath { get; init; }
-    /// <summary>Windows WinDivert gateway: absolute directory holding the operator-supplied pinned WinDivert 2.2.2 x64 binaries (required on Windows; fail-closed when absent).</summary>
+    /// <summary>Windows WinDivert gateway: absolute directory holding the pinned WinDivert 2.2.2 x64 binaries (required on Windows; the Windows archive stages them in its server directory and validation fails closed when absent or mismatched).</summary>
     public string? WinDivertDllDirectory { get; init; }
     /// <summary>Windows gateway: optional explicit external NAT IPv4 address on the egress interface (null = first usable egress address).</summary>
     public string? WinDivertExternalIpv4 { get; init; }

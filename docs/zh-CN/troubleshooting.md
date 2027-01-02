@@ -64,9 +64,9 @@ Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-
 | :--- | :--- |
 | `cli.l3_config_required` / `cli.l3_opt_in_required` | `l3` 配置段与参数必须一致。为 `check-config` 与 `run` 传入 `--l3 --l3-state-dir <absolute-directory>`；`run` 还需要 `--trust-root`。 |
 | `host.l3_tls12_conflict` | 配置 `l3` 时移除 `--tls12-compatibility`。 |
-| `host.l3_platform_unsupported` | 服务端 L3 仅支持 Linux、macOS 14+ 与带 WinDivert 目录的 Windows。检查平台与必填字段。 |
+| `host.l3_platform_unsupported` | 服务端 L3 仅支持 Linux、macOS 14+ 与带 WinDivert 目录的 Windows（Windows 归档在 `server/` 中提供该目录）。检查平台与必填字段。 |
 | `l3.rollback_failed` / `l3.recovery_failed` | 停止并先解决报告中的 TUN/路由/日志事务，再重新启动。不要删除活动状态目录。 |
-| Windows 服务端 L3 预检失败 | 提供包含 WinDivert 2.2.2 的绝对 `l3.winDivertDllDirectory`。`serve` 会校验固定的 DLL/SYS 摘要与 Authenticode；`check-config` 只检查语法。WinDivert 不是 WFP 内核 NAT，且由操作者提供。 |
+| Windows 服务端 L3 预检失败 | 将 `l3.winDivertDllDirectory` 设为包含固定 WinDivert 2.2.2 文件的绝对目录（Windows 归档已在 `server/` 中提供）。`serve` 会校验固定的 DLL/SYS 摘要与 Authenticode；`check-config` 只检查语法。WinDivert 不是 WFP 内核 NAT。 |
 | 单机无法通过 L3 或全隧道未验证 | 阅读 [QUIC-L3/1 宿主](l3-host.md)中的平台要求。不要让 L3 使用 `tun` 参数。 |
 
 ## 获取更多信息

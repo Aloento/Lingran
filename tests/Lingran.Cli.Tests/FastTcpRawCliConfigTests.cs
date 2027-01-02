@@ -62,7 +62,7 @@ public sealed class FastTcpRawCliConfigTests
     }
 
     [Fact]
-    public async Task Check_secrets_rejects_raw_device_config_for_the_wrong_platform_before_opening_it()
+    public async Task Check_secrets_rejects_unusable_raw_device_config_before_opening_it()
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return;
         using var directory = new CliTempDirectory();
@@ -77,7 +77,9 @@ public sealed class FastTcpRawCliConfigTests
         raw.Remove("winDivertFilter");
         if (OperatingSystem.IsWindows())
         {
-            raw["linuxTunInterface"] = "tun0";
+            // A wildcard local address cannot derive a narrow client WinDivert filter; composition must reject it
+            // before any native supply or device is opened.
+            raw["localAddress"] = "0.0.0.0";
         }
         else
         {
@@ -93,6 +95,30 @@ public sealed class FastTcpRawCliConfigTests
         Assert.DoesNotContain("composition: accepted", result.StandardOutput);
         Assert.DoesNotContain(token, result.AllOutput);
         Assert.DoesNotContain(admissionKey, result.AllOutput);
+    }
+
+    [Fact]
+    public async Task Check_secrets_accepts_windows_bundled_windivert_defaults_without_opening_device()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var directory = new CliTempDirectory();
+        string token = ClientHostTestData.CreateSyntheticToken();
+        string admissionKey = Convert.ToBase64String(Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray());
+        using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
+        using var keyEnv = new CliEnvironmentScope(RawKeyEnv, admissionKey);
+        JsonObject document = Document();
+        JsonObject raw = document["quicStream"]!["fastTcpRaw"]!.AsObject();
+        raw.Remove("linuxTunInterface");
+        raw.Remove("winDivertDllPath");
+        raw.Remove("winDivertFilter");
+        string path = directory.WriteConfig(document);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
+        CliHarnessResult result = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(string.Empty, result.StandardError);
+        Assert.Contains("secrets: resolved", result.StandardOutput);
+        Assert.Contains("composition: accepted", result.StandardOutput);
     }
 
     [Fact]

@@ -14,7 +14,7 @@ It is a portable archive, not a signed installer or operating-system package. Op
 - `licenses/` - AGPL-3.0-only license, third-party notices and native provenance.
 - `manifest.json`, `sbom.cdx.json`, `SHA256SUMS` - inventory, CycloneDX SBOM and checksums.
 - `smoke.py` - portable verification and local loopback smoke script (Python 3.10 or later).
-- Optional transports are explicit opt-in choices: FastTCP raw packets through `quicStream.fastTcpRaw` (with a separate raw port or the three-tier StreamCoreV1 to FastTCP to T1 chain), the lossy-WAN profile `lossyWan`, QUIC-L3 mode and Windows TUN. They require additional configuration or privileges described below and in the repository documentation. The packaged configuration templates keep the default `streamCoreV1` profile with `tcpFallback: true` and contain no `fastTcpRaw` block.
+- Optional transports are explicit opt-in choices: FastTCP raw packets through `quicStream.fastTcpRaw` (with a separate raw port or the three-tier StreamCore to FastTCP to TLS-TCP chain), the lossy-WAN profile `lossyWan`, QUIC-L3 mode and Windows TUN. They require additional configuration or privileges described below and in the repository documentation. The packaged configuration templates keep the default `streamCoreV1` profile with `tcpFallback: true` and contain no `fastTcpRaw` block.
 {{EXTRA_TOOL}}
 ## Verify before running
 
@@ -52,8 +52,8 @@ The bundled server template uses absolute paths under `{{SERVER_ROOT}}`: the cer
 
 {{PLATFORM_NOTES}}
 
-Nothing is installed automatically by this archive: no service is registered or started and no TUN adapter, firewall rule, OS proxy change or DNS change is applied. The optional `ServerHost service` commands must be run explicitly (see `service/README.md`); smoke only checks help output and static documentation. Windows TUN is opt-in and requires an elevated terminal and the `wintun.dll` staged beside the Windows apps. Linux network tuning requires root plus explicit consent. QUIC-L3 client and server modes are explicit opt-ins with separate requirements. Full user documentation is in the Lingran repository under `docs/` (English and 简体中文), covering certificates, tokens, configuration and troubleshooting.
+Nothing is installed automatically by this archive: no service is registered or started and no TUN adapter, firewall rule, OS proxy change or DNS change is applied. The optional `ServerHost service` commands must be run explicitly (see `service/README.md`); smoke only checks help output and static documentation. Windows TUN, raw FastTCP and the Windows L3 gateway are explicit opt-ins; Windows archives stage `wintun.dll`, `WinDivert.dll` and `WinDivert64.sys` beside each app, and loading a kernel driver requires an elevated terminal. Linux network tuning requires root plus explicit consent. QUIC-L3 client and server modes are explicit opt-ins with separate requirements. Full user documentation is in the Lingran repository under `docs/` (English and 简体中文), covering certificates, tokens, configuration and troubleshooting.
 
 ## License and provenance
 
-Lingran is licensed under AGPL-3.0-only. See `licenses/Lingran-LICENSE.txt` and `licenses/THIRD-PARTY-NOTICES.md`; native MsQuic/OpenSSL and Wintun notices are in `licenses/`.
+Lingran is licensed under AGPL-3.0-only. See `licenses/Lingran-LICENSE.txt` and `licenses/THIRD-PARTY-NOTICES.md`; native MsQuic/OpenSSL, Wintun and WinDivert license, notice and provenance files are in `licenses/` (Windows archives include `WinDivert-LICENSE.txt`, `WinDivert-NOTICE.txt`, `WinDivert-PROVENANCE.txt` and `WinDivert-SHA256SUMS`).

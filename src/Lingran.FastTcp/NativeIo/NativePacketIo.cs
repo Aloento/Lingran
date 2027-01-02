@@ -5,7 +5,7 @@ namespace Lingran.FastTcp.NativeIo;
 /// <summary>
 /// Capability flags for a native packet provider. The FastTCP native-I/O providers are L3 IP packet providers
 /// (Linux TUN and WinDivert network layer); TUN requires root/CAP_NET_ADMIN, WinDivert requires an elevated
-/// Administrator token and an operator-supplied official WinDivert installation.
+/// Administrator token and the bundled or a configured official WinDivert installation.
 /// </summary>
 [Flags]
 public enum NativePacketProviderCapabilities

@@ -1,0 +1,22 @@
+WinDivert for win-x64
+=====================
+Project: https://github.com/basil00/WinDivert
+Release: 2.2.2 (WinDivert-2.2.2-A)
+Distribution archive: https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip
+Distribution archive bytes: 405137
+Distribution archive SHA-256: 63CB41763BB4B20F600B6DE04E991A9C2BE73279E317D4D82F237B150C5F3F15
+Archive members used:
+  x64/WinDivert.dll -> WinDivert.dll (47616 bytes, copied verbatim)
+  x64/WinDivert64.sys -> WinDivert64.sys (94144 bytes, copied verbatim)
+  LICENSE -> LICENSE.txt (61349 bytes, copied verbatim; contains LGPLv3, GPLv3 and GPLv2)
+File SHA-256:
+  WinDivert.dll C1E060EE19444A259B2162F8AF0F3FE8C4428A1C6F694DCE20DE194AC8D7D9A2
+  WinDivert64.sys 8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2
+  LICENSE.txt 14A0CB5214D536E4FDAE6AA3F5696F981EEDA106CD026E9794BBA489EE79D628
+PE machine: 0x8664 (AMD64) for WinDivert.dll, WinDivert64.sys
+Authenticode: WinDivert64.sys Valid (signer CN=成都密思听科技有限公司, O=成都密思听科技有限公司, S=四川省, C=CN, SERIALNUMBER=91510107MA7E8Y2876); WinDivert.dll NotSigned
+License: WinDivert is dual-licensed under LGPL-3.0-only OR GPL-2.0-only. Lingran selects LGPL-3.0-only. The verbatim upstream LICENSE.txt is bundled as licenses/WinDivert-LICENSE.txt; NOTICE.txt records attribution and the source offer.
+Deployment: Lingran publishes these unmodified files beside each Windows x64 application executable (cli/, server/, desktop/). WinDivert.dll loads WinDivert64.sys from the same directory; no separate installer is required. The library is used only as a dynamically loaded native library.
+Source availability: the unmodified corresponding source is published upstream at https://github.com/basil00/WinDivert/tree/v2.2.2 (tag v2.2.2, commit 1789526ecfb9ff5397c94f9f54c1a3dc2fb60440). Written offer: for at least three years from distribution, the distributor will provide the corresponding source of the unmodified WinDivert 2.2.2 library on request through the repository or release channel from which this archive was obtained.
+Modifications: none.
+Verification: packaging/release/build.py verifies the pinned file sizes and SHA-256 digests before staging; packaging/release/smoke.py and the runtime WinDivertSupply gate re-check the staged files, and WinDivertSupply validates the driver Authenticode signature before loading.

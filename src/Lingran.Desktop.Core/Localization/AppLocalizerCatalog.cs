@@ -602,7 +602,7 @@ public static class AppLocalizerCatalog
         ["settings.carrier.raw.winDivertFilter.label"] = new("WinDivert filter (winDivertFilter)", "WinDivert 过滤器（winDivertFilter）"),
         ["settings.carrier.raw.winDivertFilter.help"] = new("Explicit WinDivert network-layer filter. Must be set together with winDivertDllPath.", "显式 WinDivert 网络层过滤器。必须与 winDivertDllPath 同时设置。"),
         ["settings.carrier.raw.validateOfficialWinDivertSupply.label"] = new("Validate official WinDivert supply", "校验官方 WinDivert 供给"),
-        ["settings.carrier.raw.validateOfficialWinDivertSupply.help"] = new("Validates the operator-supplied WinDivert 2.2.2 hashes and driver signature before loading. Default on.", "加载前校验操作者提供的 WinDivert 2.2.2 哈希与驱动签名。默认开启。"),
+        ["settings.carrier.raw.validateOfficialWinDivertSupply.help"] = new("Validates the bundled or configured WinDivert 2.2.2 hashes and driver signature before loading. Default on.", "加载前校验随包或已配置的 WinDivert 2.2.2 哈希与驱动签名。默认开启。"),
         ["settings.carrier.raw.winDivertQueueCapacity.label"] = new("WinDivert queue capacity (winDivertQueueCapacity)", "WinDivert 队列容量（winDivertQueueCapacity）"),
         ["settings.carrier.raw.winDivertQueueCapacity.help"] = new("Receive queue capacity, 1..65536. Default 1024.", "接收队列容量，1..65536。默认 1024。"),
         ["settings.carrier.raw.receiveBatchSize.label"] = new("Receive batch size (receiveBatchSize)", "接收批大小（receiveBatchSize）"),

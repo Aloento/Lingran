@@ -40,7 +40,7 @@ T1 是在真实 TCP 连接上使用 TLS 1.3 的载体，强制使用标准 HTTPS
 
 Raw FastTCP 是 `quicStream.fastTcpRaw` 下的显式 opt-in，默认关闭。它不是 `quicStream.profile`。客户端需配置 `fastTcpRaw` 块，包含独立的 `serverPort` 与准入密钥环境变量；服务端使用 `--fasttcp-raw-port`（或 `fastTcpRaw.Port`）。在 `fastTcpFallback: true` 且启用 `tcpFallback` 时，新流使用三级链 StreamCoreV1 → FastTCP → T1；`fastTcpFallback: false` 关闭中间层。未启用 `fastTcpFallback` 时，raw-only 模式要求 `tcpFallback: false`。
 
-FastTCP 需要 Linux TUN 与 CAP_NET_ADMIN，或 Windows 上操作者提供的 WinDivert 2.2.2 驱动。`protocolProfile: lossyWan`（服务端 `--fasttcp-raw-protocol-profile lossy-wan`）是进一步的两端 opt-in，选择 BBR 与弱网调优配置。
+FastTCP 需要 Linux TUN 与 CAP_NET_ADMIN，或 Windows 上的 WinDivert 2.2.2 驱动（Windows x64 归档已随包提供，可用显式目录覆盖）。`protocolProfile: lossyWan`（服务端 `--fasttcp-raw-protocol-profile lossy-wan`）是进一步的两端 opt-in，选择 BBR 与弱网调优配置。
 
 ## QUIC-L3/1 原始 IP 隧道
 
@@ -54,4 +54,4 @@ TLS-TCP（包括 StreamCore 回退）宣告并要求标准 HTTPS ALPN `h2`；UDP
 
 - StreamCoreV1、T1、http3Exit 与 FastTCP raw 仅支持 TCP 出口；SOCKS5 UDP ASSOCIATE 失败关闭。QUIC-L3/1 在其独立显式模式中承载 IPv4/IPv6 原始 IP。
 - 没有直连回退、开放中继、出口侧 DNS 解析、QUIC DATAGRAM 出口、0-RTT、HTTP/2 回退或 WebTransport。流量与速度计数仅覆盖经桌面运行时回环入口转发的 TCP 载荷（见[桌面流量统计](client.md#桌面流量统计)）；CLI、TUN、L3 与移动端宿主不报告这些计数。
-- FastTCP raw、Windows TUN、Linux GSO/GRO 与 L3 需要显式配置，并在所述场景下由操作者提供驱动或权限。
+- FastTCP raw、Windows TUN、Linux GSO/GRO 与 L3 需要显式配置，并在所述场景下需要提升权限；Windows x64 归档已随包提供所需的 Wintun 与 WinDivert 驱动，Linux 功能依赖操作系统能力。

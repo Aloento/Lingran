@@ -30,9 +30,9 @@ Lingran is a full-featured C# L3 proxy optimized for high-loss and unstable netw
 | **StreamCoreV1 + T1 fallback** (default) | You want UDP primary transport with TCP fallback for new flows | Both sides `quicStream.profile: streamCoreV1` (also the default when omitted), the same UDP/TCP bind IP and port, trust roots, and a port outside the HTTPS cover listener. `tcpFallback` defaults to `true`. [Details](protocols.md#streamcorev1-and-t1-fallback) |
 | **T1/TLS-TCP only** | You need TCP-only operation or explicit diagnosis without UDP | Both sides `quicStream.profile: tlsTcpV1`; TCP exits only, kernel TCP congestion control, trust roots required. [Details](protocols.md#tls-13-and-t1tls-tcp) |
 | **HTTP/3 cover** | Exits should share a public HTTP/3-capable cover port | Both sides `quicStream.profile: http3Exit`; server `quicStream` port must match a cover listener. Optional client `lookProfile: u2Look`; TCP exits only. [Details](protocols.md#http3-cover-profile) |
-| **FastTCP raw** | You want the opt-in raw-packet carrier, alone or as the middle tier | Client and server `quicStream.fastTcpRaw` with a distinct raw server port; `fastTcpFallback: true` enables StreamCoreV1 → FastTCP → T1. Needs Linux TUN or operator-supplied WinDivert. [Details](protocols.md#fasttcp-raw-carrier) |
+| **FastTCP raw** | You want the opt-in raw-packet carrier, alone or as the middle tier | Client and server `quicStream.fastTcpRaw` with a distinct raw server port; `fastTcpFallback: true` enables StreamCore → FastTCP → TLS-TCP. Needs Linux TUN or WinDivert (bundled with Windows x64 archives). [Details](protocols.md#fasttcp-raw-carrier) |
 | **QUIC-L3/1 raw IP** | You need an IPv4/IPv6 TUN tunnel with forwarding, NAT and ICMP | Server `l3` section instead of `quicStream`; client `l3` section plus `run --l3 --l3-state-dir <dir>` and `--trust-root`. [Details](l3-host.md) |
-| **Windows TUN** | You need foreground numeric IPv4 TCP capture on Windows | `tun` section plus `run --tun-adapter ... --tun-state-dir ...`, Wintun 0.14.1 and elevation. [Details](windows-tun.md) |
+| **Windows TUN** | You need foreground numeric IPv4 TCP capture on Windows | `tun` section plus `run --tun-adapter ... --tun-state-dir ...`, Wintun 0.14.1 (bundled with Windows x64 archives) and elevation. [Details](windows-tun.md) |
 
 ## Reference and legal
 

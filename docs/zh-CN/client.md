@@ -210,7 +210,7 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 
 `tlsTcpV1` 是仅 TCP 出口的直接载体：真实 TCP + TLS 1.3，标准 HTTPS ALPN `h2`，TLS 内 TS1Q bearer 准入与长度分帧的信用窗口流多路复用。它需要显式 `--trust-root` 锚点、HTTPS 端点与严格的 `serverName` 校验；Windows 10 使用 C# 便携 TLS 1.3 后端。默认每流 4 MiB 窗口与 64 个并发流；它拒绝 HTTP/3 cover 共绑与 QUIC 专用调优。见[协议与模式](protocols.md)。
 
-**FastTCP raw opt-in。** `quicStream.fastTcpRaw` 增加默认关闭的 raw FastTCP。它需要独立的服务 `serverPort`（匹配服务端的 `--fasttcp-raw-port`）、指向准入密钥环境变量的 `admissionKeyEnv`，以及 Linux TUN/CAP_NET_ADMIN 或操作者提供的 WinDivert 目录。配合 `fastTcpFallback: true` 与启用的 `tcpFallback`，新流依次尝试 StreamCoreV1 → FastTCP → T1；raw-only 模式要求 `tcpFallback: false`。`protocolProfile: lossyWan` 是进一步的两端选项。默认配置仍是两级 StreamCoreV1 → T1 路径。
+**FastTCP raw opt-in。** `quicStream.fastTcpRaw` 增加默认关闭的 raw FastTCP。它需要独立的服务 `serverPort`（匹配服务端的 `--fasttcp-raw-port`）、指向准入密钥环境变量的 `admissionKeyEnv`，以及 Linux TUN/CAP_NET_ADMIN 或 WinDivert。Windows x64 归档在 CLI 旁包含固定的 WinDivert 2.2.2 x64 DLL 与驱动；显式 `winDivertDllPath` 可覆盖该位置，省略 `winDivertFilter` 时会从 `localAddress`、`serverAddress` 与 `serverPort` 推导窄过滤器。配合 `fastTcpFallback: true` 与启用的 `tcpFallback`，新流依次尝试 StreamCore → FastTCP → TLS-TCP；raw-only 模式要求 `tcpFallback: false`。`protocolProfile: lossyWan` 是进一步的两端选项。默认配置仍是两级 StreamCore → TLS-TCP 路径。
 
 ## QUIC-L3/1 原始 IP opt-in
 
@@ -229,7 +229,7 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 
 ## Windows TUN opt-in
 
-schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝（`client_host.unsupported_capability`）。TUN 只在 Windows 上通过显式 `run --tun-adapter <name> --tun-state-dir <dir>` 参数运行，可选 `--tun-create` 与 `--tun-wintun-dll <file>`，需要 `includeIpv6: false` 的数值 IPv4 split 或 full 配置、Wintun 0.14.1 与提升权限。TUN 拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。它只承载数值 IPv4 TCP。见 [Windows TUN](windows-tun.md)。
+schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝（`client_host.unsupported_capability`）。TUN 只在 Windows 上通过显式 `run --tun-adapter <name> --tun-state-dir <dir>` 参数运行，可选 `--tun-create` 与 `--tun-wintun-dll <file>`，需要 `includeIpv6: false` 的数值 IPv4 split 或 full 配置、Wintun 0.14.1（Windows x64 归档已包含；`--tun-wintun-dll` 为可选覆盖）与提升权限。TUN 拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。它只承载数值 IPv4 TCP。见 [Windows TUN](windows-tun.md)。
 
 ```json
 "tun": {

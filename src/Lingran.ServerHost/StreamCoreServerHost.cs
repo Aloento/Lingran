@@ -330,8 +330,22 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                     bootstrapTokens: rawOptions.Authority);
                 ProtocolConfig rawProtocol = appearanceOptions.CreateSessionProtocolConfig(symbolBytes =>
                     BuildRawProtocolConfig(baseProtocol, rawOptions.MtuBytes, rawOptions.ProtocolProfile, symbolBytes));
+                FastTcpRawDeviceOptions rawDeviceOptions = rawOptions.Device;
+                if (OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(rawDeviceOptions.WinDivertFilter))
+                {
+                    try
+                    {
+                        rawDeviceOptions = rawDeviceOptions.WithWinDivertFilter(
+                            FastTcpRawWinDivertFilter.BuildServer(settings.BindAddress, rawPort));
+                    }
+                    catch (ArgumentException exception)
+                    {
+                        throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
+                            "The WinDivert filter could not be derived from quicStream.bind and the raw FastTCP port; set --fasttcp-raw-windivert-filter explicitly."), exception);
+                    }
+                }
                 IFastTcpPacketDevice rawDevice;
-                try { rawDevice = rawOptions.Device.Open(); }
+                try { rawDevice = rawDeviceOptions.Open(); }
                 catch (FastTcpRawDeviceException exception)
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawRuntimeUnavailable, "$.fastTcpRaw", exception.Message), exception);

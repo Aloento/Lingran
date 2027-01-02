@@ -8,7 +8,7 @@ Lingran ships as unsigned, self-contained portable archives for Windows x64, Lin
 
 | Target | Requirements |
 | :--- | :--- |
-| Windows x64 | Windows 10 or later, x64. Wintun 0.14.1 is staged in the archive for the opt-in Windows TUN mode; elevation is required for TUN. WinDivert for the Windows L3 gateway is not bundled and must be supplied by the operator. |
+| Windows x64 | Windows 10 or later, x64. The archive stages Wintun 0.14.1, WinDivert 2.2.2 (`WinDivert.dll` and `WinDivert64.sys`) and MsQuic 2.6.5 beside each app. Elevation (Administrator) is required for Windows TUN, raw FastTCP and the Windows L3 gateway; ordinary proxy use does not require elevation. |
 | Linux x64/arm64 | glibc-based distribution with system `libssl3t64` and `libnuma1` (Ubuntu 24.04 package names). Root is required only for privileged ports, TUN/L3 and Linux `network-tuning`. |
 | macOS x64/arm64 | macOS 13 or later for the MsQuic dylibs; macOS 14 or later for the native L3 gateway. |
 | Build host | .NET SDK **11.0.101** (pinned by `global.json`), Python **3.10+**, git and network access or a populated `tmp/native-supply-cache`. PowerShell 7 is optional. |
@@ -33,7 +33,16 @@ sbom.cdx.json             CycloneDX SBOM for the bundled NuGet packages
 SHA256SUMS                hashes for every payload file
 ```
 
-Windows x64 archives additionally contain `smoke.ps1`, a thin PowerShell wrapper that forwards to `smoke.py` and therefore also requires Python 3.10+. The Linux and macOS archives carry the pinned MsQuic libraries app-locally; Windows carries the pinned `msquic.dll` and `wintun.dll` files. `licenses/NuGet/INDEX.md` and `licenses/NuGet/<package-id>/<version>/` hold per-package license notices and SPDX texts.
+Windows x64 archives additionally contain `smoke.ps1`, a thin PowerShell wrapper that forwards to `smoke.py` and therefore also requires Python 3.10+. The Linux and macOS archives carry the pinned MsQuic libraries app-locally; Windows carries the pinned `msquic.dll`, `wintun.dll`, `WinDivert.dll` and `WinDivert64.sys` files in `cli/`, `server/` and `desktop/`, plus `licenses/WinDivert-LICENSE.txt`, `licenses/WinDivert-NOTICE.txt`, `licenses/WinDivert-PROVENANCE.txt` and `licenses/WinDivert-SHA256SUMS`. `licenses/NuGet/INDEX.md` and `licenses/NuGet/<package-id>/<version>/` hold per-package license notices and SPDX texts.
+
+### Why Wintun and WinDivert are both included
+
+Wintun and WinDivert serve different Windows data paths and cannot replace each other:
+
+- **Wintun 0.14.1** creates a TUN virtual network adapter used by the explicit Windows TUN mode and the Windows client/L3 tunnel adapters. It carries IP packets for a Wintun adapter and does not intercept arbitrary host traffic or provide NAT/forwarding filters.
+- **WinDivert 2.2.2** captures and re-injects packets below the Windows network stack without creating a network adapter. It backs the explicit raw FastTCP client/server carrier and the Windows L3 gateway/NAT engine.
+
+Windows x64 archives therefore ship both unmodified official distributions beside every app. Loading either kernel driver requires an elevated Administrator token; ordinary proxy use leaves both unloaded. WinDivert is dual-licensed `LGPL-3.0-only OR GPL-2.0-only`; Lingran selects `LGPL-3.0-only` and includes the verbatim upstream license texts (LGPLv3, GPLv3 and GPLv2), attribution notice, provenance, hashes and the upstream source/written-offer statement under `licenses/`. Wintun 0.14.1 remains under the Wintun Prebuilt Binaries License. This is the implemented license record, not a formal legal review.
 
 ## Verify the archive
 
@@ -83,7 +92,7 @@ These require an already built APK or unsigned simulator app from the correspond
 - **Service management:** `ServerHost service install|uninstall|status` can register the server with systemd, launchd or the Windows Service Control Manager; this requires elevation and does not happen during extraction. See [Server configuration](server.md).
 - **System proxy:** `lingran run` can apply an explicit system-proxy transaction with consent flags and journals; restore or recover with the commands in the [CLI reference](cli.md).
 - **Linux network tuning:** `lingran network-tuning apply|status|restore` changes only `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` maxima (up to 32 MiB) and requires root plus `--consent`.
-- **Raw FastTCP:** opt-in Linux TUN/CAP_NET_ADMIN or operator-supplied WinDivert 2.2.2, plus explicit `fastTcpRaw` configuration on both ends. Not enabled by default.
+- **Raw FastTCP:** opt-in Linux TUN/CAP_NET_ADMIN or WinDivert 2.2.2 on Windows (bundled with Windows x64 archives and verified at load; an explicit directory can override it), plus explicit `fastTcpRaw` configuration on both ends. Not enabled by default.
 
 ## Security and limits
 

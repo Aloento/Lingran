@@ -13,18 +13,18 @@
 
 ## 它是什么
 
-Lingran 是为高丢包、不稳定网络链路打造的 C# L3 代理。应用可以使用回环 HTTP 或 SOCKS5 代理，也可以显式启用原始 IP TUN 路径；客户端负责策略、池、规则集与可选的进程内 DNS，再把被允许的流量承载到出口服务器。默认数据面是 **基于 UDP 与 TLS 1.3 的 StreamCoreV1**，并在 UDP 不可用或失联时，为**新流**自动回退到同一端口的 **T1/TLS-TCP**。**QUIC-L3/1** 提供显式的原始 IP TUN 隧道，支持 IPv4/IPv6 转发、NAT 与 ICMP。服务器校验 bearer 令牌并执行数值目标允许列表；它不是开放中继，也没有直连回退。
+Lingran 是为高丢包、不稳定网络链路打造的 C# L3 代理。应用可以使用回环 HTTP 或 SOCKS5 代理，也可以显式启用原始 IP TUN 路径；客户端负责策略、池、规则集与可选的进程内 DNS，再把被允许的流量承载到出口服务器。默认数据面是 **基于 UDP 与 TLS 1.3 的 StreamCore**，并在 UDP 不可用或失联时，为**新流**自动回退到同一端口的 **TLS-TCP**。**QUIC-L3** 提供显式的原始 IP TUN 隧道，支持 IPv4/IPv6 转发、NAT 与 ICMP。服务器校验 bearer 令牌并执行数值目标允许列表；它不是开放中继，也没有直连回退。
 
 ## 功能
 
 | 功能 | 说明 |
 | :--- | :--- |
-| **QUIC-L3/1 原始 IP 隧道** | 显式 opt-in（`l3` 配置段加 `--l3 --l3-state-dir`）。使用 TLS 1.3、标准 ALPN `h3`、TS1Q 准入、动态租约与 full/split TUN 捕获。客户端支持 Linux、Windows 与 macOS；网关在 Linux 与 macOS 14+ 使用内核转发/NAT/ICMP，在 Windows 使用 WinDivert 2.2.2 网关（驱动由操作者提供）。见 [L3 宿主](docs/zh-CN/l3-host.md)。 |
-| **StreamCoreV1 + T1 回退** | 默认配置（`quicStream.profile: streamCoreV1`）。共享 UDP 监听器使用 TLS 1.3 与标准 ALPN `h3`，每个 TCP 流一个会话，速率控制支持 `fate`/`brutal`/`bbr`，并可显式启用 Linux GSO/GRO offload。UDP 启动失败或失联后，新流切换到同一 IP 与端口的 T1；已有流不迁移、不重放。 |
-| **T1/TLS-TCP** | 自动回退或显式 `tlsTcpV1`。真实 TCP 上的 TLS 1.3，标准 HTTPS ALPN `h2`，长度分帧与信用窗口多路复用；在没有平台 TLS 1.3 的环境使用纯 C# 便携 TLS 后端。见[协议](docs/zh-CN/protocols.md)。 |
-| **FastTCP raw 载体** | 显式 opt-in（`quicStream.fastTcpRaw`，默认关闭）。配合 `tcpFallback: false` 为 raw-only，或使用 `fastTcpFallback: true` 与独立 raw 服务端端口组成 StreamCoreV1 → FastTCP → T1 三级链。需要 Linux TUN/CAP_NET_ADMIN 或操作者提供的 WinDivert 驱动；`protocolProfile: lossyWan` 是进一步的两端选项。 |
+| **QUIC-L3 原始 IP 隧道** | 显式 opt-in（`l3` 配置段加 `--l3 --l3-state-dir`）。使用 TLS 1.3、标准 ALPN `h3`、TS1Q 准入、动态租约与 full/split TUN 捕获。客户端支持 Linux、Windows 与 macOS；网关在 Linux 与 macOS 14+ 使用内核转发/NAT/ICMP，在 Windows 使用 WinDivert 2.2.2 网关（Windows x64 归档已随包提供，也可显式配置目录）。见 [L3 宿主](docs/zh-CN/l3-host.md)。 |
+| **StreamCore + TLS-TCP 回退** | 默认配置（`quicStream.profile: streamCoreV1`）。共享 UDP 监听器使用 TLS 1.3 与标准 ALPN `h3`，每个 TCP 流一个会话，速率控制支持 `fate`/`brutal`/`bbr`，并可显式启用 Linux GSO/GRO offload。UDP 启动失败或失联后，新流切换到同一 IP 与端口的 TLS-TCP；已有流不迁移、不重放。 |
+| **TLS-TCP** | 自动回退或显式 `tlsTcpV1`。真实 TCP 上的 TLS 1.3，标准 HTTPS ALPN `h2`，长度分帧与信用窗口多路复用；在没有平台 TLS 1.3 的环境使用纯 C# 便携 TLS 后端。见[协议](docs/zh-CN/protocols.md)。 |
+| **FastTCP raw 载体** | 显式 opt-in（`quicStream.fastTcpRaw`，默认关闭）。配合 `tcpFallback: false` 为 raw-only，或使用 `fastTcpFallback: true` 与独立 raw 服务端端口组成 StreamCore → FastTCP → TLS-TCP 三级链。需要 Linux TUN/CAP_NET_ADMIN 或 WinDivert（Windows x64 归档已随包提供）；`protocolProfile: lossyWan` 是进一步的两端选项。 |
 | **HTTP/3 cover** | 两端显式启用 `http3Exit`，共享公开的 HTTPS/HTTP/3 cover 端口。仅支持 TCP 出口；客户端可选 `lookProfile: u2Look`。 |
-| **Windows TUN** | 显式前台 opt-in，通过 Wintun 0.14.1 与提升权限捕获数值 IPv4 TCP。需要 `tun` 配置段与 `run --tun-adapter ... --tun-state-dir ...`。见 [Windows TUN](docs/zh-CN/windows-tun.md)。 |
+| **Windows TUN** | 显式前台 opt-in，通过 Wintun 0.14.1（Windows x64 归档已随包提供）与提升权限捕获数值 IPv4 TCP。需要 `tun` 配置段与 `run --tun-adapter ... --tun-state-dir ...`。见 [Windows TUN](docs/zh-CN/windows-tun.md)。 |
 | **回环代理、DNS 与策略** | 回环上的 HTTP CONNECT 与 SOCKS5 CONNECT；进程内 DNS 支持 UDP、TCP、DoH 与 DoT；有序首个匹配策略、池、保护底线与 16 个内嵌规则集，并支持 GitHub 订阅更新。仅支持 TCP 出口；SOCKS5 UDP ASSOCIATE 失败关闭。见[客户端](docs/zh-CN/client.md)。 |
 | **出口服务器** | HTTPS cover 站点（welcome、static 或反向 mirror）、manual PEM/PFX、自签名或主机自管 ACME 证书、bearer 令牌签发/列出/吊销/轮换、数值 TCP/UDP 允许列表、前台 `serve` 与可选 `service` 管理命令。见[服务器](docs/zh-CN/server.md)。 |
 | **桌面与移动端** | Fluent 2 桌面应用复用同一客户端运行时；Android 与 iOS QUIC-L3 客户端从应用私有存储（Android 为 `files/l3/`，iOS 为 App Group）加载共享客户端 JSON，并可在应用内导入配置 JSON 与信任根。见 [Android](docs/zh-CN/android-client.md) 与 [iOS](docs/zh-CN/ios-client.md)。 |
@@ -47,11 +47,11 @@ Lingran 是为高丢包、不稳定网络链路打造的 C# L3 代理。应用�
 | [快速开始](docs/zh-CN/quick-start.md) | TLS 文件、令牌签发与首次代理请求 |
 | [服务器配置](docs/zh-CN/server.md) | 证书、cover、监听器、允许列表、令牌与服务管理 |
 | [客户端配置](docs/zh-CN/client.md) | 代理、节点、池、策略、规则集、DNS、TUN、系统代理与调优 |
-| [协议与模式](docs/zh-CN/protocols.md) | 一览 StreamCoreV1、T1、FastTCP、HTTP/3 cover 与 QUIC-L3 |
+| [协议与模式](docs/zh-CN/protocols.md) | 一览 StreamCore、TLS-TCP、FastTCP、HTTP/3 cover 与 QUIC-L3 |
 | [CLI 参考](docs/zh-CN/cli.md) | `lingran` 与 `ServerHost` 的命令、参数、默认值与退出码 |
 | [安全与信任](docs/zh-CN/security.md) | 信任边界、密钥、权限与限制 |
 | [故障排查](docs/zh-CN/troubleshooting.md) | 配置、证书、传输、DNS、TUN、L3 与策略错误的修复 |
-| [QUIC-L3/1 宿主](docs/zh-CN/l3-host.md) | 原始 IP TUN 隧道配置、网关与平台要求 |
+| [QUIC-L3 宿主](docs/zh-CN/l3-host.md) | 原始 IP TUN 隧道配置、网关与平台要求 |
 | [Windows TUN](docs/zh-CN/windows-tun.md) | 前台 IPv4 TCP 捕获、日志、清理与限制 |
 | [Android 客户端](docs/zh-CN/android-client.md) | 应用私有配置、凭据、VPN 捕获与限制 |
 | [iOS 客户端](docs/zh-CN/ios-client.md) | App Group 配置、分组隧道与限制 |
@@ -83,11 +83,11 @@ python packaging/release/smoke.py --bundle artifacts/release/lingran-1.0.0-linux
 
 ## 已知限制
 
-- StreamCoreV1、T1 与 HTTP/3 cover 仅承载 TCP 出口；SOCKS5 UDP ASSOCIATE 失败关闭。QUIC-L3/1 承载 IPv4/IPv6 原始 IP，是独立的显式模式。
+- StreamCore、TLS-TCP 与 HTTP/3 cover 仅承载 TCP 出口；SOCKS5 UDP ASSOCIATE 失败关闭。QUIC-L3 承载 IPv4/IPv6 原始 IP，是独立的显式模式。
 - 桌面与移动应用可在应用内从 JSON 文件或剪贴板导入配置。Android 与 iOS 客户端从应用私有存储或 App Group 加载共享客户端 JSON。Android 包使用 debug 签名，iOS 模拟器包未签名；不提供商店签名的移动版本或 IPA。
 - 自定义 DNS 与 Fake-IP 不会运行在 TUN 或 L3 捕获模式内；不提供全系统断路开关或系统 DNS 接管。桌面运行时统计经其本地回环入口转发的 TCP 载荷流量与实时速度；CLI、TUN、L3 与移动端宿主不报告这些桌面计数。
-- Windows TUN 与 Windows L3 网关需要操作者提供运行时组件（`wintun.dll`/WinDivert 2.2.2）并提升权限；WinDivert 不随桌面归档打包。
-- FastTCP raw 与 `lossyWan`、T1 直选、HTTP/3 cover、Linux GSO/GRO 与 Windows TUN 都是显式 opt-in，不属于默认配置。
+- Windows TUN 与 Windows L3 网关需要提升权限才能加载内核驱动。Windows x64 归档包含未修改的官方 `wintun.dll` 0.14.1 与 WinDivert 2.2.2 x64 `WinDivert.dll`/`WinDivert64.sys`；WinDivert 从上游双许可中选择 LGPL-3.0-only，许可、声明、来源与校验文件位于 `licenses/`。
+- FastTCP raw 与 `lossyWan`、TLS-TCP 直选、HTTP/3 cover、Linux GSO/GRO 与 Windows TUN 都是显式 opt-in，不属于默认配置。
 
 ## 许可
 

@@ -85,6 +85,35 @@ def build_manifest(inputs: dict, rid: str, platform: dict, native_stage: dict,
             "wiredIntoHosts": pin["wiredIntoHosts"],
             "deliveredPaths": [f"{app['id']}/{pin['file']}" for app in apps],
         }
+    if platform.get("windivert"):
+        pin = inputs["nativePins"]["windivert"]
+        native["windivert"] = {
+            "version": pin["version"],
+            "release": pin.get("release", ""),
+            "license": pin["license"],
+            "selectedLicense": pin.get("selectedLicense", ""),
+            "licenseFiles": list(pin.get("licenseFiles", [])),
+            "sourceUrl": pin["sourceUrl"],
+            "upstream": pin.get("upstream", ""),
+            "archiveSha256": pin["archiveSha256"].lower(),
+            "archiveBytes": pin.get("archiveBytes"),
+            "committed": pin["committed"],
+            "files": [
+                {
+                    "name": entry["name"],
+                    "bytes": entry["bytes"],
+                    "sha256": entry["sha256"].lower(),
+                    "peMachine": entry.get("peMachine"),
+                    "authenticode": entry.get("authenticode"),
+                }
+                for entry in pin["files"]
+            ],
+            "deliveredPaths": [
+                f"{app['id']}/{entry['name']}"
+                for app in apps
+                for entry in pin["files"]
+            ],
+        }
     license_targets = [entry["target"] for entry in inputs["bundleLicenses"]
                        if not entry.get("platforms") or rid in entry["platforms"]]
     license_targets += sorted(set(nuget_license_files or []))
@@ -545,6 +574,31 @@ def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundl
                 {"name": "lingran:note", "value": "Bundled with Windows packages for explicit Windows TUN opt-in; the packaging smoke does not exercise TUN."},
             ],
         }
+    if platform.get("windivert"):
+        pin = inputs["nativePins"]["windivert"]
+        windivert_ref = f"native:windivert:{rid}:{pin['version']}"
+        native_refs.append(windivert_ref)
+        components[windivert_ref] = {
+            "type": "library",
+            "bom-ref": windivert_ref,
+            "name": "WinDivert",
+            "version": pin["version"],
+            "supplier": {"name": "WinDivert authors"},
+            "licenses": [license_entry(pin["license"])],
+            "hashes": [{"alg": "SHA-256", "content": entry["sha256"].lower()} for entry in pin["files"]],
+            "externalReferences": [
+                {"type": "distribution", "url": pin["sourceUrl"]},
+                {"type": "website", "url": pin.get("upstream", "")},
+            ],
+            "properties": [
+                {"name": "lingran:selectedLicense", "value": pin.get("selectedLicense", "")},
+                {"name": "lingran:committedToRepository", "value": "true" if pin.get("committed") else "false"},
+                {"name": "lingran:deliveredPaths", "value": ",".join(
+                    f"{app['id']}/{entry['name']}" for app in inputs["applications"] for entry in pin["files"]
+                )},
+                {"name": "lingran:note", "value": "Bundled unmodified with Windows packages for explicit raw FastTCP and Windows L3 gateway opt-ins; the packaging smoke does not load the driver."},
+            ],
+        }
 
     for ref, component in components.items():
         if ref == root_ref or component["type"] == "application" or ref in native_refs:
@@ -619,6 +673,17 @@ def main() -> int:
         path = bundle / name
         if path.exists():
             path.unlink()
+
+    if platform.get("windivert"):
+        pin = inputs["nativePins"]["windivert"]
+        for app in inputs["applications"]:
+            for entry in pin["files"]:
+                relative = f"{app['id']}/{entry['name']}"
+                path = bundle / relative
+                if not path.is_file():
+                    raise FileNotFoundError(f"Windows bundle is missing WinDivert file: {relative}")
+                if path.stat().st_size != entry["bytes"] or sha256_file(path) != entry["sha256"].lower():
+                    raise ValueError(f"Windows bundle WinDivert pin mismatch: {relative}")
 
     license_catalog = collect_nuget_licenses(bundle, inputs)
     nuget_root = bundle / "licenses" / "NuGet"

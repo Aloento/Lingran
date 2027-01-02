@@ -27,7 +27,7 @@ public sealed class FastTcpRawExitOptions
     /// <summary>Bearer credential for TS1Q admission. Ignored when ClientHost FastTcpBootstrap is retained; needed only for direct standalone use without bootstrap.</summary>
     public string? BearerToken { get; init; }
 
-    /// <summary>Raw packet device selection (Linux TUN or operator-supplied WinDivert).</summary>
+    /// <summary>Raw packet device selection (Linux TUN or WinDivert, bundled with Windows archives unless overridden).</summary>
     public FastTcpRawDeviceOptions Device { get; init; } = new();
 
     /// <summary>StreamCore TLS backend; <see cref="StreamCoreTlsBackend.Auto"/> uses the native TLS 1.3 stack when available.</summary>

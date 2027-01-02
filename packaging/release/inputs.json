@@ -16,7 +16,8 @@
       "format": "zip",
       "executableSuffix": ".exe",
       "wintun": true,
-      "runner": "windows-latest"
+      "runner": "windows-latest",
+      "windivert": true
     },
     "linux-x64": {
       "os": "linux",
@@ -24,7 +25,8 @@
       "format": "tar.gz",
       "executableSuffix": "",
       "wintun": false,
-      "runner": "ubuntu-24.04"
+      "runner": "ubuntu-24.04",
+      "windivert": false
     },
     "linux-arm64": {
       "os": "linux",
@@ -32,7 +34,8 @@
       "format": "tar.gz",
       "executableSuffix": "",
       "wintun": false,
-      "runner": "ubuntu-24.04-arm"
+      "runner": "ubuntu-24.04-arm",
+      "windivert": false
     },
     "osx-x64": {
       "os": "macos",
@@ -40,7 +43,8 @@
       "format": "tar.gz",
       "executableSuffix": "",
       "wintun": false,
-      "runner": "macos-15-intel"
+      "runner": "macos-15-intel",
+      "windivert": false
     },
     "osx-arm64": {
       "os": "macos",
@@ -48,7 +52,8 @@
       "format": "tar.gz",
       "executableSuffix": "",
       "wintun": false,
-      "runner": "macos-15"
+      "runner": "macos-15",
+      "windivert": false
     }
   },
   "applications": [
@@ -106,6 +111,43 @@
       "archiveSha256": "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51",
       "committed": true,
       "wiredIntoHosts": false
+    },
+    "windivert": {
+      "version": "2.2.2",
+      "release": "WinDivert-2.2.2-A",
+      "repositoryDirectory": "native/win-x64/windivert",
+      "files": [
+        {
+          "name": "WinDivert.dll",
+          "bytes": 47616,
+          "sha256": "c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2",
+          "peMachine": "0x8664",
+          "authenticode": "NotSigned"
+        },
+        {
+          "name": "WinDivert64.sys",
+          "bytes": 94144,
+          "sha256": "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2",
+          "peMachine": "0x8664",
+          "authenticode": "Valid",
+          "signerSubject": "CN=成都密思听科技有限公司, O=成都密思听科技有限公司, S=四川省, C=CN, SERIALNUMBER=91510107MA7E8Y2876"
+        }
+      ],
+      "license": "LGPL-3.0-only OR GPL-2.0-only",
+      "selectedLicense": "LGPL-3.0-only",
+      "licenseFiles": [
+        "native/win-x64/windivert/LICENSE.txt",
+        "native/win-x64/windivert/NOTICE.txt",
+        "native/win-x64/windivert/PROVENANCE.txt",
+        "native/win-x64/windivert/SHA256SUMS"
+      ],
+      "sourceUrl": "https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip",
+      "upstream": "https://github.com/basil00/WinDivert",
+      "archiveSha256": "63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15",
+      "archiveBytes": 405137,
+      "committed": true,
+      "delivery": "app-local",
+      "note": "Unmodified official WinDivert 2.2.2 x64 DLL and driver staged beside each Windows x64 app; the driver signature and pinned digests are validated by packaging smoke and at runtime."
     }
   },
   "bundleLicenses": [
@@ -136,6 +178,34 @@
     {
       "source": "native/win-x64/wintun/LICENSE.txt",
       "target": "licenses/Wintun-LICENSE.txt",
+      "platforms": [
+        "win-x64"
+      ]
+    },
+    {
+      "source": "native/win-x64/windivert/LICENSE.txt",
+      "target": "licenses/WinDivert-LICENSE.txt",
+      "platforms": [
+        "win-x64"
+      ]
+    },
+    {
+      "source": "native/win-x64/windivert/NOTICE.txt",
+      "target": "licenses/WinDivert-NOTICE.txt",
+      "platforms": [
+        "win-x64"
+      ]
+    },
+    {
+      "source": "native/win-x64/windivert/PROVENANCE.txt",
+      "target": "licenses/WinDivert-PROVENANCE.txt",
+      "platforms": [
+        "win-x64"
+      ]
+    },
+    {
+      "source": "native/win-x64/windivert/SHA256SUMS",
+      "target": "licenses/WinDivert-SHA256SUMS",
       "platforms": [
         "win-x64"
       ]

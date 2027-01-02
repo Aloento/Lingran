@@ -210,7 +210,7 @@ Example custom DNS using IP-literal upstreams. Pass a separate PEM trust bundle 
 
 `tlsTcpV1` is the TCP-exit-only direct carrier: real TCP + TLS 1.3 with standard HTTPS ALPN `h2`, TS1Q bearer admission inside TLS, and a length-framed credit-windowed flow mux. It requires explicit `--trust-root` anchors, an HTTPS endpoint and strict `serverName` validation; Windows 10 uses the C# portable TLS 1.3 backend. Defaults are a 4 MiB per-flow window and 64 concurrent flows; it rejects HTTP/3 cover co-binding and QUIC-only tuning. See [Protocols and modes](protocols.md).
 
-**FastTCP raw opt-in.** `quicStream.fastTcpRaw` adds raw FastTCP off by default. It needs a distinct service `serverPort` (matching the server's `--fasttcp-raw-port`), `admissionKeyEnv` naming an environment variable with the admission key, and Linux TUN/CAP_NET_ADMIN or an operator-supplied WinDivert directory. With `fastTcpFallback: true` plus enabled `tcpFallback`, new flows try StreamCoreV1 → FastTCP → T1; raw-only mode requires `tcpFallback: false`. `protocolProfile: lossyWan` is a further both-end option. The default configuration remains the two-tier StreamCoreV1 → T1 path.
+**FastTCP raw opt-in.** `quicStream.fastTcpRaw` adds raw FastTCP off by default. It needs a distinct service `serverPort` (matching the server's `--fasttcp-raw-port`), `admissionKeyEnv` naming an environment variable with the admission key, and Linux TUN/CAP_NET_ADMIN or WinDivert. Windows x64 archives include the pinned WinDivert 2.2.2 x64 DLL and driver beside the CLI; an explicit `winDivertDllPath` overrides that location, and `winDivertFilter` may be omitted to derive a narrow filter from `localAddress`, `serverAddress` and `serverPort`. With `fastTcpFallback: true` plus enabled `tcpFallback`, new flows try StreamCore → FastTCP → TLS-TCP; raw-only mode requires `tcpFallback: false`. `protocolProfile: lossyWan` is a further both-end option. The default configuration remains the two-tier StreamCore → TLS-TCP path.
 
 ## QUIC-L3/1 raw-IP opt-in
 
@@ -229,7 +229,7 @@ An `l3` section is a separate raw-IP host path; it does not use the `tun` sectio
 
 ## Windows TUN opt-in
 
-The schema accepts a `tun` section, but plain `run` and `check-config` reject it (`client_host.unsupported_capability`). TUN runs only on Windows with explicit `run --tun-adapter <name> --tun-state-dir <dir>` flags, optional `--tun-create` and `--tun-wintun-dll <file>`, a numeric IPv4 split or full configuration with `includeIpv6: false`, Wintun 0.14.1 and elevation. TUN rejects custom DNS, `systemProxy.enabled` and `--rule-set-store`. It carries numeric IPv4 TCP only. See [Windows TUN](windows-tun.md).
+The schema accepts a `tun` section, but plain `run` and `check-config` reject it (`client_host.unsupported_capability`). TUN runs only on Windows with explicit `run --tun-adapter <name> --tun-state-dir <dir>` flags, optional `--tun-create` and `--tun-wintun-dll <file>`, a numeric IPv4 split or full configuration with `includeIpv6: false`, Wintun 0.14.1 (bundled with Windows x64 archives; `--tun-wintun-dll` is an optional override) and elevation. TUN rejects custom DNS, `systemProxy.enabled` and `--rule-set-store`. It carries numeric IPv4 TCP only. See [Windows TUN](windows-tun.md).
 
 ```json
 "tun": {
