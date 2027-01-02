@@ -1065,7 +1065,12 @@ public sealed class FakeTcpAppearanceActiveProbeTests
         byte[] request = System.Text.Encoding.ASCII.GetBytes("GET /held HTTP/1.1\r\nHost: held.invalid\r\n\r\n");
         server.ProcessIncomingPacket(BuildData(client, unchecked(clientIsn + 1), serverNext, request));
         DateTime deadline = DateTime.UtcNow.AddSeconds(5);
-        while ((server.CoverBackendConnections == 0 || server.CoverProxyCount == 0) && DateTime.UtcNow < deadline) await Task.Delay(5);
+        // CoverBackendConnections is incremented once the backend connection is established, before the
+        // background writer has drained the initial request from Outbound. Wait for both the connection/pending
+        // proxy state and the backend-observed bytes; otherwise a poll on another core can observe the counter
+        // between those two steps and see SentBytes == 0.
+        while ((server.CoverBackendConnections == 0 || server.CoverProxyCount == 0 || backend.SentBytes < request.Length)
+               && DateTime.UtcNow < deadline) await Task.Delay(5);
         Assert.Equal(1, server.CoverBackendConnections);
         Assert.Equal(1, server.CoverProxyCount);
         Assert.Equal(1, backend.ConnectCount);
