@@ -133,6 +133,10 @@ public sealed record DesktopRuntimeConfigSummary
     public bool HasPolicyRules { get; init; }
     /// <summary>The configured carrier plan derived from quicStream; never contains resolved secrets.</summary>
     public DesktopRuntimeCarrierPlan? Carrier { get; init; }
+    /// <summary>The configured TUN capture intent; never the live state.</summary>
+    public TunMode TunMode { get; init; } = TunMode.Disabled;
+    public bool TunIncludeIpv6 { get; init; }
+    public IReadOnlyList<string> TunRoutes { get; init; } = [];
 
     public override string ToString() => "nodes=" + NodeCount.ToString(CultureInfo.InvariantCulture)
         + " pools=" + PoolCount.ToString(CultureInfo.InvariantCulture)
@@ -317,11 +321,11 @@ public static class DesktopRuntimeCapabilities
         new() { Id = "diagnostics.config-derived", Name = "Config-derived diagnostic checks", Available = true, Detail = "DiagnosticEngine checks backed by registered config probes and the rule-set snapshot probe; no network measurement is implied." },
         new() { Id = "system-proxy", Name = "System proxy", Available = false, Detail = "Not supported. System proxy settings are never read, changed or restored." },
         new() { Id = "system-dns", Name = "System DNS takeover (explicit opt-in)", Available = true, Detail = "Off by default. Requires a custom DNS configuration, explicit DoH/DoT trust roots and IP-literal endpoints (or loopback-only plain DNS), and administrator/root privileges; Connect requests Windows UAC or shows the administrator/sudo hint when the process is not elevated. Listens on loopback UDP/TCP port 53 and connects directly to the configured upstreams; queries are not routed through the proxy tunnel. Restores the captured system DNS settings on disconnect and keeps a recovery journal." },
-        new() { Id = "tun", Name = "TUN / system routing", Available = false, Detail = "Not wired to an end-to-end runtime. Tun fields fail closed when enabled." },
+        new() { Id = "tun", Name = "TUN global VPN (TCP, UDP, ICMP)", Available = true, Detail = "Explicit opt-in through tun.mode full or split with optional routes and includeIpv6. When connected, ProxyTunHost captures TCP, UDP and ICMP packets into the connected ClientHost, reusing policy, exit selection and TCP traffic metrics; the loopback SOCKS/HTTP entry remains available. IPv4 and IPv6 are supported on Windows, Linux and macOS when includeIpv6 is enabled; a backend without IPv6 support reports a clear error. Requires administrator/root privileges, a TUN device and connected direct-exit relay endpoints; TUN cannot be combined with system DNS takeover and never changes system proxy settings." },
         new() { Id = "fake-ip", Name = "Fake-IP DNS", Available = false, Detail = "Not supported. Fake-IP fields fail closed; no implicit DNS fallback exists." },
         new() { Id = "lan-share", Name = "LAN sharing", Available = false, Detail = "Not supported. The entry listens on loopback only." },
         new() { Id = "relay", Name = "Relay", Available = false, Detail = "Not exposed by this runtime or its configuration." },
-        new() { Id = "traffic-metrics", Name = "TCP traffic and live speed", Available = true, Detail = "Counts TCP payload bytes forwarded by the loopback entry (client to exit upload, exit to client download), active flows, total flows and per-node totals from ClientHost. Current speed is averaged over a 3-second sliding window and drops to zero when idle; latency and carrier wire overhead are not measured." },
+        new() { Id = "traffic-metrics", Name = "TCP traffic and live speed", Available = true, Detail = "Counts TCP payload bytes forwarded by the loopback entry (client to exit upload, exit to client download) and TCP flows accepted from the TUN host, active flows, total flows and per-node totals from ClientHost. Current speed is averaged over a 3-second sliding window and drops to zero when idle; latency and carrier wire overhead are not measured." },
     ];
 }
 
@@ -346,6 +350,10 @@ public sealed record DesktopRuntimeLoadOptions
     public string? SystemDnsInterface { get; init; }
     /// <summary>Required macOS enabled network service name for system DNS takeover; null on other platforms.</summary>
     public string? SystemDnsService { get; init; }
+    /// <summary>Optional TUN interface name. Null uses the platform default: "Lingran" on Windows, kernel-assigned on Linux, utunN on macOS.</summary>
+    public string? TunInterface { get; init; }
+    /// <summary>Optional directory for the durable TUN route journal. Null uses LocalApplicationData/Lingran/tun.</summary>
+    public string? TunStateDirectory { get; init; }
 
     public override string ToString() => "DesktopRuntimeLoadOptions { TrustRootPath = " + (TrustRootPath is null ? "none" : "set")
         + ", DnsTrustRootPath = " + (DnsTrustRootPath is null ? "none" : "set")
@@ -355,7 +363,9 @@ public sealed record DesktopRuntimeLoadOptions
         + ", EnableSystemDns = " + (EnableSystemDns ? "true" : "false")
         + ", SystemDnsStateDirectory = " + (SystemDnsStateDirectory is null ? "default" : "set")
         + ", SystemDnsInterface = " + (SystemDnsInterface is null ? "none" : "set")
-        + ", SystemDnsService = " + (SystemDnsService is null ? "none" : "set") + " }";
+        + ", SystemDnsService = " + (SystemDnsService is null ? "none" : "set")
+        + ", TunInterface = " + (TunInterface is null ? "default" : "set")
+        + ", TunStateDirectory = " + (TunStateDirectory is null ? "default" : "set") + " }";
 }
 
 /// <summary>Non-secret projection of the system DNS takeover attempt for the current connection.</summary>
@@ -368,6 +378,26 @@ public sealed record DesktopRuntimeSystemDns
     public string? Message { get; init; }
 
     public override string ToString() => Enabled ? (Active ? "Enabled (active on " + Target + ")" : "Enabled (not active)") : "Disabled";
+}
+
+/// <summary>Non-secret projection of the TUN capture attempt for the current connection.</summary>
+public sealed record DesktopRuntimeTun
+{
+    public bool Enabled { get; init; }
+    public bool Active { get; init; }
+    public string Mode { get; init; } = "disabled";
+    public bool IncludeIpv6 { get; init; }
+    public bool Tcp { get; init; }
+    public bool Udp { get; init; }
+    public bool Icmp { get; init; }
+    public string? InterfaceName { get; init; }
+    public string? State { get; init; }
+    public string? Message { get; init; }
+    public string? ErrorCode { get; init; }
+
+    public override string ToString() => Enabled
+        ? (Active ? "TUN " + Mode + " active on " + (InterfaceName ?? "the default interface") : "TUN " + Mode + " " + (State ?? "inactive"))
+        : "TUN disabled";
 }
 
 /// <summary>Non-secret prerequisite report for the loaded configuration; satisfied means the current token already has it.</summary>
@@ -407,7 +437,7 @@ public static class DesktopRuntimeValidationNotEvaluated
     [
         "server-reachability: ValidateAsync does not open a connection; ConnectAsync composes and starts the configured carrier (StreamCore UDP/TLS 1.3 with FastTCP raw and TLS-TCP fallback by default, or the explicitly configured TLS-TCP or FastTCP raw-only profile) and reports the real handshake and active exit carrier.",
         "policy-health-probes: ValidateAsync compiles the policy and enables ClientHost-derived health at runtime only; it runs no latency or reachability measurement.",
-        "tun, system-proxy, fake-ip, lan-share, relay: unsupported and fail closed; validation reads or changes no system setting. System DNS takeover is an explicit opt-in that starts only on ConnectAsync and restores the original settings on disconnect; its DNS upstream is contacted directly, not through the proxy tunnel.",
+        "tun: ValidateAsync opens no TUN device and changes no route; ConnectAsync starts the configured TUN host only after a connected direct exit reports its actual relay endpoint and rolls it back on disconnect, exit change or cleanup. system-proxy, fake-ip, lan-share and relay are unsupported and fail closed; validation reads or changes no system setting. System DNS takeover is an explicit opt-in that starts only on ConnectAsync and restores the original settings on disconnect; its DNS upstream is contacted directly, not through the proxy tunnel, and it cannot be combined with TUN capture.",
         "node-snapshot-store: not part of Original configuration loading; no snapshot bundle is read or written by this runtime.",
     ];
 }
@@ -435,6 +465,8 @@ public sealed record DesktopRuntimeSnapshot
     public IReadOnlyList<DesktopRuntimeLogEntry> LogEntries { get; init; } = [];
     /// <summary>Current system DNS takeover state for this connection; null when no connection is active.</summary>
     public DesktopRuntimeSystemDns? SystemDns { get; init; }
+    /// <summary>Current TUN capture state for this connection; null when no connection is active.</summary>
+    public DesktopRuntimeTun? Tun { get; init; }
     public IReadOnlyList<DesktopRuntimeFeature> Features { get; init; } = DesktopRuntimeCapabilities.All;
 
     public bool HasConfiguration => Configuration is not null;

@@ -92,7 +92,6 @@ public sealed class RuntimeConfigurationTests
 
     [Theory]
     [InlineData("system-proxy")]
-    [InlineData("tun")]
     [InlineData("lan-share")]
     [InlineData("fake-ip")]
     [InlineData("credential-store")]
@@ -103,14 +102,6 @@ public sealed class RuntimeConfigurationTests
         {
             case "system-proxy":
                 document["systemProxy"] = new JsonObject { ["enabled"] = true };
-                break;
-            case "tun":
-                document["tun"] = new JsonObject
-                {
-                    ["mode"] = "split",
-                    ["includeIpv6"] = false,
-                    ["routes"] = new JsonArray("10.0.0.0/8"),
-                };
                 break;
             case "lan-share":
                 document["lanShare"] = new JsonObject
@@ -415,7 +406,10 @@ public sealed class RuntimeConfigurationTests
         Assert.True(udp.Available);
         Assert.Contains("StreamCore", udp.Detail, StringComparison.Ordinal);
         Assert.Contains("fail closed", udp.Detail, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(DesktopRuntimeCapabilities.All, feature => feature.Id is "system-proxy" or "tun" or "fake-ip" or "lan-share" && feature.Available);
+        DesktopRuntimeFeature tun = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "tun");
+        Assert.True(tun.Available);
+        Assert.Contains("ProxyTunHost", tun.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain(DesktopRuntimeCapabilities.All, feature => feature.Id is "system-proxy" or "fake-ip" or "lan-share" && feature.Available);
     }
 
     [Theory]

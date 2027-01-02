@@ -13,6 +13,11 @@ internal static class DesktopRuntimePrivileges
         ArgumentNullException.ThrowIfNull(loaded);
         var reasons = new List<string>();
         PrivilegeCapability capability = PrivilegeCapability.NetworkAdministrator;
+        if (loaded.Config.Tun.Mode != TunMode.Disabled)
+        {
+            reasons.Add("tun");
+            capability = PrivilegeCapability.Administrator;
+        }
         if (loaded.Options.EnableSystemDns
             && SystemDnsPolicy.Validate(loaded.Config.Dns, loaded.Options.DnsTrustRootPath is not null).Count == 0)
         {

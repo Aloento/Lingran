@@ -8,6 +8,7 @@ using Lingran.StreamCore.Client;
 using Lingran.StreamCore.Security;
 using Lingran.TlsTcp;
 using Lingran.TlsTcp.Portable;
+using Lingran.Tun.Host;
 
 namespace Lingran.Desktop.Runtime;
 
@@ -30,19 +31,54 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
     private DesktopTrustRootStore? _httpTrust;
     private DesktopTrustRootStore? _dnsTrust;
     private readonly IReadOnlyList<IClientHostDirectTcpExit> _exits;
+    private readonly Func<global::Lingran.ClientHost.ClientHost, ProxyTunHostOptions, IDesktopTunHost> _tunHostFactory;
+    private DesktopTunSession? _tun;
     private int _disposed;
 
-    private DesktopRuntimeComposition(global::Lingran.ClientHost.ClientHost host, DesktopDnsRuntime? dns, DesktopTrustRootStore? httpTrust, DesktopTrustRootStore? dnsTrust, IReadOnlyList<IClientHostDirectTcpExit> exits)
+    private DesktopRuntimeComposition(
+        global::Lingran.ClientHost.ClientHost host, DesktopDnsRuntime? dns, DesktopTrustRootStore? httpTrust,
+        DesktopTrustRootStore? dnsTrust, IReadOnlyList<IClientHostDirectTcpExit> exits,
+        Func<global::Lingran.ClientHost.ClientHost, ProxyTunHostOptions, IDesktopTunHost> tunHostFactory)
     {
         _host = host;
         _dns = dns;
         _httpTrust = httpTrust;
         _dnsTrust = dnsTrust;
         _exits = exits;
+        _tunHostFactory = tunHostFactory;
     }
 
     internal global::Lingran.ClientHost.ClientHost Host => _host ?? throw new ObjectDisposedException(nameof(DesktopRuntimeComposition));
     internal bool SystemDnsEnabled => _systemDns is { IsRunning: true };
+    internal DesktopRuntimeTun? TunStatus => _tun?.Status;
+    internal ProxyTunHostStatus? TunHostStatus => _tun?.HostStatus;
+    internal bool TunIsActive => _tun?.IsActive == true;
+    internal bool TunRelaysChanged() => _tun?.RelaysChanged() == true;
+
+    /// <summary>
+    /// Starts the configured TUN host on the connected ClientHost. Relay endpoints must be the actual endpoints
+    /// of connected direct exits; without one no device is opened and no route is changed (never a direct fallback).
+    /// </summary>
+    internal async ValueTask<DesktopTunStart> StartTunAsync(DesktopLoadedConfig loaded, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(loaded);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        _tun ??= new DesktopTunSession(
+            () => Host.GetConnectedDirectExitEndPoints(),
+            options => _tunHostFactory(Host, options));
+        return await _tun.StartAsync(loaded.Config.Tun, loaded.Options, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Stops and releases the TUN host before the ClientHost and system DNS are torn down; idempotent.</summary>
+    internal async ValueTask<DesktopTunStart> StopTunAsync()
+    {
+        DesktopTunSession? tun = Interlocked.Exchange(ref _tun, null);
+        if (tun is null)
+        {
+            return new DesktopTunStart(false, new DesktopRuntimeTun { Enabled = false, Active = false, Mode = "disabled" }, null);
+        }
+        return await tun.StopAsync().ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Starts the explicit system DNS takeover for a verified connection, if enabled. Listeners are
@@ -111,7 +147,10 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
     }
     internal bool IsUdpAssociateAvailable => _exits.Any(static exit => exit is IClientHostDirectUdpExit { IsUdpEnabled: true });
 
-    internal static async ValueTask<DesktopCompositionResult> CreateAsync(DesktopLoadedConfig loaded, CancellationToken cancellationToken)
+    internal static async ValueTask<DesktopCompositionResult> CreateAsync(
+        DesktopLoadedConfig loaded,
+        CancellationToken cancellationToken,
+        Func<global::Lingran.ClientHost.ClientHost, ProxyTunHostOptions, IDesktopTunHost>? tunHostFactory = null)
     {
         ArgumentNullException.ThrowIfNull(loaded);
         cancellationToken.ThrowIfCancellationRequested();
@@ -355,7 +394,8 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                     "desktop_runtime.host_composition_failed", "$", "The client host could not be composed.")]);
             }
 
-            var composition = new DesktopRuntimeComposition(host, dnsRuntime, httpTrust, dnsTrust, composedExits!);
+            var composition = new DesktopRuntimeComposition(
+                host, dnsRuntime, httpTrust, dnsTrust, composedExits!, tunHostFactory ?? DesktopTunHost.Create);
             transferred = true;
             return new DesktopCompositionResult(composition, compositionDiagnostics);
         }
@@ -388,6 +428,18 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             return;
 
         Exception? first = null;
+        // TUN must release its device and roll back routes while the connected ClientHost is still alive.
+        try
+        {
+            DesktopTunStart stop = await StopTunAsync().ConfigureAwait(false);
+            if (stop.Error is not null)
+                throw new InvalidOperationException(
+                    "TUN cleanup failed (" + stop.Error.Code + "): " + stop.Error.Message);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            first = exception;
+        }
         global::Lingran.ClientHost.ClientHost? host = Interlocked.Exchange(ref _host, null);
         try
         {

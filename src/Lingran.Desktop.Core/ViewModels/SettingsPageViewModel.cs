@@ -57,6 +57,8 @@ public sealed class SettingsPageViewModel : PageViewModel
     private string _systemDnsStateDirectory = string.Empty;
     private string _systemDnsInterface = string.Empty;
     private string _systemDnsService = string.Empty;
+    private string _tunStateDirectory = string.Empty;
+    private string _tunInterface = string.Empty;
     private string _invalidOptionsKey = string.Empty;
     private CarrierDocumentState? _carrierState;
     private CarrierDocumentError _carrierError = CarrierDocumentError.Empty;
@@ -65,6 +67,10 @@ public sealed class SettingsPageViewModel : PageViewModel
     private IReadOnlyList<CarrierOption> _carrierTcpFallbackOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierFastTcpModeOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierRawProtocolOptions = Array.Empty<CarrierOption>();
+    private TunDocumentState? _tunState;
+    private TunDocumentError _tunError = TunDocumentError.Empty;
+    private IReadOnlyList<CarrierOption> _tunModeOptions = Array.Empty<CarrierOption>();
+    private string _tunRoutesText = string.Empty;
 
     /// <summary>Creates the settings page.</summary>
     public SettingsPageViewModel(
@@ -94,6 +100,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         ValidateCommand = new RelayCommand(Validate);
         ClearCommand = new RelayCommand(Clear);
         RemoveFastTcpRawCommand = new RelayCommand(() => IsFastTcpRawConfigured = false);
+        ApplyTunRoutesCommand = new RelayCommand(ApplyTunRoutes);
         LoadIntoRuntimeCommand = new AsyncRelayCommand(LoadIntoRuntimeAsync, () => CanLoadIntoRuntime);
         ImportFromFileCommand = new AsyncRelayCommand(() => ImportFromFileAsync());
         ImportFromClipboardCommand = new AsyncRelayCommand(() => ImportFromClipboardAsync());
@@ -101,6 +108,8 @@ public sealed class SettingsPageViewModel : PageViewModel
         DiscardImportCommand = new RelayCommand(DiscardImport);
         RebuildCarrierOptions();
         RefreshCarrierEditor();
+        RebuildTunOptions();
+        RefreshTunEditor();
         if (_runtime is not null)
         {
             _runtime.PropertyChanged += (_, _) => OnRuntimeStateChanged();
@@ -130,6 +139,9 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Removes the raw FastTCP block and any fastTcpFallback value from the document.</summary>
     public RelayCommand RemoveFastTcpRawCommand { get; }
+
+    /// <summary>Applies the edited split routes to the tun section of the JSON document.</summary>
+    public RelayCommand ApplyTunRoutesCommand { get; }
 
     /// <summary>Whether this view is connected to a shared runtime session.</summary>
     public bool HasRuntime => _runtime is not null;
@@ -758,6 +770,215 @@ public sealed class SettingsPageViewModel : PageViewModel
         && string.Equals(_loadedRuntimeText, _editorText, StringComparison.Ordinal)
         && string.Equals(_loadedRuntimeOptionsKey, CurrentOptionsKey(), StringComparison.Ordinal);
 
+    /// <summary>Heading of the TUN capture card.</summary>
+    public string TunTitle => Text["settings.tun.title"];
+
+    /// <summary>Explains that structured edits change only tun inside the editor document.</summary>
+    public string TunNote => Text["settings.tun.note"];
+
+    /// <summary>Explains full versus split capture and that system DNS takeover cannot be combined with TUN.</summary>
+    public string TunBoundary => Text["settings.tun.boundary"];
+
+    /// <summary>Label for the TUN mode selector.</summary>
+    public string TunModeLabel => Text["settings.tun.mode.label"];
+
+    /// <summary>Help text for the TUN mode selector.</summary>
+    public string TunModeHelp => Text["settings.tun.mode.help"];
+
+    /// <summary>Label for the IPv6 capture switch.</summary>
+    public string TunIncludeIpv6Label => Text["settings.tun.ipv6.label"];
+
+    /// <summary>Help text for the IPv6 capture switch.</summary>
+    public string TunIncludeIpv6Help => Text["settings.tun.ipv6.help"];
+
+    /// <summary>Enabled text of the IPv6 capture switch.</summary>
+    public string TunOnText => Text["common.enabled"];
+
+    /// <summary>Disabled text of the IPv6 capture switch.</summary>
+    public string TunOffText => Text["common.disabled"];
+
+    /// <summary>Label for the split-route text box.</summary>
+    public string TunRoutesLabel => Text["settings.tun.routes.label"];
+
+    /// <summary>Help text for the split-route text box.</summary>
+    public string TunRoutesHelp => Text["settings.tun.routes.help"];
+
+    /// <summary>Label of the apply-routes button.</summary>
+    public string TunApplyRoutesText => Text["settings.tun.routes.apply"];
+
+    /// <summary>Heading of the live TUN status block.</summary>
+    public string TunStatusTitle => Text["settings.tun.status.title"];
+
+    /// <summary>Whether the document can be projected into the structured TUN editor.</summary>
+    public bool HasTunEditor => _tunState is not null;
+
+    /// <summary>Whether the unavailable-editor notice is shown.</summary>
+    public bool ShowTunEditorUnavailable => !HasTunEditor;
+
+    /// <summary>Explains why the structured TUN editor is unavailable.</summary>
+    public string TunEditorUnavailableText => _tunError switch
+    {
+        TunDocumentError.Empty => Text["settings.tun.unavailable.empty"],
+        TunDocumentError.InvalidJson => Text["settings.tun.unavailable.json"],
+        _ => Text["settings.tun.unavailable.shape"],
+    };
+
+    /// <summary>Localized TUN mode choices.</summary>
+    public IReadOnlyList<CarrierOption> TunModeOptions => _tunModeOptions;
+
+    /// <summary>Currently selected TUN mode option.</summary>
+    public CarrierOption? SelectedTunMode
+    {
+        get => FindOption(_tunModeOptions, _tunState is { } state ? TunModeKey(state.Mode) : null);
+        set
+        {
+            if (_tunState is not { } state || value is null || TunModeKey(state.Mode) == value.Key)
+            {
+                return;
+            }
+            ChangeTunMode(value.Key);
+        }
+    }
+
+    /// <summary>Whether the IPv6 switch applies for the current TUN mode.</summary>
+    public bool IsTunIncludeIpv6Enabled => _tunState is { Mode: TunMode.Split or TunMode.Full };
+
+    /// <summary>Whether the split routes text box applies for the current TUN mode.</summary>
+    public bool IsTunRoutesEnabled => _tunState is { Mode: TunMode.Split };
+
+    /// <summary>Whether IPv6 capture is enabled in the edited tun section.</summary>
+    public bool TunIncludeIpv6
+    {
+        get => _tunState?.IncludeIpv6 ?? false;
+        set
+        {
+            if (_tunState is not { } state || state.Mode == TunMode.Disabled || state.IncludeIpv6 == value)
+            {
+                return;
+            }
+            ApplyTunEdit(tun =>
+            {
+                tun["mode"] = TunModeKey(state.Mode);
+                if (value)
+                {
+                    tun["includeIpv6"] = true;
+                }
+                else
+                {
+                    tun.Remove("includeIpv6");
+                }
+            });
+        }
+    }
+
+    /// <summary>Editable split route draft, one CIDR prefix per line or comma-separated; applied with the apply command.</summary>
+    public string TunRoutesText
+    {
+        get => _tunRoutesText;
+        set
+        {
+            if (SetProperty(ref _tunRoutesText, value ?? string.Empty))
+            {
+                ApplyTunRoutesCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    /// <summary>Writes the draft routes into the tun section as the split route list.</summary>
+    public void ApplyTunRoutes()
+    {
+        if (_tunState is not { Mode: TunMode.Split })
+        {
+            return;
+        }
+        ApplyTunEdit(tun =>
+        {
+            tun["mode"] = "split";
+            JsonArray routes = [];
+            foreach (string route in ParseTunRoutes(_tunRoutesText))
+            {
+                routes.Add(route);
+            }
+            tun["routes"] = routes;
+        });
+        ApplyTunRoutesCommand.RaiseCanExecuteChanged();
+    }
+
+    /// <summary>Live TUN status from the shared runtime, or a description of the next connection's behavior.</summary>
+    public string TunStatusText
+    {
+        get
+        {
+            if (_runtime is null)
+            {
+                return Text["settings.tun.status.noRuntime"];
+            }
+            DesktopRuntimeSnapshot snapshot = _runtime.Snapshot;
+            DesktopRuntimeTun? tun = snapshot.Tun;
+            if (tun is null)
+            {
+                if (snapshot.State == DesktopRuntimeState.Connected)
+                {
+                    return Text["settings.tun.status.notEnabled"];
+                }
+                return snapshot.Configuration is { TunMode: not TunMode.Disabled }
+                    ? Text["settings.tun.status.configured"]
+                    : Text["settings.tun.status.notConnected"];
+            }
+            if (!tun.Enabled)
+            {
+                return Text["settings.tun.status.notEnabled"];
+            }
+            if (tun.Active)
+            {
+                return tun.InterfaceName is { Length: > 0 } name
+                    ? Text.Format("settings.tun.status.runningOn", tun.Mode == "full" ? Text["enum.tun.full"] : Text["enum.tun.split"], name)
+                    : Text["settings.tun.status.running"];
+            }
+            return Text["settings.tun.status.notRunning"];
+        }
+    }
+
+    /// <summary>Current or configured TUN mode, address families and the three carried protocols.</summary>
+    public string TunStatusModeText
+    {
+        get
+        {
+            DesktopRuntimeTun? live = _runtime?.Snapshot.Tun is { Enabled: true } value ? value : null;
+            TunMode mode = live is not null
+                ? live.Mode == "full" ? TunMode.Full : TunMode.Split
+                : _tunState?.Mode ?? TunMode.Disabled;
+            if (mode == TunMode.Disabled)
+            {
+                return Text.Format("settings.tun.status.modeDisabled", EnumText.ForTunMode(Text, TunMode.Disabled));
+            }
+            bool ipv6 = live?.IncludeIpv6 ?? _tunState?.IncludeIpv6 ?? false;
+            string families = ipv6 ? "IPv4 + IPv6" : "IPv4";
+            return Text.Format("settings.tun.status.mode", EnumText.ForTunMode(Text, mode), families, "TCP + UDP + ICMP");
+        }
+    }
+
+    /// <summary>Runtime-reported TUN error or stop reason, localized when a catalog entry exists; empty when none is reported.</summary>
+    public string TunRuntimeDetailText
+    {
+        get
+        {
+            if (_runtime?.Snapshot.Tun is not { Enabled: true } tun || string.IsNullOrWhiteSpace(tun.Message))
+            {
+                return string.Empty;
+            }
+            return tun.ErrorCode is { Length: > 0 } code && AppLocalizerCatalog.Texts.ContainsKey(code)
+                ? Text[code]
+                : tun.Message;
+        }
+    }
+
+    /// <summary>Whether a runtime-reported TUN detail is visible.</summary>
+    public bool HasTunRuntimeDetail => TunRuntimeDetailText.Length > 0;
+
+    /// <summary>Whether the runtime currently reports TUN as active.</summary>
+    public bool IsTunRuntimeActive => _runtime?.Snapshot.Tun is { Active: true };
+
     /// <summary>Heading of the runtime loading options card.</summary>
     public string OptionsTitle => Text["settings.options.title"];
 
@@ -885,6 +1106,32 @@ public sealed class SettingsPageViewModel : PageViewModel
         set => SetOptionText(ref _systemDnsService, value, nameof(SystemDnsService));
     }
 
+    /// <summary>Label for the optional TUN interface name.</summary>
+    public string TunInterfaceLabel => Text["settings.options.tun.interface.label"];
+
+    /// <summary>Help text for the optional TUN interface name.</summary>
+    public string TunInterfaceHelp => Text["settings.options.tun.interface.help"];
+
+    /// <summary>Optional TUN interface name; blank selects the platform default (Lingran on Windows).</summary>
+    public string TunInterface
+    {
+        get => _tunInterface;
+        set => SetOptionText(ref _tunInterface, value, nameof(TunInterface));
+    }
+
+    /// <summary>Label for the TUN route journal directory.</summary>
+    public string TunStateDirectoryLabel => Text["settings.options.tun.stateDir.label"];
+
+    /// <summary>Help text for the TUN route journal directory.</summary>
+    public string TunStateDirectoryHelp => Text["settings.options.tun.stateDir.help"];
+
+    /// <summary>Optional directory for the durable TUN route journal; blank uses LocalApplicationData/Lingran/tun.</summary>
+    public string TunStateDirectory
+    {
+        get => _tunStateDirectory;
+        set => SetOptionPath(ref _tunStateDirectory, value, nameof(TunStateDirectory));
+    }
+
     /// <summary>Whether one or more runtime option paths are not absolute.</summary>
     public bool HasOptionsError => _invalidOptionsKey.Length > 0;
 
@@ -940,6 +1187,7 @@ public sealed class SettingsPageViewModel : PageViewModel
             _state = SettingsValidationState.NotValidated;
             _diagnostics = Array.Empty<ConfigDiagnostic>();
             RefreshCarrierEditor();
+            RefreshTunEditor();
             NotifyValidationStateChanged();
         }
     }
@@ -1227,6 +1475,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         _editorText = result.Text ?? string.Empty;
         OnPropertyChanged(nameof(EditorText));
         RefreshCarrierEditor();
+        RefreshTunEditor();
         NotifyValidationStateChanged();
     }
 
@@ -1430,6 +1679,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     private void SetOptionText(ref string field, string? value, string propertyName)
     {
         if (!SetProperty(ref field, value ?? string.Empty, propertyName)) return;
+        _invalidOptionsKey = FindInvalidOptionsKey();
         OnAllPropertiesChanged();
         LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
     }
@@ -1441,7 +1691,30 @@ public sealed class SettingsPageViewModel : PageViewModel
         if (invalid.Length == 0) invalid = InvalidOptionKey("secretFileRoot", _secretFileRoot);
         if (invalid.Length == 0) invalid = InvalidOptionKey("ruleSetStore", _ruleSetStorePath);
         if (invalid.Length == 0) invalid = InvalidOptionKey("systemDnsStateDir", _systemDnsStateDirectory);
+        if (invalid.Length == 0) invalid = InvalidOptionKey("tunStateDir", _tunStateDirectory);
+        if (invalid.Length == 0) invalid = InvalidInterfaceKey(_tunInterface);
         return invalid;
+    }
+
+    private static string InvalidInterfaceKey(string value)
+    {
+        string candidate = value.Trim();
+        if (candidate.Length == 0)
+        {
+            return string.Empty;
+        }
+        if (candidate.Length > 127)
+        {
+            return "tunInterface";
+        }
+        foreach (char item in candidate)
+        {
+            if (char.IsWhiteSpace(item) || char.IsControl(item) || item is '|' or '/')
+            {
+                return "tunInterface";
+            }
+        }
+        return string.Empty;
     }
 
     private static string InvalidOptionKey(string fieldKey, string value)
@@ -1471,6 +1744,8 @@ public sealed class SettingsPageViewModel : PageViewModel
         "secretFileRoot" => "settings.options.secretFileRoot.label",
         "ruleSetStore" => "settings.options.ruleSetStore.label",
         "systemDnsStateDir" => "settings.options.systemDns.stateDir.label",
+        "tunStateDir" => "settings.options.tun.stateDir.label",
+        "tunInterface" => "settings.options.tun.interface.label",
         _ => "settings.options.title",
     };
 
@@ -1484,6 +1759,8 @@ public sealed class SettingsPageViewModel : PageViewModel
         SystemDnsStateDirectory = NullIfBlank(_systemDnsStateDirectory),
         SystemDnsInterface = NullIfBlank(_systemDnsInterface),
         SystemDnsService = NullIfBlank(_systemDnsService),
+        TunInterface = NullIfBlank(_tunInterface),
+        TunStateDirectory = NullIfBlank(_tunStateDirectory),
     };
 
     private string CurrentOptionsKey() => string.Join(
@@ -1495,7 +1772,9 @@ public sealed class SettingsPageViewModel : PageViewModel
         _systemDnsEnabled ? "1" : "0",
         _systemDnsStateDirectory.Trim(),
         _systemDnsInterface.Trim(),
-        _systemDnsService.Trim());
+        _systemDnsService.Trim(),
+        _tunInterface.Trim(),
+        _tunStateDirectory.Trim());
 
     private static string? NullIfBlank(string value)
     {
@@ -1507,7 +1786,112 @@ public sealed class SettingsPageViewModel : PageViewModel
     protected override void OnLanguageChangedCore()
     {
         RebuildCarrierOptions();
+        RebuildTunOptions();
+        OnAllPropertiesChanged();
         base.OnLanguageChangedCore();
+    }
+
+    private void RebuildTunOptions()
+    {
+        _tunModeOptions =
+        [
+            new("disabled", Text["enum.tun.disabled"]),
+            new("split", Text["enum.tun.split"]),
+            new("full", Text["enum.tun.full"]),
+        ];
+    }
+
+    private static string TunModeKey(TunMode mode) => mode switch
+    {
+        TunMode.Full => "full",
+        TunMode.Split => "split",
+        _ => "disabled",
+    };
+
+    private void RefreshTunEditor()
+    {
+        if (TunSettingsDocument.TryRead(_editorText, out TunDocumentState? state, out TunDocumentError error))
+        {
+            _tunState = state;
+            _tunError = TunDocumentError.None;
+            _tunRoutesText = state is null ? string.Empty : string.Join("\n", state.Routes);
+        }
+        else
+        {
+            _tunState = null;
+            _tunError = error;
+            _tunRoutesText = string.Empty;
+        }
+        ApplyTunRoutesCommand.RaiseCanExecuteChanged();
+    }
+
+    private static IEnumerable<string> ParseTunRoutes(string text)
+    {
+        string[] parts = text.Split([',', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (string part in parts)
+        {
+            if (part.Length > 0)
+            {
+                yield return part;
+            }
+        }
+    }
+
+    private void ChangeTunMode(string key)
+    {
+        if (_tunState is not { } state)
+        {
+            return;
+        }
+        bool ipv6 = state.IncludeIpv6;
+        ApplyTunEdit(tun =>
+        {
+            if (key == "disabled")
+            {
+                tun["mode"] = "disabled";
+                tun.Remove("includeIpv6");
+                tun.Remove("routes");
+                return;
+            }
+            if (key == "full")
+            {
+                tun["mode"] = "full";
+                tun.Remove("routes");
+            }
+            else
+            {
+                tun["mode"] = "split";
+                JsonArray routes = [];
+                foreach (string route in ParseTunRoutes(_tunRoutesText))
+                {
+                    routes.Add(route);
+                }
+                tun["routes"] = routes;
+            }
+            if (ipv6)
+            {
+                tun["includeIpv6"] = true;
+            }
+            else
+            {
+                tun.Remove("includeIpv6");
+            }
+        });
+    }
+
+    private void ApplyTunEdit(Action<JsonObject> edit)
+    {
+        if (!TunSettingsDocument.TryEdit(_editorText, edit, out string updated))
+        {
+            return;
+        }
+        if (string.Equals(updated, _editorText, StringComparison.Ordinal))
+        {
+            RefreshTunEditor();
+            OnAllPropertiesChanged();
+            return;
+        }
+        EditorText = updated;
     }
 
     private void RebuildCarrierOptions()

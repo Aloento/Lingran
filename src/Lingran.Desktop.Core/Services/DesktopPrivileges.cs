@@ -161,6 +161,8 @@ public sealed record DesktopElevationHandoff(string ConfigurationJson, DesktopRu
         public string? SystemDnsStateDirectory { get; set; }
         public string? SystemDnsInterface { get; set; }
         public string? SystemDnsService { get; set; }
+        public string? TunInterface { get; set; }
+        public string? TunStateDirectory { get; set; }
 
         public static StoredOptions From(DesktopRuntimeLoadOptions options) => new()
         {
@@ -172,6 +174,8 @@ public sealed record DesktopElevationHandoff(string ConfigurationJson, DesktopRu
             SystemDnsStateDirectory = options.SystemDnsStateDirectory,
             SystemDnsInterface = options.SystemDnsInterface,
             SystemDnsService = options.SystemDnsService,
+            TunInterface = options.TunInterface,
+            TunStateDirectory = options.TunStateDirectory,
         };
 
         public DesktopRuntimeLoadOptions ToOptions() => new()
@@ -184,6 +188,8 @@ public sealed record DesktopElevationHandoff(string ConfigurationJson, DesktopRu
             SystemDnsStateDirectory = SystemDnsStateDirectory,
             SystemDnsInterface = SystemDnsInterface,
             SystemDnsService = SystemDnsService,
+            TunInterface = TunInterface,
+            TunStateDirectory = TunStateDirectory,
         };
     }
 }
