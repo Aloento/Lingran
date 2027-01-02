@@ -129,3 +129,60 @@ $DOT <ROOT>/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape ud
 - 高丢包 W2/W3 尚未执行；15% iid、20% iid、GE5/b4 的正式重复样本与置信区间待 GO；本地 8/2MiB 烟雾不是这些结果。
 - HY 实际只有 1 个客户端 UDP 端点，`multiEndpoint=true` 仅放开 shaper 接收更多端点，不能把两端点架构差异伪装成完全相同的内部拓扑；W1 以同窗 `hy_multi` + `hy_single` 对照记录敏感性，结论中必须保留该限制。
 - 32KiB accepted SO_RCVBUF 仍是 candidate42 的候选配置，未合入 main/未默认化；cab62 使用默认缓冲。
+
+## 7. W1 A1 实测结果（2027-01-02，GO 11:15:28Z）
+
+> 状态：**W1 已执行，44/48 runs 有效且全部 exact/SHA；F 的第 3 次重复 4 runs 因 cutoff 跳过。** 未运行 W2/W3。routed netem 冒烟因未加 sudo 未实际执行（详见 7.5）。
+
+### 7.1 原始结果与清理
+
+- 本地结果归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-fair-20270102/streamcore-gate-fair-w1-20270102-results.tar.gz`，363499 bytes，SHA-256 `46381FDE7B983B4D76CB3CEB4797D97C02FE9B4568F261CA82D6946B6239416D`；解压于同目录 `w1-extracted/out/`（44 个 `matrix/*.json`、各 run 日志、`run-order.log`、`run-stdout.log`、`smoke-xray-routed.stdout`、`routed-smoke-check.txt`、`staged-sha256.txt`、`manifest-check.log`）。
+- 同目录 `W1-rows.csv`（逐行全指标）与 `W1-groups.json`（分组中位数/计数）由原始 JSON 生成。
+- 清理：自有 root 于 2027-01-02T11:24:42Z 删除（`ROOT_GONE`）；结果归档回传后于 11:25:31Z 删除远端结果 tar 与脚本/runner（`NO_OWN_REMOTE_FILES`、`ip_forward=1`、`ip netns list` 空、无自有进程、C: 盘剩余 68GB）。**CLEANUP_OK**。
+- 时间线：GO 11:15:28Z（本地 12:15:28）；tar 上传校验完成 11:16:17Z；W1 首个 run 开始 11:19:06Z、最后有效 run 结束 11:23:21Z；cutoff=1798888999（11:23:19Z）后 4 个 F r3 全部 `SKIP_CUTOFF`；手工归档并删 root 11:24:42Z。**硬窗口 GO+540s=11:24:28Z，root 清理晚 14s（9m14s）**；原因是 120s 工具超时中断 SSH 调用后远端脚本跑完矩阵但未执行自身归档/清理尾部，由手工归档清理补做；结果归档 tar 删除/最终核验到 11:25:31Z。此为流程合规偏差，如实记录。
+
+### 7.2 有效性与配置核对
+
+- **44/44 JSON valid=true、bytesExact=true、sha256Match=true**，无失败行；B/D/E 各 3 代表性，F 仅 r1/r2（每臂 n=2，缺 r3）。`START=44, END=44, SKIP_CUTOFF=4`。
+- candidate42/cab62 全部记录 `--streamcore-rate-control fate`；runner 为 `lingran-streamcore-v1-product-linux-arm64`，`config.multiEndpoint=true`，每行实际 `clientEndpoints=2`。
+- HY 两种 runner 均无 bandwidth 块、无 streamcore rate 参数：runner 名分别为 `hysteria2-v2.14.1-linux-arm64-bbr-multi` / `...-bbr-single`；`config.multiEndpoint` 分别 true/false，**每行实际 `clientEndpoints=1`**。
+- 所有 44 行 `config.mbpsBidirectional=100`、`queueKiB=1024`、`rttMs`/`lossPctForward`/`seed` 与 recipe 一致；SC 全部 `QueueDropPackets=0`、`SendErrors=0`；HY B/E 出现队列丢包（见分组 qDrop 合计），D/F 为 0。
+
+### 7.3 分组中位数（official / post / tail Mbps；p95/drain ms/s；CPU total/endpoint s/GiB；wire/app；qDrop 为组内合计；n 为有效 run 数）
+
+| cell | arm | n | valid | official | post | tail | p95 ms | drain s | CPU total | CPU endpoint | wire/app | qDrop | endpoints |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| B 120/0 | candidate42 | 3 | 3 | 81.312 | 97.352 | 97.904 | 465.7 | 0.411 | 162.76 | 64.43 | 1.0284 | 0 | 2 |
+| B 120/0 | cab62 | 3 | 3 | 81.444 | 97.597 | 97.647 | 484.3 | 0.398 | 152.78 | 59.73 | 1.0282 | 0 | 2 |
+| B 120/0 | hy_multi | 3 | 3 | 82.279 | 112.782 | 102.275 | 668.3 | 0.664 | 199.81 | 87.04 | 1.0645 | 2023 | 1 |
+| B 120/0 | hy_single | 3 | 3 | 82.287 | 108.980 | 101.852 | 602.0 | 0.598 | 202.94 | 87.47 | 1.0647 | 2095 | 1 |
+| D 20/1 | candidate42 | 3 | 3 | 82.753 | 97.458 | 97.998 | 429.1 | 0.364 | 188.51 | 96.43 | 1.0460 | 0 | 2 |
+| D 20/1 | cab62 | 3 | 3 | 82.257 | 97.207 | 97.310 | 436.5 | 0.367 | 188.76 | 96.00 | 1.0456 | 0 | 2 |
+| D 20/1 | hy_multi | 3 | 3 | 86.449 | 98.014 | 98.648 | 414.1 | 0.275 | 188.93 | 95.15 | 1.0429 | 0 | 1 |
+| D 20/1 | hy_single | 3 | 3 | 86.325 | 98.542 | 98.968 | 405.2 | 0.289 | 186.96 | 93.87 | 1.0430 | 0 | 1 |
+| E 120/5 | candidate42 | 3 | 3 | 74.684 | 95.304 | 97.025 | 655.9 | 0.572 | 159.96 | 69.97 | 1.0999 | 0 | 2 |
+| E 120/5 | cab62 | 3 | 3 | 76.403 | 96.891 | 97.795 | 631.8 | 0.561 | 152.25 | 62.72 | 1.0997 | 0 | 2 |
+| E 120/5 | hy_multi | 3 | 3 | 62.800 | 77.413 | 79.944 | 803.7 | 0.605 | 208.90 | 106.24 | 1.1263 | 683 | 1 |
+| E 120/5 | hy_single | 3 | 3 | 62.402 | 79.719 | 80.054 | 863.6 | 0.711 | 200.47 | 102.40 | 1.1317 | 888 | 1 |
+| F 20/5 | candidate42 | 2 | 2 | 80.815 | 96.143 | 97.152 | 443.0 | 0.396 | 194.09 | 98.77 | 1.0965 | 0 | 2 |
+| F 20/5 | cab62 | 2 | 2 | 81.246 | 96.461 | 95.541 | 453.0 | 0.391 | 188.11 | 96.43 | 1.0960 | 0 | 2 |
+| F 20/5 | hy_multi | 2 | 2 | 84.537 | 96.166 | 95.618 | 392.2 | 0.288 | 193.26 | 97.07 | 1.0910 | 0 | 1 |
+| F 20/5 | hy_single | 2 | 2 | 83.900 | 95.372 | 95.066 | 397.7 | 0.288 | 190.87 | 95.15 | 1.0914 | 0 | 1 |
+
+### 7.4 观察（W1，仅本窗数据）
+
+- **硬门仍未关闭**：candidate42/hy_multi 官方中位数 D=82.753/86.449=**95.72%**，p95 429.1 vs414.1ms（+3.6%）且无优势；F=80.815/84.537=**95.60%**，p95 443.0 vs392.2ms（+12.9%）更差；两者 official 落后且 p95 退化。E=74.684/62.800=**118.92%**，p95 655.9 vs803.7ms、CPU total 159.96 vs208.90s/GiB 均更好；B（0% 参考）official 81.312/82.279=**98.82%**，p95/CPU 更好；B/F 的 post/tail 与 HY 接近（B post 低于 HY 因 HY 预热后冲高；D post/tail 基本持平）。
+- **candidate42 vs cab62 基线**：official 中位数比值 B 0.9984、D 1.0060、E 0.9775、F 0.9947；32KiB candidate 在本窗没有稳定优势，E/F官方略低于 cab62（差异需结合方差判断），不能宣称替代基线；与上一轮 A1（candidate42 vs HY D 94.29%、F 95.91%）结论一致：D/F 不过门。
+- **HY 拓扑对照**：hy_multi 相对 hy_single official 中位数变化 B -0.009%、D +0.144%、E +0.638%、F +0.759%，方向不一致、量级小；两者所有行实际都只有 1 个客户端端点，`multiEndpoint` 仅放开 shaper；将两者均列入 W1 后未发现 multi 系统性优于 single 的证据，硬门判定用主臂 hy_multi 并保留 single 对照。
+- **wire/app 与 qDrop**：SC 四格 wire/app 中位数 1.0284/1.0460/1.0999/1.0965，HY multi 1.0645/1.0429/1.1263/1.0910；B/E 格 SC wire 低于 HY（约 3.4%/2.3%），D/F 格 SC 略高于 HY（约 0.3%/0.5%）；仅 E 的吞吐/CPU/p95 同时胜出；HY 的 B/E qDrop 合计分别 2023/683（multi），说明其受队列溢出影响，但本窗仍主要领先 D/F official。
+
+### 7.5 routed netem 冒烟失败与后续
+
+- 计划先跑 Xray `--transport-shape tcp-netem --netem-routed --netem-resolve-host www.microsoft.com` 4/1MiB 最小冒烟，但脚本以 `ubuntu` 用户直接运行 FairBench，未加 `sudo`；输出 `fairbench fatal: System.UnauthorizedAccessException: --transport-shape tcp-netem requires root privileges (effective uid is not 0) ...`，`SMOKE_RC=1`，未生成 `smoke-xray-routed.json`。失败前后 `ip_forward=1`、`ip netns list` 空、无自有 veth，说明未发生配置残留，但**routed veth+NAT 路径在 A1 上未被实际执行/验证**，`netem.topology` 字段也尚未取得 A1 证据。
+- 另核对 pinned cache 的 `/tmp/perf-fair-r5-final-20270101/benchroot/vendor/xray/linux-arm64/xray` SHA-256 为 `8c93d7893cbd54510232fa30c3e0a53282b1b531bc949f077976f86ee473bd42`，与 README 记录 `baa3c108...` 不一致；正式 Xray 冒烟前需先确认该缓存二进制来源/哈希并修正，不能用它声明 Xray 结果。
+- 下一步需另开 A1 窗口：用 `sudo` 重跑 routed netem 最小冒烟（校验 `netem.topology=routed-veth-nat`、NAT/DNS 生效与 netns/veth/iptables/nft 清理），再决定 Xray/T1 行；W2/W3 需单独窗口；本轮未自动继续，已释放 A1。
+
+### 7.6 与前版准备文档的差异
+
+- 准备阶段 §6 的“未运行任何 A1 矩阵”在本节执行后更新为：W1 已执行 44 runs（F r3 因 cutoff 缺失），W2/W3 仍未执行；硬门结论仍按 W1 实测：E 胜、D/F 未胜，B 为 0% 参考。
+- 未修改产品代码或 FairBench 评分逻辑；仅新增本次实测记录、逐行 CSV/分组 JSON 与归档。
