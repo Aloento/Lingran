@@ -106,6 +106,8 @@ internal static class ProductRawTunExperiment
         using var pki = CreatePki();
         File.WriteAllText(certPath, pki.CertificatePem);
         File.WriteAllText(keyPath, pki.PrivateKeyPem);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         string storeDir = Path.Combine(runDir, "bearer-store");
         Directory.CreateDirectory(storeDir);
         var bearerStore = new JsonFileBearerTokenStore(storeDir);
@@ -306,14 +308,14 @@ internal static class ProductRawTunExperiment
         string coverIp = fixtures.GetProperty("coverIp").GetString()!;
         int coverPort = fixtures.GetProperty("coverPort").GetInt32();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
-        var handler = new ReusableTrustingHttpHandler(root);
+        var handler = new ReusableTrustingHttpHandler(root, IPAddress.Parse(coverIp), coverPort);
         FastTcpRawExitSession? rawExit = null;
         var opened = new List<IEntryTcpFlow>();
         try
         {
             var bootstrap = new ClientHostFastTcpBootstrapOptions
             {
-                CoverBaseUri = new Uri($"https://{coverIp}:{coverPort}/"),
+                CoverBaseUri = new Uri($"https://{Domain}:{coverPort}/"),
                 BearerToken = bearer,
                 TargetPort = rawPort,
                 HttpHandler = handler,
@@ -512,7 +514,7 @@ internal static class ProductRawTunExperiment
         private readonly HttpClient _client;
         private int _requests;
 
-        public ReusableTrustingHttpHandler(X509Certificate2 root)
+        public ReusableTrustingHttpHandler(X509Certificate2 root, IPAddress connectAddress, int connectPort)
         {
             _root = root;
             _handler = new SocketsHttpHandler
@@ -520,6 +522,20 @@ internal static class ProductRawTunExperiment
                 AllowAutoRedirect = false,
                 UseCookies = false,
                 AutomaticDecompression = DecompressionMethods.None,
+                ConnectCallback = async (context, cancellationToken) =>
+                {
+                    var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        await socket.ConnectAsync(new IPEndPoint(connectAddress, connectPort), cancellationToken).ConfigureAwait(false);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
+                },
                 SslOptions = new SslClientAuthenticationOptions
                 {
                     EnabledSslProtocols = SslProtocols.Tls13,
