@@ -66,3 +66,14 @@ If the concrete FairBench runner cannot complete its A1 smoke (for example an en
 - Primary statistic is the median of all valid runs (5 when complete). Report every run; never drop an outlier because of its value. A valid slow run stays in the analysis; explain it only with evidence (e.g. CPU/queue/qdisc counters if available).
 - Only invalid runs (valid=false, bytes/SHA mismatch, timeout, setup/cleanup failure) may be replaced, using fixed replacement seeds 101..105 for that exact arm/cell; report original and replacement results.
 - The window-3 Xray r3 value (42.38 Mbps / p95 1549.5 ms) is retained in the historical report; window 4 compares Xray seeds 1..5 afresh against the same-window raw, Tsubasa and T1-main arms.
+
+## Window9 result summary (2027-01-02, full-v8 / 17dab220)
+
+- 56/56 runs valid/exact/SHA: 4 cells {1,5}% x RTT {20,120} ms x raw/Tsubasa fakeTCP/T1main/Xray x seeds1..3 plus 1%/120 ms seeds4..5.
+- Official 3-rep medians (goodput Mbps / p95 ms / total CPU s/GiB):
+  - 1%/20: raw 64.63/566.2/286.2; Tsubasa 70.08/1116.7/64.5; T1main 73.60/739.6/74.0; Xray 73.30/706.1/25.1.
+  - 5%/20: raw 72.70/493.0/294.8; Tsubasa 67.16/1137.1/59.5; T1main 70.25/758.1/56.0; Xray 71.49/738.4/18.0.
+  - 5%/120: raw 51.58/988.5/233.2; Tsubasa 59.05/2038.7/45.1; T1main 49.78/1684.0/28.0; Xray 56.50/1042.0/11.9.
+  - 1%/120: raw 46.36/843.3/237.3; Tsubasa 62.01/1828.0/41.8; T1main 49.90/1370.0/32.0; Xray 61.84/1024.2/14.5.
+- Raw runs: each diagnostic log shows one shared session ready, one mux-flow open request/opened, server accepted=1 and target-connect ok=1; no caller cancel/failure/retry. This FairBench raw runner runs one measured flow per run and its JSON has streamCore=null, so HARQ/flowWindowStalls counters are not collected here; the separate four-flow product-raw-matrix result (window1-v2) is the shared-session multi-flow gate and uses a different topology/metric source.
+- Topology/CPU caveat: raw uses the real product CLI/ServerHost raw TUN path with runner-owned netem and separate processes; competitor arms use FairBench tcp-netem in-process proxies. Raw p95 is lowest in all four cells but goodput only leads in 5%/20 and raw CPU is highest; see docs/zh-CN/fasttcp-raw-fairbench-window9-2027-01-02.md for the full table and caveats.
