@@ -501,4 +501,50 @@ public sealed class PolicyFeatureUiTests
         }
         Assert.NotEqual(english.Format("settings.options.ruleSetStore.live", "x"), chinese.Format("settings.options.ruleSetStore.live", "x"));
     }
+
+    [Fact]
+    public async Task Tools_snapshot_protection_rows_follow_the_shared_session()
+    {
+        using TempDirectory temp = new();
+        RuntimeRuleSetStatus status = new(
+            true, "bundle-ap", 2, 1, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch,
+            null, null, null, "active", "fp-3", 4);
+        PolicyFeatureRuntimeService service = new()
+        {
+            CurrentDnsValue = new RuntimeDnsStatus("custom", "active", false, false, false, 0, null),
+            CurrentRuleSetsValue = status,
+        };
+        AppLocalizer text = new(AppLanguage.English);
+        MainWindowViewModel shell = CreateShell(text, service, temp).Shell;
+        try
+        {
+            service.Publish(ConnectedSnapshot() with
+            {
+                Revision = 2,
+                Tun = new DesktopRuntimeTun { Enabled = true, Active = true, Mode = "split", InterfaceName = "Lingran1" },
+            });
+            ToolsPageViewModel tools = shell.Tools;
+            Assert.Equal(shell.Runtime.TunSignalText, tools.SnapshotTunText);
+            Assert.Equal(shell.Runtime.DnsSignalText, tools.SnapshotDnsText);
+            Assert.Equal(shell.Runtime.RuleSetSignalText, tools.SnapshotRulesText);
+            Assert.Contains("Lingran1", tools.SnapshotTunText);
+            Assert.Contains("Custom", tools.SnapshotDnsText);
+            Assert.Contains("bundle-ap", tools.SnapshotRulesText);
+            Assert.Equal(text["shell.signal.tun.label"], tools.SnapshotTunLabel);
+            Assert.Equal(text["shell.signal.dns.label"], tools.SnapshotDnsLabel);
+            Assert.Equal(text["shell.signal.rules.label"], tools.SnapshotRulesLabel);
+            Assert.Equal(text["tools.snapshot.protection.title"], tools.SnapshotProtectionTitle);
+        }
+        finally
+        {
+            await shell.Runtime.DisposeAsync();
+        }
+        XDocument view = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "UiSource", "Views", "ToolsView.axaml"));
+        XElement protection = view.Descendants().Single(e => (string?)e.Attribute("AutomationProperties.AutomationId") == "tools.snapshot.protection");
+        Assert.Contains(protection.Descendants(), e => (string?)e.Attribute("Text") == "{Binding SnapshotTunText}");
+        Assert.Contains(protection.Descendants(), e => (string?)e.Attribute("Text") == "{Binding SnapshotDnsText}");
+        Assert.Contains(protection.Descendants(), e => (string?)e.Attribute("Text") == "{Binding SnapshotRulesText}");
+        AppLocalizer chinese = new(AppLanguage.Chinese);
+        Assert.NotEqual(text["tools.snapshot.protection.title"], chinese["tools.snapshot.protection.title"]);
+    }
 };

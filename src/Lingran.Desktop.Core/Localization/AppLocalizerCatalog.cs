@@ -569,6 +569,7 @@ public static class AppLocalizerCatalog
         ["tools.snapshot.captured"] = new("Captured: {0}", "捕获时间：{0}"),
         ["tools.snapshot.source"] = new("Configuration source: {0}", "配置来源：{0}"),
         ["tools.snapshot.sourceNone"] = new("Configuration source: none loaded", "配置来源：未加载"),
+    ["tools.snapshot.protection.title"] = new("Routing & protection", "路由与保护"),
         ["tools.log.title"] = new("Runtime activity log", "运行时活动日志"),
         ["tools.log.note"] = new("A bounded ring of the last 200 sanitized lifecycle events (loading, connected, disconnected, failures, cleanup). Newest first. Entries never contain credentials, raw configuration documents or exception text.", "由最近 200 条脱敏生命周期事件（加载、连接、断开、失败、清理）组成的有界环形日志，最新在前。条目绝不包含凭据、原始配置文档或异常文本。"),
         ["tools.log.empty"] = new("No runtime activity has been recorded yet. Events appear here after the runtime loads, connects, fails or cleans up.", "尚未记录运行时活动。运行时加载、连接、失败或清理后会在此显示事件。"),

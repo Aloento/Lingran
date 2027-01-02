@@ -174,6 +174,27 @@ public sealed class ToolsPageViewModel : PageViewModel
     /// <summary>Whether the connected carrier is the primary path, a fallback tier or unverified.</summary>
     public string SnapshotFallbackStateText => _runtime?.FallbackStateText ?? Text["carrier.active.awaiting"];
 
+    /// <summary>Heading for the routing and protection rows in the runtime snapshot card.</summary>
+    public string SnapshotProtectionTitle => Text["tools.snapshot.protection.title"];
+
+    /// <summary>Label for the TUN row.</summary>
+    public string SnapshotTunLabel => Text["shell.signal.tun.label"];
+
+    /// <summary>Live TUN state from the shared session.</summary>
+    public string SnapshotTunText => _runtime?.TunSignalText ?? Text["shell.signal.notLoaded"];
+
+    /// <summary>Label for the DNS row.</summary>
+    public string SnapshotDnsLabel => Text["shell.signal.dns.label"];
+
+    /// <summary>Live DNS mode and Fake-IP state from the shared session.</summary>
+    public string SnapshotDnsText => _runtime?.DnsSignalText ?? Text["shell.signal.notLoaded"];
+
+    /// <summary>Label for the rule-set row.</summary>
+    public string SnapshotRulesLabel => Text["shell.signal.rules.label"];
+
+    /// <summary>Live rule-set bundle and update state from the shared session.</summary>
+    public string SnapshotRulesText => _runtime?.RuleSetSignalText ?? Text["shell.signal.notLoaded"];
+
     /// <summary>Heading of the runtime activity log card.</summary>
     public string RuntimeLogTitle => Text["tools.log.title"];
 

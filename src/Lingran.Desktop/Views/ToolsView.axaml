@@ -53,6 +53,25 @@
                         </StackPanel>
                     </Border>
                 </Grid>
+                <Border Classes="subcard" Padding="12,10" AutomationProperties.AutomationId="tools.snapshot.protection">
+                    <StackPanel Spacing="8">
+                        <TextBlock Classes="h4" Text="{Binding SnapshotProtectionTitle}" />
+                        <UniformGrid Columns="3" ColumnSpacing="12" RowSpacing="8">
+                            <StackPanel Spacing="2" Margin="0,0,8,0">
+                                <TextBlock Classes="metricLabel" Text="{Binding SnapshotTunLabel}" />
+                                <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding SnapshotTunText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Spacing="2" Margin="0,0,8,0">
+                                <TextBlock Classes="metricLabel" Text="{Binding SnapshotDnsLabel}" />
+                                <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding SnapshotDnsText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Spacing="2">
+                                <TextBlock Classes="metricLabel" Text="{Binding SnapshotRulesLabel}" />
+                                <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding SnapshotRulesText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </UniformGrid>
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </Border>
         <Border Classes="notice" IsVisible="{Binding ShowNotAttached}">
