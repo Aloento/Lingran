@@ -146,15 +146,21 @@ internal sealed class StreamSender
     private long _reportRepairTokensMax;
     private const uint MaxUntrustedReportSeqAdvance = 1u << 20;
     private readonly ReportAuthentication _reportAuth;
+    // True only for report-authentication-gated sessions before EnableReportAuthentication installs the key.
+    // No REPORT may be built or sent in that window, so partial blocks must not scale their parity down: the
+    // TLS 1.3 / TS1Q / nonce handshake bytes have no report-driven HARQ fallback until authentication completes.
+    private bool _reportAuthenticationPending;
     private long _reportAuthenticationFailures;
     private long _reportAuthenticationPreKeyRejections;
     // Opt-in repair-scheduler trace (LINGRAN_STREAMCORE_DIAG_REPAIR=1); default off, diagnostics only.
     private static readonly bool DiagnosticRepairTrace = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_REPAIR"));
     private long _lastRepairTraceUs;
 
-    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, IRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null)
+    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, IRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null,
+        bool reportAuthenticationPending = false)
     {
         _cfg = config ?? throw new ArgumentNullException(nameof(config));
+        _reportAuthenticationPending = reportAuthenticationPending;
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         context.Validate();
@@ -506,10 +512,13 @@ internal sealed class StreamSender
         // steady-state zero-loss blocks keep zero parity and pay no permanent overhead (Brutal is Fixed).
         if (_cfg.AdaptiveParity && _cfg.RateControlMode == RateControlMode.Bbr && baseRows == 0 && _cfg.AdaptiveProbeBaseParityRows > 0 && _controller.IsHighRateRegime)
             baseRows = Math.Min(_cfg.AdaptiveProbeBaseParityRows, _cfg.AdaptiveMaxBaseParityRows);
-        if (_cfg.AdaptiveParity && _cfg.AdaptivePartialBlockParityScaling && baseRows > 0 && dataCount < _cfg.K)
+        if (_cfg.AdaptiveParity && _cfg.AdaptivePartialBlockParityScaling && baseRows > 0 && dataCount < _cfg.K
+            && !_reportAuthenticationPending)
         {
             // A short block has proportionally fewer data symbols to protect. Keep at least one parity row when
             // the full-block policy asked for protection so a single missing symbol still decodes without HARQ.
+            // While REPORT authentication is still pending, no HARQ repair can be requested, so short handshake
+            // blocks keep the full base-row protection instead of scaling parity down toward one row.
             baseRows = Math.Max(1, (baseRows * dataCount + _cfg.K - 1) / _cfg.K);
         }
         if (baseRows > 0)
@@ -1075,6 +1084,7 @@ internal sealed class StreamSender
     internal void EnableReportAuthentication(ReadOnlySpan<byte> key)
     {
         _reportAuth.Enable(key);
+        _reportAuthenticationPending = false;
         ResetBootstrapControlState();
     }
 

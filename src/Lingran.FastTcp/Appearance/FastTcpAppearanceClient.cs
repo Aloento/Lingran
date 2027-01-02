@@ -25,7 +25,9 @@ public sealed class FastTcpAppearanceClientOptions
     public FastTcpAppearanceOsTemplate OsTemplate { get; init; } = FastTcpAppearanceOsTemplate.Linux;
     public int MtuBytes { get; init; } = FastTcpTlsRecordLook.StandardMtuBytes;
     /// <summary>Optional short-lived bootstrap Bearer token obtained from the HTTPS cover front door. It is
-    /// sent once as the first appearance payload before the upper layer's StreamCore handshake.</summary>
+    /// sent as the first appearance payload before the upper layer's StreamCore handshake. The same-seq record is
+    /// retransmitted on the SynRetryMs cadence, up to MaxSynAttempts total transmissions, until the peer sends any
+    /// application datagram, the transport closes, or the client is disposed.</summary>
     public string? BootstrapToken { get; init; }
 
     /// <summary>Builds a StreamCore protocol config sized for this endpoint's record-look geometry (symbol 1408, or 1396 with TCP timestamps, at MTU 1500).</summary>
@@ -62,6 +64,9 @@ public sealed class FastTcpAppearanceClientOptions
 /// legacy admission token is requested); after that, every StreamCore datagram becomes one PSH|ACK segment, wrapped
 /// in the outer TLS application-data record look by default. There is no stream retransmission, pacing, congestion
 /// control, RACK or tail-loss probing. Incoming packets are fed synchronously with <see cref="ProcessIncomingPacket"/>.
+/// The one bootstrap token record is an exception on the send side: it is retained and retransmitted with its original
+/// sequence range on the bounded SynRetryMs/MaxSynAttempts schedule so a single lost token frame does not wedge the
+/// appearance flow before StreamCore's own cookie, TLS 1.3 and TS1Q checks have even run.
 /// </summary>
 public sealed class FastTcpAppearanceClient : IAsyncDisposable
 {
@@ -84,6 +89,7 @@ public sealed class FastTcpAppearanceClient : IAsyncDisposable
     private readonly byte[] _serverAddressBytes;
     private readonly object _gate = new();
     private readonly Dictionary<ushort, ClientEntry> _entries = new();
+    private readonly CancellationTokenSource _lifetime = new();
     private int _nextEphemeralPort = 40000;
     private int _disposed;
     private long _synSent, _synAckReceived, _invalidPackets, _ignoredPackets, _resets, _finPackets;
@@ -186,7 +192,14 @@ public sealed class FastTcpAppearanceClient : IAsyncDisposable
                     FastTcpAppearanceSessionTransport transport = await entry.Completion.Task.WaitAsync(TimeSpan.FromMilliseconds(_options.SynRetryMs), cancellationToken).ConfigureAwait(false);
                     string? bootstrapToken = overrideBootstrapToken ? bootstrapTokenOverride : _options.BootstrapToken;
                     if (bootstrapToken is { } token)
-                        await transport.SendAsync(FastTcpBootstrapWire.Encode(token), cancellationToken).ConfigureAwait(false);
+                    {
+                        // Retain the built wire packet so retransmissions repeat the identical sequence range. This
+                        // happens before the upper StreamCore cookie handshake starts and grants no authentication:
+                        // the server still has to redeem the one-time token, validate the cookie HMAC and complete
+                        // TLS 1.3 plus TS1Q admission.
+                        transport.SendRetained(FastTcpBootstrapWire.Encode(token));
+                        StartBootstrapTokenRetransmission(transport);
+                    }
                     return transport;
                 }
                 catch (TimeoutException) { }
@@ -203,6 +216,28 @@ public sealed class FastTcpAppearanceClient : IAsyncDisposable
             if (late is not null) { lock (_gate) _entries.Remove(entry.LocalPort); await late.DisposeAsync().ConfigureAwait(false); }
             throw;
         }
+    }
+
+    private void StartBootstrapTokenRetransmission(FastTcpAppearanceSessionTransport transport)
+    {
+        int maxRetries = _options.MaxSynAttempts - 1;
+        if (maxRetries <= 0) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                for (int retry = 0; retry < maxRetries; retry++)
+                {
+                    // Pure ACKs are ignored on purpose: a cover proxy also acknowledges segments, and a cover
+                    // classification must not stop the retransmission of a possibly still-pending token record.
+                    await Task.Delay(_options.SynRetryMs, _lifetime.Token).ConfigureAwait(false);
+                    if (transport.IsClosed || transport.DatagramsReceived > 0) return;
+                    if (!transport.TryRetransmitRetained()) return;
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+        });
     }
 
     /// <summary>Feeds one raw IPv4/IPv6 packet captured for this client; non-matching or invalid packets are counted and ignored.</summary>
@@ -311,6 +346,7 @@ public sealed class FastTcpAppearanceClient : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _lifetime.Cancel();
         List<ClientEntry> entries;
         lock (_gate)
         {

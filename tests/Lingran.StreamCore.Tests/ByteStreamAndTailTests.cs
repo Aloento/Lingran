@@ -297,4 +297,40 @@ public sealed class ByteStreamAndTailTests
         Assert.Equal(8, fullSender.ParityPacketsSent);
         Assert.Equal(fullPayload.Length, fullReceiver.DeliveredAppBytes);
     }
+
+    [Fact]
+    public void ReportAuthenticationGatedSender_KeepsFullBaseParityForPartialBootstrapBlocks()
+    {
+        ProtocolConfig gated = TestSupport.DirectConfig(symbolBytes: 1400, symbolCount: 64, baseRows: 8, extraRows: 8, tailFlushMs: 1,
+            adaptiveParity: true, adaptiveInitialLossEstimate: 0.05, adaptiveBlockFailureTarget: 0.02, adaptiveMidLossMaxBaseRows: 20,
+            adaptivePartialBlockParityScaling: true);
+        Assert.Equal(8, gated.InitialBaseParityRows);
+        StreamCoreSessionId id = StreamCoreSessionId.CreateRandom();
+        var sendRing = new ByteRingBuffer(gated.MaxSendBufferBytes);
+        var receiveRing = new ByteRingBuffer(gated.MaxReceiveBufferBytes);
+        var reportAuth = new ReportAuthentication();
+        var sender = new StreamSender(gated, sendRing, RateControllerFactory.Create(gated),
+            new StreamCoreSessionContext(id, StreamCoreRole.Initiator), reportAuth, reportAuthenticationPending: true);
+        var receiver = new StreamReceiver(gated, receiveRing, new StreamCoreSessionContext(id, StreamCoreRole.Responder));
+        byte[] bootstrapPayload = TestSupport.MakePattern(41, 10 * 1400);
+        sendRing.Write(bootstrapPayload);
+        TestSupport.PumpOnce(sender, receiver, gated, 0, deliverReports: false);
+        TestSupport.PumpOnce(sender, receiver, gated, 5_000, deliverReports: false);
+        Assert.Equal(1u, sender.SealedBlocks);
+        Assert.Equal(1, sender.BlocksSealedPartial);
+        // 10 data symbols would scale to ceil(8 * 10 / 64) = 2 rows after authentication; while REPORT
+        // authentication is still pending the partial TLS/TS1Q bootstrap block keeps all 8 base rows.
+        Assert.Equal(8, sender.ParityPacketsSent);
+        Assert.Equal(bootstrapPayload.Length, receiver.DeliveredAppBytes);
+        Assert.False(reportAuth.IsEnabled);
+        sender.EnableReportAuthentication(Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray());
+        Assert.True(reportAuth.IsEnabled);
+        byte[] regularPayload = TestSupport.MakePattern(43, 10 * 1400);
+        sendRing.Write(regularPayload);
+        TestSupport.PumpOnce(sender, receiver, gated, 10_000, deliverReports: false);
+        TestSupport.PumpOnce(sender, receiver, gated, 15_000, deliverReports: false);
+        Assert.Equal(2u, sender.SealedBlocks);
+        Assert.Equal(10, sender.ParityPacketsSent);
+        Assert.Equal(bootstrapPayload.Length + regularPayload.Length, receiver.DeliveredAppBytes);
+    }
 }
