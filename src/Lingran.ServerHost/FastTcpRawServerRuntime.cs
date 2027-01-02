@@ -2,7 +2,9 @@ using System.Collections.Concurrent;
 using System.Net.Security;
 using Lingran.Auth;
 using Lingran.Config;
+using Lingran.Exit;
 using Lingran.FastTcp.Appearance;
+using Lingran.FastTcp.Datagram;
 using Lingran.FastTcp.Raw;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Security;
@@ -24,6 +26,7 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
     private readonly StreamCoreCoverCertificateSource _certificateSource;
     private readonly ProtocolConfig _protocolConfig;
     private readonly TunnelSessionServer? _muxServer;
+    private readonly FastTcpDatagramServer _datagramServer;
     private readonly CancellationTokenSource _stopCts = new();
     private readonly Task _acceptLoop;
     private readonly ConcurrentDictionary<Task, byte> _sessions = new();
@@ -42,14 +45,32 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
         StreamCoreCoverCertificateSource certificateSource,
         ProtocolConfig protocolConfig,
         int maxConcurrentSessions,
-        FastTcpRawProtocolProfile protocolProfile)
+        FastTcpRawProtocolProfile protocolProfile,
+        ServerHostFastTcpRawOptions rawOptions,
+        FastTcpAppearanceServerOptions appearanceOptions)
     {
         _listener = listener ?? throw new ArgumentNullException(nameof(listener));
         _processor = processor ?? throw new ArgumentNullException(nameof(processor));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _certificateSource = certificateSource ?? throw new ArgumentNullException(nameof(certificateSource));
         _protocolConfig = protocolConfig ?? throw new ArgumentNullException(nameof(protocolConfig));
+        ArgumentNullException.ThrowIfNull(rawOptions);
+        ArgumentNullException.ThrowIfNull(appearanceOptions);
         _maxConcurrentSessions = maxConcurrentSessions;
+        var datagramOptions = new FastTcpDatagramServerOptions
+        {
+            UdpAuthorizer = rawOptions.UdpAuthorizer ?? settings.UdpAuthorizer,
+            UdpConnector = rawOptions.UdpConnector ?? settings.UdpConnector,
+            IcmpAuthorizer = rawOptions.IcmpAuthorizer ?? DenyAllIcmpExitAuthorizer.Instance,
+            IcmpConnector = rawOptions.IcmpConnector,
+            ConnectTimeout = rawOptions.DatagramConnectTimeout ?? settings.ConnectTimeout,
+            IdleTimeout = rawOptions.DatagramIdleTimeout,
+            IcmpEchoTimeout = rawOptions.DatagramIcmpEchoTimeout,
+            MaxAssociationsPerFlow = rawOptions.DatagramMaxAssociations,
+            MaxAssociationsPerIp = rawOptions.DatagramMaxAssociations,
+        };
+        _datagramServer = new FastTcpDatagramServer(appearanceOptions, datagramOptions);
+        _listener.Server.NativeDatagramHandler = _datagramServer.Accept;
         if (protocolProfile == FastTcpRawProtocolProfile.LossyWan)
         {
             _muxServer = new TunnelSessionServer(new TunnelEstablishedServerOptions
@@ -67,6 +88,7 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
     }
 
     internal FastTcpRawListener Listener => _listener;
+    internal FastTcpDatagramServer DatagramServer => _datagramServer;
     internal int ActiveSessions => Volatile.Read(ref _activeSessions);
     internal long AcceptedSessions => Interlocked.Read(ref _acceptedSessions);
     internal long RejectedSessions => Interlocked.Read(ref _rejectedSessions);
@@ -159,6 +181,8 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try { await _stopCts.CancelAsync().ConfigureAwait(false); } catch (Exception) { }
+        _listener.Server.NativeDatagramHandler = null;
+        try { await _datagramServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         try { await _listener.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         try { await _acceptLoop.ConfigureAwait(false); } catch (Exception) { }
         Task[] active = _sessions.Keys.ToArray();

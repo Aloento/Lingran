@@ -176,6 +176,14 @@ public sealed class FastTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
     public IPEndPoint RemoteEndPoint => _options.RemoteEndPoint;
     public bool IsClosed => Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _peerAborted) != 0;
     public bool RecordLookEnabled => _recordLookKey is not null;
+    /// <summary>The initial client-to-server pseudo-TCP sequence number of this appearance session.</summary>
+    public uint InitialSendSequence => _options.InitialSendSequence;
+    /// <summary>The initial server-to-client pseudo-TCP acknowledgment number of this appearance session.</summary>
+    public uint InitialAcknowledgmentSequence => _options.InitialAcknowledgmentSequence;
+    /// <summary>Configured IP MTU budget for emitted appearance packets.</summary>
+    public int MtuBytes => _options.MtuBytes;
+    /// <summary>True when emitted segments carry TCP timestamps.</summary>
+    public bool EnableTimestamps => _options.EnableTimestamps;
     public uint SendSequence => unchecked((uint)Volatile.Read(ref _sendSequence));
     public uint AcknowledgmentSequence => unchecked((uint)Volatile.Read(ref _acknowledgmentSequence));
     /// <summary>Number of application datagrams accepted into the inbound FIFO so far.</summary>

@@ -5,6 +5,7 @@ using Lingran.Config;
 using Lingran.Entry;
 using Lingran.Exit;
 using Lingran.FastTcp.Appearance;
+using Lingran.FastTcp.Datagram;
 using Lingran.FastTcp.Raw;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Security;
@@ -72,7 +73,7 @@ public sealed class FastTcpRawExitOptions
 /// logical flows over that session, rebuilding it only for a future flow after the shared session fails.
 /// Bootstrap tokens are placed only inside the first appearance payload.
 /// </summary>
-public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostFastTcpCarrier
+public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHostDirectUdpExit, IClientHostDirectIcmpExit, IClientHostDirectExitEndpoint, IClientHostFastTcpCarrier
 {
     private readonly string _nodeId;
     private readonly FastTcpRawExitOptions _options;
@@ -83,7 +84,9 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
     private string? _initialBootstrapToken;
     private readonly object _initialTokenGate = new();
     private readonly SemaphoreSlim _sessionGate = new(1, 1);
+    private readonly SemaphoreSlim _datagramGate = new(1, 1);
     private TunnelClientSession? _sharedSession;
+    private FastTcpDatagramClientSession? _datagramSession;
     private bool _standaloneAppearanceConnected;
     private IFastTcpPacketDevice? _device;
     private FastTcpRawCarrier? _carrier;
@@ -157,6 +160,231 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
         }
         return ValueTask.CompletedTask;
     }
+
+    /// <summary>True when this connected raw exit can open native FastTCP UDP associations with its configured admission key.</summary>
+    public bool IsUdpEnabled => IsNativeDatagramAvailable();
+
+    /// <summary>True when this connected raw exit can open native FastTCP ICMP/ICMPv6 echo associations with its configured admission key.</summary>
+    public bool IsIcmpEnabled => IsNativeDatagramAvailable();
+
+    private bool IsNativeDatagramAvailable()
+    {
+        if (State != ClientRuntimeState.Connected || _carrier is null || _appearance is null) return false;
+        if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _disposed) != 0) return false;
+        return FastTcpDatagramProtocol.IsAdmissionKeyUsable(_appearance.AdmissionKey);
+    }
+
+    /// <summary>Opens one UDP association carried natively by an unreliable FastTCP appearance session, never over the reliable TCP mux or a TCP stream.</summary>
+    public async ValueTask<IEntryUdpFlow> OpenUdpExitAsync(UdpExitRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        using var openCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
+        CancellationToken flowToken = openCts.Token;
+        try
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                FastTcpDatagramClientSession session = await EnsureDatagramSessionAsync(flowToken).ConfigureAwait(false);
+                try
+                {
+                    FastTcpDatagramUdpFlow flow = await session.OpenUdpAsync(request, flowToken).ConfigureAwait(false);
+                    Volatile.Write(ref _connectedRemoteEndPoint, _appearance!.ServerEndPoint);
+                    return new AdmittedDatagramUdpFlow(flow);
+                }
+                catch (FastTcpDatagramOpenException exception)
+                {
+                    throw MapDatagramOpenFailure(exception);
+                }
+                catch (Exception exception) when (attempt == 0 && !session.IsAlive && IsRecoverableSharedSessionFailure(exception, cancellationToken))
+                {
+                    await InvalidateDatagramSessionAsync(session).ConfigureAwait(false);
+                }
+            }
+            throw new InvalidOperationException("The native FastTCP UDP association open did not complete.");
+        }
+        catch (EntryFlowDispatchException) { throw; }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
+        { throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit closed before the UDP association was established."); }
+        catch (ArgumentException exception)
+        { throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination is not a supported numeric unicast endpoint.", exception); }
+        catch (TimeoutException exception)
+        { throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The raw FastTCP exit timed out opening the UDP association.", exception); }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException or ObjectDisposedException or System.Net.Sockets.SocketException)
+        { throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit could not establish a UDP association.", exception); }
+    }
+
+    /// <summary>Opens one ICMP or ICMPv6 echo association carried natively by an unreliable FastTCP appearance session, never over the reliable TCP mux or a TCP stream.</summary>
+    public async ValueTask<IEntryIcmpFlow> OpenIcmpExitAsync(IcmpExitRequest request, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        using var openCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
+        CancellationToken flowToken = openCts.Token;
+        try
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                FastTcpDatagramClientSession session = await EnsureDatagramSessionAsync(flowToken).ConfigureAwait(false);
+                try
+                {
+                    FastTcpDatagramIcmpFlow flow = await session.OpenIcmpAsync(request, flowToken).ConfigureAwait(false);
+                    Volatile.Write(ref _connectedRemoteEndPoint, _appearance!.ServerEndPoint);
+                    return new AdmittedDatagramIcmpFlow(flow);
+                }
+                catch (FastTcpDatagramOpenException exception)
+                {
+                    throw MapDatagramOpenFailure(exception);
+                }
+                catch (Exception exception) when (attempt == 0 && !session.IsAlive && IsRecoverableSharedSessionFailure(exception, cancellationToken))
+                {
+                    await InvalidateDatagramSessionAsync(session).ConfigureAwait(false);
+                }
+            }
+            throw new InvalidOperationException("The native FastTCP ICMP association open did not complete.");
+        }
+        catch (EntryFlowDispatchException) { throw; }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
+        { throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit closed before the ICMP association was established."); }
+        catch (ArgumentException exception)
+        { throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The ICMP destination is not a supported numeric unicast endpoint.", exception); }
+        catch (TimeoutException exception)
+        { throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The raw FastTCP exit timed out opening the ICMP association.", exception); }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException or ObjectDisposedException or System.Net.Sockets.SocketException)
+        { throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit could not establish an ICMP association.", exception); }
+    }
+
+    private static EntryFlowDispatchException MapDatagramOpenFailure(FastTcpDatagramOpenException exception)
+    {
+        EntryFlowFailure failure = exception.Status switch
+        {
+            FastTcpDatagramStatus.Denied => EntryFlowFailure.Denied,
+            FastTcpDatagramStatus.InvalidRequest => EntryFlowFailure.InvalidTarget,
+            FastTcpDatagramStatus.Timeout => EntryFlowFailure.Timeout,
+            FastTcpDatagramStatus.Success => EntryFlowFailure.Failed,
+            _ => EntryFlowFailure.Unavailable,
+        };
+        return new EntryFlowDispatchException(failure, "The raw FastTCP exit refused the native datagram association.", exception);
+    }
+
+    private async ValueTask<FastTcpDatagramClientSession> EnsureDatagramSessionAsync(CancellationToken flowToken)
+    {
+        await _datagramGate.WaitAsync(flowToken).ConfigureAwait(false);
+        try
+        {
+            if (_lifetimeToken.IsCancellationRequested)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit closed before the datagram association was established.");
+            if (State != ClientRuntimeState.Connected || _carrier is null || _appearance is null)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit is not connected.");
+            FastTcpDatagramClientSession? current = Volatile.Read(ref _datagramSession);
+            if (current is not null && current.IsAlive) return current;
+            if (current is not null)
+            {
+                Volatile.Write(ref _datagramSession, null);
+                await DisposeQuietlyAsync(current).ConfigureAwait(false);
+            }
+            FastTcpDatagramClientSession created = await CreateDatagramSessionAsync(flowToken).ConfigureAwait(false);
+            if (_lifetimeToken.IsCancellationRequested)
+            {
+                await DisposeQuietlyAsync(created).ConfigureAwait(false);
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The raw FastTCP exit closed before the datagram association was established.");
+            }
+            Volatile.Write(ref _datagramSession, created);
+            return created;
+        }
+        finally
+        {
+            _datagramGate.Release();
+        }
+    }
+
+    private async ValueTask<FastTcpDatagramClientSession> CreateDatagramSessionAsync(CancellationToken flowToken)
+    {
+        FastTcpAppearanceClientOptions appearance = _appearance!;
+        string? bootstrapToken = null;
+        bool overrideBootstrapToken = false;
+        if (_bootstrapOptions is { } bootstrap)
+        {
+            string? initialToken;
+            lock (_initialTokenGate)
+            {
+                initialToken = _initialBootstrapToken;
+                _initialBootstrapToken = null;
+            }
+            if (initialToken is not null)
+            {
+                bootstrapToken = initialToken;
+                overrideBootstrapToken = true;
+            }
+            else
+            {
+                ClientHostFastTcpBootstrapContext fresh = await ClientHostFastTcpBootstrap.AcquireAsync(bootstrap, flowToken).ConfigureAwait(false);
+                appearance = fresh.AppearanceOptions;
+                bootstrapToken = appearance.BootstrapToken;
+                overrideBootstrapToken = true;
+            }
+        }
+        else
+        {
+            lock (_initialTokenGate)
+            {
+                if (_standaloneAppearanceConnected)
+                {
+                    // Never replay the one initial appearance token on a replacement session.
+                    bootstrapToken = null;
+                    overrideBootstrapToken = true;
+                }
+                _standaloneAppearanceConnected = true;
+            }
+        }
+        if (!FastTcpDatagramProtocol.IsAdmissionKeyUsable(appearance.AdmissionKey))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The raw FastTCP exit has no usable admission key for native datagrams.");
+        FastTcpAppearanceSessionTransport? transport = null;
+        try
+        {
+            transport = overrideBootstrapToken
+                ? await _carrier!.ConnectWithBootstrapTokenAsync(0, bootstrapToken, flowToken).ConfigureAwait(false)
+                : await _carrier!.ConnectAsync(0, flowToken).ConfigureAwait(false);
+            var session = new FastTcpDatagramClientSession(transport, appearance.AdmissionKey!);
+            transport = null;
+            Volatile.Write(ref _connectedRemoteEndPoint, appearance.ServerEndPoint);
+            return session;
+        }
+        finally
+        {
+            if (transport is not null)
+            {
+                try { await transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
+    }
+
+    private async ValueTask InvalidateDatagramSessionAsync(FastTcpDatagramClientSession failed)
+    {
+        await _datagramGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (ReferenceEquals(Volatile.Read(ref _datagramSession), failed))
+            {
+                Volatile.Write(ref _datagramSession, null);
+                await DisposeQuietlyAsync(failed).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _datagramGate.Release();
+        }
+    }
+
+    private static async ValueTask DisposeQuietlyAsync(FastTcpDatagramClientSession session)
+    {
+        try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+    }
+
+    internal FastTcpDatagramClientSession? DatagramSessionForTesting => Volatile.Read(ref _datagramSession);
 
     /// <summary>Opens one proxied TCP flow for the requested numeric TCP destination over the direct or shared raw-session path.</summary>
     public async ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken = default)
@@ -492,6 +720,13 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
         {
             TunnelClientSession? shared = Interlocked.Exchange(ref _sharedSession, null);
             if (shared is not null) await DisposeSharedSessionQuietlyAsync(shared).ConfigureAwait(false);
+            await _datagramGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                FastTcpDatagramClientSession? datagrams = Interlocked.Exchange(ref _datagramSession, null);
+                if (datagrams is not null) await DisposeQuietlyAsync(datagrams).ConfigureAwait(false);
+            }
+            finally { _datagramGate.Release(); }
             FastTcpRawCarrier? carrier = Interlocked.Exchange(ref _carrier, null);
             if (carrier is not null)
             {
@@ -550,6 +785,41 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             try { await _flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         }
+    }
+
+    private sealed class AdmittedDatagramUdpFlow : IEntryUdpFlow
+    {
+        private readonly FastTcpDatagramUdpFlow _flow;
+
+        internal AdmittedDatagramUdpFlow(FastTcpDatagramUdpFlow flow) => _flow = flow;
+
+        public ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken = default)
+            => _flow.SendAsync(datagram, cancellationToken);
+
+        public async ValueTask<EntryDatagram?> ReceiveAsync(CancellationToken cancellationToken = default)
+        {
+            byte[]? payload = await _flow.ReceiveAsync(cancellationToken).ConfigureAwait(false);
+            if (payload is null) return null;
+            return new EntryDatagram(payload);
+        }
+
+        public ValueTask DisposeAsync() => _flow.DisposeAsync();
+    }
+
+    private sealed class AdmittedDatagramIcmpFlow : IEntryIcmpFlow
+    {
+        private readonly FastTcpDatagramIcmpFlow _flow;
+
+        internal AdmittedDatagramIcmpFlow(FastTcpDatagramIcmpFlow flow) => _flow = flow;
+
+        public async ValueTask<ReadOnlyMemory<byte>?> EchoAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+        {
+            byte[]? reply = await _flow.EchoAsync(payload, cancellationToken).ConfigureAwait(false);
+            if (reply is null) return null;
+            return new ReadOnlyMemory<byte>(reply);
+        }
+
+        public ValueTask DisposeAsync() => _flow.DisposeAsync();
     }
 
     private static async ValueTask DisposeQuietlyAsync(StreamCoreTlsSession session)

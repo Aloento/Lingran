@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Lingran.Config;
 using Lingran.Cover.Certificates;
 using Lingran.Auth;
+using Lingran.Exit;
 using Lingran.FastTcp.Appearance;
 using Lingran.FastTcp.Raw;
 using Lingran.StreamCore;
@@ -121,6 +122,30 @@ public sealed class ServerHostFastTcpRawOptions
     /// <summary>Raw FastTCP protocol tuning profile; client and server must select the same profile. Default lossyWan uses BBR, 100 Mbps initial rate and adaptive lossy-WAN tuning; use default for the original tuning.</summary>
     public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.LossyWan;
 
+    /// <summary>Optional UDP exit policy for native FastTCP datagrams; null reuses the StreamCore UDP allow-list authorizer.</summary>
+    public IUdpExitAuthorizer? UdpAuthorizer { get; init; }
+
+    /// <summary>Optional UDP exit connector for native FastTCP datagrams; null reuses the StreamCore UDP connector.</summary>
+    public IUdpExitConnector? UdpConnector { get; init; }
+
+    /// <summary>Optional ICMP/ICMPv6 echo exit policy for native FastTCP associations; null denies every request (fail closed).</summary>
+    public IIcmpExitAuthorizer? IcmpAuthorizer { get; init; }
+
+    /// <summary>Optional ICMP/ICMPv6 echo exit connector for native FastTCP associations; null keeps ICMP disabled (fail closed).</summary>
+    public IIcmpExitConnector? IcmpConnector { get; init; }
+
+    /// <summary>Timeout for opening one native FastTCP datagram association; null reuses the StreamCore connect timeout.</summary>
+    public TimeSpan? DatagramConnectTimeout { get; init; }
+
+    /// <summary>Idle timeout for one native FastTCP UDP/ICMP association.</summary>
+    public TimeSpan DatagramIdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
+
+    /// <summary>How long one native FastTCP ICMP echo waits for an exit reply before reporting no reply.</summary>
+    public TimeSpan DatagramIcmpEchoTimeout { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Maximum native FastTCP UDP/ICMP associations per appearance session and per client IP.</summary>
+    public int DatagramMaxAssociations { get; init; } = 64;
+
     /// <summary>True for host-derived default listeners that may skip raw startup with a warning; explicit listeners fail closed.</summary>
     internal bool Optional { get; init; }
 
@@ -137,6 +162,10 @@ public sealed class ServerHostFastTcpRawOptions
         if (PumpSendBatchSize is < 1 or > 4096) throw new ArgumentException("FastTcpRaw.PumpSendBatchSize must be in 1..4096.");
         if (OutboundCapacity is < 1 or > 1_000_000) throw new ArgumentException("FastTcpRaw.OutboundCapacity must be in 1..1000000.");
         if (!Enum.IsDefined(ProtocolProfile)) throw new ArgumentException("FastTcpRaw.ProtocolProfile must be default or lossyWan.");
+        if (DatagramConnectTimeout is { } datagramConnect && datagramConnect <= TimeSpan.Zero) throw new ArgumentException("FastTcpRaw.DatagramConnectTimeout must be positive.");
+        if (DatagramIdleTimeout <= TimeSpan.Zero) throw new ArgumentException("FastTcpRaw.DatagramIdleTimeout must be positive.");
+        if (DatagramIcmpEchoTimeout <= TimeSpan.Zero) throw new ArgumentException("FastTcpRaw.DatagramIcmpEchoTimeout must be positive.");
+        if (DatagramMaxAssociations is < 1 or > 1024) throw new ArgumentException("FastTcpRaw.DatagramMaxAssociations must be in 1..1024.");
     }
 }
 

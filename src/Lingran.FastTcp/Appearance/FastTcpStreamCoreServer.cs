@@ -1,5 +1,6 @@
 using System.Net;
 using System.Threading.Channels;
+using Lingran.FastTcp.Datagram;
 using Lingran.StreamCore;
 
 namespace Lingran.FastTcp.Appearance;
@@ -78,6 +79,8 @@ public sealed class FastTcpStreamCoreServer : IAsyncDisposable
 
     public FastTcpAppearanceServer Appearance => _appearance;
     public StreamCoreHandshakeServer HandshakeServer => _handshake;
+    /// <summary>Optional handler receiving appearance sessions whose first authenticated payload selected the native FastTCP datagram protocol. Without a handler such sessions are disposed.</summary>
+    public Action<FastTcpAppearanceAcceptedClient>? NativeDatagramHandler { get; set; }
     /// <summary>Optional StreamCore protocol config validated against the record-look geometry at construction; pass it to the TLS session factory.</summary>
     public ProtocolConfig? ProtocolConfig { get; }
     public long HandshakeDroppedDatagrams => Interlocked.Read(ref _handshakeDrops);
@@ -102,6 +105,20 @@ public sealed class FastTcpStreamCoreServer : IAsyncDisposable
             while (!_lifetime.IsCancellationRequested)
             {
                 FastTcpAppearanceAcceptedClient client = await _appearance.AcceptAsync(_lifetime.Token).ConfigureAwait(false);
+                if (client.IsNativeDatagram)
+                {
+                    Action<FastTcpAppearanceAcceptedClient>? handler = NativeDatagramHandler;
+                    if (handler is null)
+                    {
+                        _ = client.Transport.DisposeAsync();
+                    }
+                    else
+                    {
+                        try { handler(client); }
+                        catch (Exception) { _ = client.Transport.DisposeAsync(); }
+                    }
+                    continue;
+                }
                 Task task = HandleHandshakeAsync(client);
                 lock (_tasksGate) _handshakeTasks.Add(task);
             }

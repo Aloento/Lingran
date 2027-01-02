@@ -476,7 +476,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 receiveBatchSize: rawOptions.PumpReceiveBatchSize, sendBatchSize: rawOptions.PumpSendBatchSize,
                 outboundCapacity: rawOptions.OutboundCapacity);
             return new FastTcpRawServerRuntime(rawListener, processor, settings, certificateSource, rawProtocol,
-                rawOptions.MaxConcurrentSessions, rawOptions.ProtocolProfile);
+                rawOptions.MaxConcurrentSessions, rawOptions.ProtocolProfile, rawOptions, appearanceOptions);
         }
         catch (Exception exception)
         {

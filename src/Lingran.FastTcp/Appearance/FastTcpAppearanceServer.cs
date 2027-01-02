@@ -102,7 +102,11 @@ public sealed class FastTcpAppearanceServerOptions
 }
 
 public sealed record FastTcpAppearanceAcceptedClient(
-    FastTcpAppearanceSessionTransport Transport, IPEndPoint LocalEndPoint, IPEndPoint RemoteEndPoint);
+    FastTcpAppearanceSessionTransport Transport, IPEndPoint LocalEndPoint, IPEndPoint RemoteEndPoint)
+{
+    /// <summary>True when the first authenticated payload selected the native FastTCP datagram protocol.</summary>
+    public bool IsNativeDatagram { get; init; }
+}
 
 /// <summary>
 /// Server-side pseudo-TCP appearance demultiplexer. Standard OS-shaped SYN/SYN-ACK handshakes carry no custom TCP
@@ -139,6 +143,7 @@ public sealed class FastTcpAppearanceServer : IAsyncDisposable
         public required bool Timestamps;
         public required uint ServerTimestamp;
         public required uint PeerTimestamp;
+        public bool IsNativeDatagram;
         public FastTcpAppearanceSessionTransport? Transport;
     }
     private sealed class PendingEntry
@@ -473,7 +478,7 @@ public sealed class FastTcpAppearanceServer : IAsyncDisposable
     private void EnqueueAcceptedLocked(SessionEntry session, FlowKey key, FastTcpAppearanceSessionTransport transport, IPEndPoint remote)
     {
         Interlocked.Increment(ref _acceptedSessions);
-        var accepted = new FastTcpAppearanceAcceptedClient(transport, LocalEndPointFor(key), remote);
+        var accepted = new FastTcpAppearanceAcceptedClient(transport, LocalEndPointFor(key), remote) { IsNativeDatagram = session.IsNativeDatagram };
         if (!_accepted.Writer.TryWrite(accepted)) transport.AbortFromPeer();
     }
 
@@ -657,7 +662,7 @@ public sealed class FastTcpAppearanceServer : IAsyncDisposable
             }
             try
             {
-                bool looksLikeSession = LooksLikeStreamCore(inner);
+                int sessionKind = ClassifySession(inner);
                 if (_options.BootstrapTokens is { } authority)
                 {
                     if (pending.TokenAccepted)
@@ -669,7 +674,7 @@ public sealed class FastTcpAppearanceServer : IAsyncDisposable
                             SendBootstrapAck(pending, key, packet, remote, pending.NextClientSequence);
                             return;
                         }
-                        if (looksLikeSession)
+                        if (sessionKind != 0)
                         {
                             // The genuine token was already redeemed for this flow. Any later StreamCore Hello
                             // segment promotes the flow even if the immediately following Hello was lost on the
@@ -677,7 +682,7 @@ public sealed class FastTcpAppearanceServer : IAsyncDisposable
                             // authenticates its own handshake and StreamCore ignores duplicate handshake frames.
                             pending.TokenAccepted = false;
                             pending.AcceptedTokenWire = null;
-                            PromotePendingToSession(pending, key, packet, remote);
+                            PromotePendingToSession(pending, key, packet, remote, sessionKind == 2);
                             return;
                         }
                         if (sequenceDelta != 0) return;
@@ -725,9 +730,9 @@ public sealed class FastTcpAppearanceServer : IAsyncDisposable
                         Interlocked.Increment(ref _bootstrapTokenRejections);
                     }
                 }
-                else if (looksLikeSession)
+                else if (sessionKind != 0)
                 {
-                    PromotePendingToSession(pending, key, packet, remote);
+                    PromotePendingToSession(pending, key, packet, remote, sessionKind == 2);
                     return;
                 }
                 if (_options.EnableCover)
@@ -1273,9 +1278,16 @@ public sealed class FastTcpAppearanceServer : IAsyncDisposable
         return payload.Length >= FastTcpStreamCoreProbeBytes && payload[0] == (byte)'T' && payload[1] == (byte)'S' && payload[2] is 2 or 3;
     }
 
+    private static int ClassifySession(ReadOnlySpan<byte> payload)
+    {
+        if (LooksLikeStreamCore(payload)) return 1;
+        if (Datagram.FastTcpDatagramProtocol.HasMagic(payload)) return 2;
+        return 0;
+    }
+
     private const int FastTcpStreamCoreProbeBytes = 4;
 
-    private void PromotePendingToSession(PendingEntry pending, FlowKey key, ParsedPacket packet, IPEndPoint remote)
+    private void PromotePendingToSession(PendingEntry pending, FlowKey key, ParsedPacket packet, IPEndPoint remote, bool nativeDatagram = false)
     {
         SessionEntry entry;
         lock (_gate)
@@ -1296,6 +1308,7 @@ public sealed class FastTcpAppearanceServer : IAsyncDisposable
                 Timestamps = pending.Timestamps,
                 ServerTimestamp = pending.ServerTimestamp,
                 PeerTimestamp = pending.PeerTimestamp,
+                IsNativeDatagram = nativeDatagram,
             };
             _pending.Remove(key);
             _sessions[key] = entry;
