@@ -129,6 +129,16 @@ public readonly struct UpstreamDatagram
 public interface IDatagramTransport : IAsyncDisposable
 {
     ValueTask SendAsync(int localPort, DatagramEndpoint remote, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sends one datagram for the exact NAT flow, including its original source and destination.
+    /// Transports that apply policy or routing per flow should override this overload. The default
+    /// implementation forwards to <see cref="SendAsync(int, DatagramEndpoint, ReadOnlyMemory{byte}, CancellationToken)"/>
+    /// with the flow's destination endpoint so existing transports keep working unchanged.
+    /// </summary>
+    ValueTask SendAsync(int localPort, FlowKey flow, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+        => SendAsync(localPort, DatagramEndpoint.FromFlow(flow), payload, cancellationToken);
+
     /// <summary>Returns the next reply, or null when the transport is closed/complete.</summary>
     ValueTask<UpstreamDatagram?> ReceiveAsync(CancellationToken cancellationToken = default);
     /// <summary>
@@ -153,4 +163,16 @@ public interface ISynchronousDatagramReplySink
     /// sink must consume <see cref="UpstreamDatagram.Payload"/> before its callback returns.
     /// </summary>
     bool TryAttachReplySink(Action<UpstreamDatagram> sink);
+}
+
+/// <summary>
+/// Injectable ICMP / ICMPv6 echo transport used by <see cref="TunPipeline"/>. <see cref="EchoAsync"/>
+/// receives the echo payload without the eight-byte ICMP echo header and returns the reply payload
+/// without its header, or null when no reply arrived in time. The flow carries the address family,
+/// the family's ICMP protocol (IPv4 1 or IPv6 58), the packet's source and destination addresses,
+/// and zero ports because ICMP has no ports. The pipeline builds and checksums the Echo Reply.
+/// </summary>
+public interface IIcmpEchoTransport
+{
+    ValueTask<ReadOnlyMemory<byte>?> EchoAsync(FlowKey flow, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default);
 }

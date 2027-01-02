@@ -4,10 +4,11 @@ namespace Lingran.Client.Net;
 
 /// <summary>
 /// Platform-independent TUN packet pipeline: parse → IPv6 gate / fragment gate → protected
-/// destination gate → UDP DNS interception → UDP NAT/routing or TCP termination boundary.
+/// destination gate → UDP DNS interception → UDP NAT/routing, TCP termination or ICMP echo.
 /// Malformed or unsupported packets are dropped with a counted reason and never escape as
 /// exceptions; transport and router failures are likewise caught and counted (fail closed).
-/// <para>One packet is processed at a time and replies are serialized by an async write lock.</para>
+/// <para>Non-ICMP packets are processed in order; ICMP echo requests are dispatched to their
+/// transport without blocking the read loop, and all device writes are serialized by one lock.</para>
 /// </summary>
 public sealed class TunPipeline : ITcpPacketSink
 {
@@ -18,7 +19,10 @@ public sealed class TunPipeline : ITcpPacketSink
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly byte[] _readBuffer;
     private readonly object _lifecycleGate = new();
+    private readonly object _backgroundGate = new();
+    private readonly HashSet<Task> _backgroundTasks = new();
     private ITcpTerminator? _tcpTerminator;
+    private IIcmpEchoTransport? _icmpEchoTransport;
     private CancellationTokenSource? _runCts;
     private Task? _runCompletion;
     private bool _runStarted;
@@ -32,6 +36,7 @@ public sealed class TunPipeline : ITcpPacketSink
     /// <param name="proxyTransport">Proxy UDP transport (owned by the pipeline; may be null, in which case Proxy flows fail closed).</param>
     /// <param name="tcpTerminator">TCP termination adapter (may be set later via <see cref="TcpTerminator"/>).</param>
     /// <param name="clock">Monotonic clock for NAT expiry; defaults to <see cref="SystemClock"/>.</param>
+    /// <param name="icmpTransport">ICMP / ICMPv6 echo transport (may be set later via <see cref="IcmpEchoTransport"/>); null drops echo requests.</param>
     public TunPipeline(
         ITunDevice device,
         IFlowRouter router,
@@ -40,7 +45,8 @@ public sealed class TunPipeline : ITcpPacketSink
         IDatagramTransport? directTransport = null,
         IDatagramTransport? proxyTransport = null,
         ITcpTerminator? tcpTerminator = null,
-        IClock? clock = null)
+        IClock? clock = null,
+        IIcmpEchoTransport? icmpTransport = null)
     {
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(router);
@@ -52,6 +58,7 @@ public sealed class TunPipeline : ITcpPacketSink
         _options = options;
         _dns = dnsInterceptor;
         _tcpTerminator = tcpTerminator;
+        _icmpEchoTransport = icmpTransport;
         _readBuffer = new byte[options.MaxPacketLength];
         Counters = new TunPipelineCounters();
         Nat = new UdpNat(options.Nat, this, directTransport, proxyTransport, clock);
@@ -66,6 +73,13 @@ public sealed class TunPipeline : ITcpPacketSink
     {
         get => Volatile.Read(ref _tcpTerminator);
         set => Volatile.Write(ref _tcpTerminator, value);
+    }
+
+    /// <summary>ICMP / ICMPv6 echo transport. May be assigned before start; null drops echo requests as Icmp.</summary>
+    public IIcmpEchoTransport? IcmpEchoTransport
+    {
+        get => Volatile.Read(ref _icmpEchoTransport);
+        set => Volatile.Write(ref _icmpEchoTransport, value);
     }
 
     /// <summary>
@@ -120,7 +134,17 @@ public sealed class TunPipeline : ITcpPacketSink
                     continue;
                 }
 
-                await ProcessPacketAsync(_readBuffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+                ReadOnlyMemory<byte> packet = _readBuffer.AsMemory(0, count);
+                if (MayContainIcmp(packet.Span))
+                {
+                    // Keep slow echo transports off the read loop; copy because the shared read
+                    // buffer is reused by the next device read.
+                    TrackBackgroundTask(ProcessIcmpDetachedAsync(packet.ToArray(), cancellationToken));
+                }
+                else
+                {
+                    await ProcessPacketAsync(packet, cancellationToken).ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -137,6 +161,10 @@ public sealed class TunPipeline : ITcpPacketSink
             catch (OperationCanceledException)
             {
             }
+
+            Task[] pending;
+            lock (_backgroundGate) pending = _backgroundTasks.ToArray();
+            if (pending.Length > 0) await Task.WhenAll(pending).ConfigureAwait(false);
         }
     }
 
@@ -216,7 +244,7 @@ public sealed class TunPipeline : ITcpPacketSink
                 break;
             case IpProtocol.Icmp:
             case IpProtocol.IcmpV6:
-                Counters.RecordDrop(DropReason.Icmp);
+                await ProcessIcmpAsync(packet, ip, cancellationToken).ConfigureAwait(false);
                 break;
             default:
                 Counters.RecordDrop(DropReason.UnsupportedProtocol);
@@ -344,6 +372,147 @@ public sealed class TunPipeline : ITcpPacketSink
         {
             Counters.RecordDnsReplied();
         }
+    }
+
+    private async ValueTask ProcessIcmpAsync(ReadOnlyMemory<byte> packet, ParsedIpPacket ip, CancellationToken cancellationToken)
+    {
+        if (!IcmpCodec.TryParse(packet.Span, ip, out var icmp, out var error, _options.VerifyTransportChecksums))
+        {
+            Counters.RecordDrop(MapParseError(error));
+            return;
+        }
+
+        if (!icmp.IsEchoRequest)
+        {
+            Counters.RecordDrop(DropReason.Icmp);
+            return;
+        }
+
+        Counters.RecordIcmpEchoRequest();
+        IIcmpEchoTransport? transport = IcmpEchoTransport;
+        if (transport is null)
+        {
+            Counters.RecordIcmpEchoDropped();
+            Counters.RecordDrop(DropReason.Icmp);
+            return;
+        }
+
+        var flow = new FlowKey(ip.AddressFamily, ip.Protocol, ip.Source, 0, ip.Destination, 0);
+        ReadOnlyMemory<byte> payload = packet.Slice(icmp.PayloadOffset, icmp.PayloadLength);
+        Counters.RecordIcmpForwarded();
+
+        ReadOnlyMemory<byte>? replyPayload;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_options.IcmpEchoTimeout);
+        try
+        {
+            ValueTask<ReadOnlyMemory<byte>?> pending = transport.EchoAsync(flow, payload, timeout.Token);
+            replyPayload = pending.IsCompletedSuccessfully
+                ? pending.Result
+                : await pending.AsTask().WaitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            Counters.RecordIcmpEchoTimedOut();
+            Counters.RecordIcmpEchoDropped();
+            Counters.RecordDrop(DropReason.Icmp);
+            return;
+        }
+        catch (Exception)
+        {
+            Counters.RecordIcmpEchoDropped();
+            Counters.RecordDrop(DropReason.Icmp);
+            return;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (replyPayload is null)
+        {
+            if (timeout.IsCancellationRequested) Counters.RecordIcmpEchoTimedOut();
+            Counters.RecordIcmpEchoDropped();
+            Counters.RecordDrop(DropReason.Icmp);
+            return;
+        }
+
+        byte[] reply;
+        try
+        {
+            reply = IpPacketWriter.BuildIcmpEchoReply(
+                ip.Version,
+                ip.Destination,
+                ip.Source,
+                icmp.Identifier,
+                icmp.SequenceNumber,
+                replyPayload.Value.Span,
+                _options.ReplyHopLimit);
+        }
+        catch (Exception)
+        {
+            Counters.RecordIcmpEchoDropped();
+            Counters.RecordDrop(DropReason.Icmp);
+            return;
+        }
+
+        if (await TryWriteToTunAsync(reply, cancellationToken).ConfigureAwait(false))
+        {
+            Counters.RecordIcmpReplied();
+        }
+        else
+        {
+            Counters.RecordIcmpEchoDropped();
+        }
+    }
+
+    private static bool MayContainIcmp(ReadOnlySpan<byte> packet)
+    {
+        if (packet.Length < IpPacketCodec.MinIPv4HeaderLength) return false;
+        int version = packet[0] >> 4;
+        if (version == 4) return packet[9] is IpProtocol.Icmp or IpProtocol.IcmpV6;
+        if (version != 6 || packet.Length < IpPacketCodec.MinIPv6HeaderLength) return false;
+        byte nextHeader = packet[6];
+        if (nextHeader is IpProtocol.Icmp or IpProtocol.IcmpV6) return true;
+        if (nextHeader is not (0 or 43 or 44 or 60)) return false;
+        return IpPacketCodec.TryParse(packet, out var parsed, out _, verifyHeaderChecksum: false)
+            && parsed.Protocol is IpProtocol.Icmp or IpProtocol.IcmpV6;
+    }
+
+    private async Task ProcessIcmpDetachedAsync(byte[] packet, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ProcessPacketAsync(packet, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception)
+        {
+            // ProcessPacketAsync counts its own failures; a detached task must never fault the loop.
+        }
+    }
+
+    private void TrackBackgroundTask(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            return;
+        }
+
+        lock (_backgroundGate) _backgroundTasks.Add(task);
+        _ = task.ContinueWith(
+            static (completed, state) =>
+            {
+                var self = (TunPipeline)state!;
+                lock (self._backgroundGate) self._backgroundTasks.Remove(completed);
+            },
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private async ValueTask ProcessTcpAsync(ReadOnlyMemory<byte> packet, ParsedIpPacket ip, CancellationToken cancellationToken)

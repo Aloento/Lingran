@@ -243,7 +243,7 @@ public sealed class UdpNat : IAsyncDisposable
 
         try
         {
-            await transport.SendAsync(localPort, new DatagramEndpoint(flow.DestinationAddress, flow.DestinationPort), payload, cancellationToken).ConfigureAwait(false);
+            await transport.SendAsync(localPort, flow, payload, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

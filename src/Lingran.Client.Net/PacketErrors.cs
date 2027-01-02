@@ -30,8 +30,10 @@ public enum PacketError : byte
     InvalidUdpLength,
     /// <summary>TCP data offset is below 5 or extends past the IP payload.</summary>
     InvalidTcpHeaderLength,
-    /// <summary>UDP/TCP checksum mismatch (or a zero checksum on IPv6 UDP).</summary>
+    /// <summary>UDP/TCP/ICMP checksum mismatch (or a zero checksum on IPv6 UDP).</summary>
     BadTransportChecksum,
+    /// <summary>ICMP protocol does not match the IP version.</summary>
+    InvalidIcmpHeader,
 }
 
 /// <summary>Thrown by <c>Parse</c> helpers when a packet cannot be decoded.</summary>
