@@ -17,6 +17,10 @@ public interface IClientRuntimeService : IAsyncDisposable
         DesktopRuntimeLoadOptions? options = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Reports which OS privileges the loaded configuration needs and whether this process already holds them.</summary>
+    Task<DesktopRuntimePrivilegeRequirement> GetPrivilegeRequirementAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(DesktopRuntimePrivilegeRequirement.NotRequired);
+
     /// <summary>Starts the real carrier and loopback entry for the loaded configuration.</summary>
     Task<DesktopRuntimeOperationResult> ConnectAsync(CancellationToken cancellationToken = default);
 
@@ -63,6 +67,10 @@ public sealed class DesktopClientRuntimeService : IClientRuntimeService
         DesktopRuntimeLoadOptions? options = null,
         CancellationToken cancellationToken = default) =>
         _runtime.LoadAsync(configurationJson, options, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<DesktopRuntimePrivilegeRequirement> GetPrivilegeRequirementAsync(CancellationToken cancellationToken = default) =>
+        _runtime.GetPrivilegeRequirementAsync(cancellationToken);
 
     /// <inheritdoc />
     public Task<DesktopRuntimeOperationResult> ConnectAsync(CancellationToken cancellationToken = default) =>

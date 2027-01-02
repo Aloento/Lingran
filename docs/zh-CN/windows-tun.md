@@ -34,7 +34,7 @@ TUN 数据路径**仅支持数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、�
 
    `split` 需要 1–128 条 IPv4 CIDR 路由；`full` 映射为显式 IPv4 捕获 `0.0.0.0/0`。`includeIpv6` 必须为 `false`。TUN 在启动前拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。
 3. 用于独占宿主锁与持久路由事务日志的**绝对、非根状态目录**。宿主会在需要时创建它，并拒绝文件系统根目录、已存在的文件或重解析点日志目录。
-4. 创建适配器或更改适配器与路由状态时，请从**提升权限的终端**运行。CLI 不会自行提权或请求 UAC。路由后端使用 Windows NetTCPIP cmdlet。
+4. 创建适配器或更改适配器与路由状态时，请从**提升权限的终端**运行。交互式运行且需要权限时，CLI 会按需请求 UAC；非交互运行会打印可直接复制的高权限命令，`LINGRAN_NO_ELEVATION=1` 可禁用自动请求。路由后端使用 Windows NetTCPIP cmdlet。
 
 ```powershell
 lingran run --config client.json --trust-root ./pki/ca.pem `
@@ -75,7 +75,7 @@ Windows x64 归档同时包含 Wintun 0.14.1（`wintun.dll`）与 WinDivert 2.2.
 ## 限制
 
 - 宿主只为策略覆盖的目标承载数值 IPv4 TCP；不提供 DNS 代理、Fake-IP、UDP 中继、IPv6 捕获、防火墙/WFP 规则或系统代理管理。
-- 它不安装或签名驱动，不自提权，不注册 Windows 服务，也不后台运行；没有自动崩溃恢复。
+- 它不安装或签名驱动，不注册 Windows 服务，也不后台运行；交互式运行且需要权限时会按需请求提权，没有自动崩溃恢复。
 - 桌面端与 ServerHost 不暴露此 TUN 模式。需要 IPv4/IPv6 原始 IP 捕获与内核转发时，请改用独立的显式 [QUIC-L3 宿主](l3-host.md)模式；不要组合 `tun` 与 `l3`。
 
 ## 相关页面

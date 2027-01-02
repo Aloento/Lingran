@@ -73,6 +73,24 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
         }
     }
 
+    /// <summary>Returns whether the loaded configuration needs privileges the current process does not hold; does not prompt or mutate state.</summary>
+    public async Task<DesktopRuntimePrivilegeRequirement> GetPrivilegeRequirementAsync(CancellationToken cancellationToken = default)
+    {
+        if (IsDisposed)
+            return DesktopRuntimePrivilegeRequirement.NotRequired;
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (IsDisposed || _loaded is null)
+                return DesktopRuntimePrivilegeRequirement.NotRequired;
+            return await DesktopRuntimePrivileges.EvaluateAsync(_loaded, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// <summary>Load and fully validate a configuration document. Allowed from Idle, Failed and Stopped.</summary>
     public Task<DesktopRuntimeOperationResult> LoadAsync(
         string configurationJson, DesktopRuntimeLoadOptions? options = null, CancellationToken cancellationToken = default)

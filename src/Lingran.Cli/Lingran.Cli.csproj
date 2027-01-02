@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Lingran.Privileges\Lingran.Privileges.csproj" />
     <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
     <ProjectReference Include="..\Lingran.ClientHost\Lingran.ClientHost.csproj" />
     <ProjectReference Include="..\Lingran.TlsTcp\Lingran.TlsTcp.csproj" />

@@ -206,6 +206,11 @@ Options:
                                lock and route-transaction journal. Required with --l3.
   -h, --help                   Show this help.
 
+Elevation: interactive runs request UAC on Windows or sudo on Linux/macOS when a required or
+optional FastTCP raw privilege is missing. Non-interactive runs, or LINGRAN_NO_ELEVATION=1, print
+a copy-pasteable command instead. Required elevation denial exits 126; optional raw denial falls
+back to StreamCore/TLS-TCP with a warning.
+
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
 go through the configured default pool and its selected exit. With an explicit custom DNS
 configuration (dns.mode custom with pools), domain-name TCP CONNECT and SOCKS5 UDP targets are
@@ -305,7 +310,8 @@ default or speed candidate.
         Action? onEntryEnvironmentPrepared = null,
         CliTunRuntime? tunRuntime = null,
         CliL3Runtime? l3Runtime = null,
-        CliSystemDnsRuntime? systemDnsRuntime = null)
+        CliSystemDnsRuntime? systemDnsRuntime = null,
+        CliPrivilegeGate? privilegeGate = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
@@ -317,23 +323,24 @@ default or speed candidate.
         CliSystemProxyRuntime runtime = systemProxyRuntime ?? CliSystemProxyRuntime.Live;
         CliRuleSetRuntime feedRuntime = ruleSetRuntime ?? CliRuleSetRuntime.Live;
         CliSystemDnsRuntime dnsRuntime = systemDnsRuntime ?? CliSystemDnsRuntime.Live;
+        CliPrivilegeGate privilege = privilegeGate ?? CliPrivilegeGate.Disabled;
         try
         {
             return options!.Command switch
             {
                 CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime, dnsRuntime).ConfigureAwait(false),
                 CliCommandKind.SimulatePolicy => await SimulatePolicyAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
-                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live, l3Runtime ?? CliL3Runtime.Live, dnsRuntime).ConfigureAwait(false),
+                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live, l3Runtime ?? CliL3Runtime.Live, dnsRuntime, privilege, args).ConfigureAwait(false),
                 CliCommandKind.RuleSetsBootstrap => await RunRuleSetBootstrapAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRestore => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRecover => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
                 CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover =>
-                    await RunSystemDnsMaintenanceAsync(options, output, error, cancellationToken, dnsRuntime).ConfigureAwait(false),
+                    await RunSystemDnsMaintenanceAsync(options, output, error, cancellationToken, dnsRuntime, privilege, args).ConfigureAwait(false),
                 CliCommandKind.NetworkTuningStatus or CliCommandKind.NetworkTuningApply or CliCommandKind.NetworkTuningRestore =>
-                    await CliNetworkTuning.RunAsync(options, output, error, cancellationToken,
-                        networkTuningRuntime ?? CliNetworkTuningRuntime.Live).ConfigureAwait(false),
+                    await RunNetworkTuningCommandAsync(options, output, error, cancellationToken,
+                        networkTuningRuntime ?? CliNetworkTuningRuntime.Live, privilege, args).ConfigureAwait(false),
                 _ => throw new InvalidOperationException("The CLI command kind is not supported."),
             };
         }
@@ -1277,7 +1284,9 @@ default or speed candidate.
         CliRuleSetRuntime ruleSetRuntime,
         CliTunRuntime tunRuntime,
         CliL3Runtime l3Runtime,
-        CliSystemDnsRuntime systemDnsRuntime)
+        CliSystemDnsRuntime systemDnsRuntime,
+        CliPrivilegeGate privilegeGate,
+        string[] originalArgs)
     {
         bool tunOptIn = options.TunAdapter is not null;
         CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "run", allowTun: tunOptIn);
@@ -1388,6 +1397,21 @@ default or speed candidate.
             return 1;
         }
 
+        // L3 validates its trust roots and host options below before asking for elevation, so a configuration
+        // error never triggers an administrator prompt ahead of the diagnostic that explains how to fix it.
+        CliPrivilegeNeed? privilegeNeed = l3Preparation.Plan is null
+            ? CliPrivilegeRules.ForExplicitRun(
+                    systemDns.Session is not null, tunPreparation.Plan is not null, l3: false)
+                ?? await CliPrivilegeRules.RawFastTcpAsync(loaded, options, cancellationToken).ConfigureAwait(false)
+            : null;
+        if (privilegeNeed is not null)
+        {
+            CliPrivilegeDecision privilegeDecision = privilegeGate.Check(
+                privilegeNeed, originalArgs, error, CliPrivilegeRules.PreservedEnvironmentNames(loaded));
+            if (privilegeDecision.Handled)
+                return privilegeDecision.ExitCode;
+        }
+
         if (l3Preparation.Plan is { } l3Plan)
         {
             if (trustRoots is null || trustRoots.Count == 0)
@@ -1404,6 +1428,15 @@ default or speed candidate.
                 WriteDiagnostics(error, l3Diagnostics);
                 error.WriteLine("run: rejected");
                 return 1;
+            }
+            CliPrivilegeNeed? l3PrivilegeNeed = CliPrivilegeRules.ForExplicitRun(
+                systemDns: false, tun: false, l3: true);
+            if (l3PrivilegeNeed is not null)
+            {
+                CliPrivilegeDecision l3PrivilegeDecision = privilegeGate.Check(
+                    l3PrivilegeNeed, originalArgs, error, CliPrivilegeRules.PreservedEnvironmentNames(loaded));
+                if (l3PrivilegeDecision.Handled)
+                    return l3PrivilegeDecision.ExitCode;
             }
             return await RunL3HostAsync(l3Options, l3Runtime, output, error, cancellationToken).ConfigureAwait(false);
         }
@@ -1858,7 +1891,9 @@ default or speed candidate.
         TextWriter output,
         TextWriter error,
         CancellationToken cancellationToken,
-        CliSystemDnsRuntime systemDnsRuntime)
+        CliSystemDnsRuntime systemDnsRuntime,
+        CliPrivilegeGate privilegeGate,
+        string[] originalArgs)
     {
         bool recover = options.Command == CliCommandKind.SystemDnsRecover;
         string operation = recover ? "recover" : "restore";
@@ -1871,6 +1906,10 @@ default or speed candidate.
             error.WriteLine($"{commandName}: rejected");
             return 1;
         }
+        CliPrivilegeDecision privilegeDecision = privilegeGate.Check(
+            CliPrivilegeRules.SystemDns, originalArgs, error);
+        if (privilegeDecision.Handled)
+            return privilegeDecision.ExitCode;
         SystemDnsOperationResult result;
         try
         {
@@ -1897,6 +1936,24 @@ default or speed candidate.
         }
         output.WriteLine($"{commandName}: completed");
         return 0;
+    }
+
+    private static async Task<int> RunNetworkTuningCommandAsync(
+        CliOptions options,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken,
+        ICliNetworkTuningRuntime runtime,
+        CliPrivilegeGate privilegeGate,
+        string[] originalArgs)
+    {
+        if (OperatingSystem.IsLinux() && CliPrivilegeRules.ForMaintenance(options) is { } need)
+        {
+            CliPrivilegeDecision decision = privilegeGate.Check(need, originalArgs, error);
+            if (decision.Handled)
+                return decision.ExitCode;
+        }
+        return await CliNetworkTuning.RunAsync(options, output, error, cancellationToken, runtime).ConfigureAwait(false);
     }
 
     private static CliLoadedConfig? LoadConfig(string configPath, TextWriter error, string command, bool allowTun = false)

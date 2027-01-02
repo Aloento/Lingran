@@ -34,7 +34,7 @@ The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fr
 
    `split` requires 1–128 IPv4 CIDR routes; `full` maps to the explicit IPv4 capture `0.0.0.0/0`. `includeIpv6` must be `false`. TUN rejects custom DNS, `systemProxy.enabled` and `--rule-set-store` before startup.
 3. An **absolute, non-root state directory** for the exclusive host lock and durable route-transaction journals. The host creates it if needed and rejects a filesystem root, an existing file, or a reparse-point journal directory.
-4. Run from an **elevated terminal** when creating an adapter or changing adapter or route state. The CLI does not self-elevate or request UAC. The route backend uses the Windows NetTCPIP cmdlets.
+4. Run from an **elevated terminal** when creating an adapter or changing adapter or route state. For an interactive run that needs it, the CLI requests UAC on demand; non-interactive runs print a copy-pasteable elevated command, and `LINGRAN_NO_ELEVATION=1` disables automatic requests. The route backend uses the Windows NetTCPIP cmdlets.
 
 ```powershell
 lingran run --config client.json --trust-root ./pki/ca.pem `
@@ -75,7 +75,7 @@ Windows x64 archives include both Wintun 0.14.1 (`wintun.dll`) and WinDivert 2.2
 ## Limits
 
 - The host carries only numeric IPv4 TCP for destinations covered by policy; it provides no DNS proxy, Fake-IP, UDP relay, IPv6 capture, firewall/WFP rules or system-proxy management.
-- It does not install or sign a driver, self-elevate, register a Windows service or run in the background; there is no automatic crash recovery.
+- It does not install or sign a driver, register a Windows service or run in the background; elevation is requested on demand for interactive runs that need it, and there is no automatic crash recovery.
 - Desktop and ServerHost do not expose this TUN mode. For IPv4/IPv6 raw-IP capture and kernel forwarding, use the separate explicit [QUIC-L3 host](l3-host.md) mode instead; do not combine `tun` with `l3`.
 
 ## Related pages

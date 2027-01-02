@@ -48,6 +48,7 @@
   <Project Path="tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj" />
   <Project Path="src/Lingran.ClientHost/Lingran.ClientHost.csproj" />
   <Project Path="tests/Lingran.ClientHost.Tests/Lingran.ClientHost.Tests.csproj" />
+  <Project Path="src/Lingran.Privileges/Lingran.Privileges.csproj" />
   <Project Path="src/Lingran.Cli/Lingran.Cli.csproj" />
   <Project Path="tests/Lingran.Cli.Tests/Lingran.Cli.Tests.csproj" />
   <Project Path="src/Lingran.Exit/Lingran.Exit.csproj" />

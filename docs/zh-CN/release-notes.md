@@ -8,6 +8,7 @@
 - **原始 IP L3 隧道：** QUIC-L3 已在 CLI 与 ServerHost 中提供，支持 IPv4/IPv6 TUN 捕获，Linux 与 macOS 14+ 内核网关，以及 Windows 的 WinDivert 网关。客户端支持 Linux、Windows 与 macOS。
 - **高级传输：** `tlsTcp` 直接选择 TLS-TCP；`http3Exit` 启用 HTTP/3 cover 配置，并可选用仅客户端的 `u2Look`；FastTCP raw 默认作为中间层启用，`fastTcpFallback: false` 或服务端 `fastTcpRaw.enabled: false` 可关闭。Linux 上 TLS-TCP 可用时优先原生 OpenSSL 3 与 kTLS；多载体自动调优默认开启，但只在存在有效的 `LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS` 探测值时生效。
 - **捕获与宿主选项：** Windows TUN 是数值 IPv4 TCP 的前台 opt-in；Linux GSO/GRO 是 StreamCore UDP 的可选路径；系统代理与 Linux TCP 内存调优需要显式同意参数。
+- **按需提权：** 已加载配置缺少权限时，交互式客户端 CLI 会按需请求 Windows UAC 或 Unix `sudo`（FastTCP raw、系统 DNS、Windows TUN、QUIC-L3 或仅 root 可执行的维护命令）；桌面端在 Windows 请求 UAC，把配置交给提权实例后关闭原窗口，在其他平台则显示本地化的管理员/sudo 提示。非交互 CLI 运行会打印可直接复制的命令；`LINGRAN_NO_ELEVATION=1` 禁用自动请求；必选提权被拒绝或失败时退出码为 `126`（默认三级 CLI 链在可选 FastTCP raw 提权被拒时回退到 StreamCore → TLS-TCP）。
 - **客户端与服务器：** 回环 HTTP/SOCKS5 代理、带 16 个内嵌规则集的有序策略、基于 UDP/TCP/DoH/DoT 的进程内 DNS、Fluent 2 桌面应用、Android 与 iOS L3 客户端，以及带 bearer 令牌生命周期管理的 HTTPS cover。
 
 ## 配置与升级说明

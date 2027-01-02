@@ -8,7 +8,7 @@ Lingran 以未签名的、自包含便携归档形式发布，支持 Windows x64
 
 | 目标 | 要求 |
 | :--- | :--- |
-| Windows x64 | Windows 10 或更高版本，x64。归档在 `cli/`、`server/`、`desktop/` 旁提供 Wintun 0.14.1、WinDivert 2.2.2（`WinDivert.dll` 与 `WinDivert64.sys`）以及 MsQuic 2.6.5。Windows TUN、raw FastTCP 与 Windows L3 网关需要提升权限（Administrator）；普通代理使用不需要提升权限。 |
+| Windows x64 | Windows 10 或更高版本，x64。归档在 `cli/`、`server/`、`desktop/` 旁提供 Wintun 0.14.1、WinDivert 2.2.2（`WinDivert.dll` 与 `WinDivert64.sys`）以及 MsQuic 2.6.5。Windows TUN、raw FastTCP 与 Windows L3 网关需要提升权限（Administrator）；普通代理使用不需要提升权限。交互式 CLI 与桌面端在需要这些权限时会请求 Windows UAC，非交互 CLI 运行会打印可直接复制的命令。 |
 | Linux x64/arm64 | 基于 glibc 且带系统 `libssl3t64` 与 `libnuma1` 的发行版（Ubuntu 24.04 包名）。只有特权端口、TUN/L3 与 Linux `network-tuning` 需要 root。 |
 | macOS x64/arm64 | MsQuic dylib 需要 macOS 13 或更高版本；原生 L3 网关需要 macOS 14 或更高版本。 |
 | 构建主机 | .NET SDK **11.0.101**（由 `global.json` 固定）、Python **3.10+**、git 以及网络访问或已填充的 `tmp/native-supply-cache`。PowerShell 7 可选。 |

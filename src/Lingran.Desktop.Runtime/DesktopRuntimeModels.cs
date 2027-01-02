@@ -312,7 +312,7 @@ public static class DesktopRuntimeCapabilities
     [
         new() { Id = "transport.streamcore-tls13", Name = "StreamCore over UDP with TLS 1.3", Available = true, Detail = "Default UDP carrier with native UDP datagrams; quicStream.tcpFallback defaults to true, adding TLS-TCP fallback with caller-supplied trust roots and strict hostname validation." },
         new() { Id = "transport.tls-tcp", Name = "TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCore UDP is unavailable, or selected directly with quicStream.profile: tlsTcp; TCP exits only, UDP ASSOCIATE fails closed." },
-        new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (enabled by default)", Available = true, Detail = "Enabled by default for the default single-node StreamCore profile with the lossyWan profile and quicStream.port + 1 raw port. Addresses, cover URI, source address and raw port are derived unless explicitly set; an admission key is read from LINGRAN_FASTTCP_ADMISSION_KEY or the configured admissionKeyEnv (the key value is never shown). Linux TUN and Windows WinDivert (bundled 2.2.2 supply or an explicit path) are auto-detected; when the key, device or permission is unavailable only the raw tier is skipped with a warning, and StreamCore/TLS-TCP continue with unchanged TLS and identity checks. Explicit fastTcpFallback: true keeps the same optional skipping semantics; legacy raw-only mode still fails closed." },
+        new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (enabled by default)", Available = true, Detail = "Enabled by default for the default single-node StreamCore profile with the lossyWan profile and quicStream.port + 1 raw port. Addresses, cover URI, source address and raw port are derived unless explicitly set; an admission key is read from LINGRAN_FASTTCP_ADMISSION_KEY or the configured admissionKeyEnv (the key value is never shown). Linux TUN and Windows WinDivert (bundled 2.2.2 supply or an explicit path) are auto-detected; when the key or device is unavailable only the raw tier is skipped with a warning, and StreamCore/TLS-TCP continue with unchanged TLS and identity checks. When the raw prerequisites resolve but the process lacks network-administrator privilege, Connect requests Windows UAC or (on other platforms) shows the administrator/sudo hint before connecting, and shows a retryable error if elevation is denied. Explicit fastTcpFallback: true keeps the same optional skipping semantics; legacy raw-only mode still fails closed." },
         new() { Id = "transport.three-tier-fallback", Name = "StreamCore -> FastTCP raw -> TLS-TCP three-tier fallback (default)", Available = true, Detail = "Default for a single-node StreamCore configuration with tcpFallback enabled: StreamCore first, FastTCP raw second (lossyWan, default port and derived addresses), TLS-TCP last. fastTcpFallback: false is a kill switch that skips the raw tier and keeps ordinary StreamCore/TLS-TCP; tcpFallback: false selects legacy raw-only mode. A raw prerequisite failure degrades to StreamCore/TLS-TCP with a warning." },
         new() { Id = "entry.socks5-connect", Name = "SOCKS5 CONNECT", Available = true, Detail = "Served on the real loopback mixed entry endpoint." },
         new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = true, Detail = "Native UDP datagrams through StreamCore while it is the active carrier; TLS-TCP, FastTCP raw and HTTP/3 fail closed." },
@@ -321,7 +321,7 @@ public static class DesktopRuntimeCapabilities
         new() { Id = "policy.builtin-rulesets", Name = "Compiled rules and built-in rule sets", Available = true, Detail = "Compiled by PolicyCompiler with BuiltinPolicyRuleSetCatalog, or an explicit RuleSetBundleStore snapshot loaded at configuration load." },
         new() { Id = "diagnostics.config-derived", Name = "Config-derived diagnostic checks", Available = true, Detail = "DiagnosticEngine checks backed by registered config probes and the rule-set snapshot probe; no network measurement is implied." },
         new() { Id = "system-proxy", Name = "System proxy", Available = false, Detail = "Not supported. System proxy settings are never read, changed or restored." },
-        new() { Id = "system-dns", Name = "System DNS takeover (explicit opt-in)", Available = true, Detail = "Off by default. Requires a custom DNS configuration, explicit DoH/DoT trust roots and IP-literal endpoints (or loopback-only plain DNS), and administrator/root privileges. Listens on loopback UDP/TCP port 53 and connects directly to the configured upstreams; queries are not routed through the proxy tunnel. Restores the captured system DNS settings on disconnect and keeps a recovery journal." },
+        new() { Id = "system-dns", Name = "System DNS takeover (explicit opt-in)", Available = true, Detail = "Off by default. Requires a custom DNS configuration, explicit DoH/DoT trust roots and IP-literal endpoints (or loopback-only plain DNS), and administrator/root privileges; Connect requests Windows UAC or shows the administrator/sudo hint when the process is not elevated. Listens on loopback UDP/TCP port 53 and connects directly to the configured upstreams; queries are not routed through the proxy tunnel. Restores the captured system DNS settings on disconnect and keeps a recovery journal." },
         new() { Id = "tun", Name = "TUN / system routing", Available = false, Detail = "Not wired to an end-to-end runtime. Tun fields fail closed when enabled." },
         new() { Id = "fake-ip", Name = "Fake-IP DNS", Available = false, Detail = "Not supported. Fake-IP fields fail closed; no implicit DNS fallback exists." },
         new() { Id = "lan-share", Name = "LAN sharing", Available = false, Detail = "Not supported. The entry listens on loopback only." },
@@ -374,6 +374,19 @@ public sealed record DesktopRuntimeSystemDns
     public string? Message { get; init; }
 
     public override string ToString() => Enabled ? (Active ? "Enabled (active on " + Target + ")" : "Enabled (not active)") : "Disabled";
+}
+
+/// <summary>Non-secret prerequisite report for the loaded configuration; satisfied means the current token already has it.</summary>
+public sealed record DesktopRuntimePrivilegeRequirement
+{
+    public static DesktopRuntimePrivilegeRequirement NotRequired { get; } = new();
+
+    public bool Required { get; init; }
+    public IReadOnlyList<string> Reasons { get; init; } = [];
+    public bool SatisfiedByCurrentProcess { get; init; } = true;
+    public string Message { get; init; } = string.Empty;
+
+    public override string ToString() => Required ? string.Join(",", Reasons) + (SatisfiedByCurrentProcess ? " (satisfied)" : " (elevation required)") : "not required";
 }
 
 /// <summary>Result of a non-connecting full preflight of the loaded configuration. Nothing is bound and no network request is sent.</summary>

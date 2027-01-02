@@ -51,6 +51,7 @@
       "tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj",
       "src/Lingran.ClientHost/Lingran.ClientHost.csproj",
       "tests/Lingran.ClientHost.Tests/Lingran.ClientHost.Tests.csproj",
+      "src/Lingran.Privileges/Lingran.Privileges.csproj",
       "src/Lingran.Cli/Lingran.Cli.csproj",
       "tests/Lingran.Cli.Tests/Lingran.Cli.Tests.csproj",
       "src/Lingran.Exit/Lingran.Exit.csproj",

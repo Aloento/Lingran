@@ -32,7 +32,8 @@ public sealed record DesktopShellServices(
         NavigationService? navigation = null,
         IUiDispatcher? dispatcher = null,
         IClientRuntimeService? runtime = null,
-        IConfigImportPlatform? importPlatform = null)
+        IConfigImportPlatform? importPlatform = null,
+        IDesktopPrivilegeService? privilege = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         runtime ??= new DesktopClientRuntimeService();
@@ -47,7 +48,7 @@ public sealed record DesktopShellServices(
             ImportPreview: new LingranImportPreviewService(),
             DiagnosticStatus: new DiagnosticStatusService(DiagnosticRegistry.CreateDefault()),
             DiagnosticMessages: DiagnosticMessageCatalog.CreateDefault(),
-            Runtime: new RuntimeSessionViewModel(runtime, text, uiDispatcher),
+            Runtime: new RuntimeSessionViewModel(runtime, text, uiDispatcher, privilege),
             Dispatcher: uiDispatcher)
         {
             ImportPlatform = importPlatform ?? UnavailableConfigImportPlatform.Instance,

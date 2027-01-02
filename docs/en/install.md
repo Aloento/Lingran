@@ -8,7 +8,7 @@ Lingran ships as unsigned, self-contained portable archives for Windows x64, Lin
 
 | Target | Requirements |
 | :--- | :--- |
-| Windows x64 | Windows 10 or later, x64. The archive stages Wintun 0.14.1, WinDivert 2.2.2 (`WinDivert.dll` and `WinDivert64.sys`) and MsQuic 2.6.5 beside each app. Elevation (Administrator) is required for Windows TUN, raw FastTCP and the Windows L3 gateway; ordinary proxy use does not require elevation. |
+| Windows x64 | Windows 10 or later, x64. The archive stages Wintun 0.14.1, WinDivert 2.2.2 (`WinDivert.dll` and `WinDivert64.sys`) and MsQuic 2.6.5 beside each app. Elevation (Administrator) is required for Windows TUN, raw FastTCP and the Windows L3 gateway; ordinary proxy use does not require elevation. Interactive CLI runs and Desktop request Windows UAC when that elevation is needed, and non-interactive CLI runs print a copy-pasteable command. |
 | Linux x64/arm64 | glibc-based distribution with system `libssl3t64` and `libnuma1` (Ubuntu 24.04 package names). Root is required only for privileged ports, TUN/L3 and Linux `network-tuning`. |
 | macOS x64/arm64 | macOS 13 or later for the MsQuic dylibs; macOS 14 or later for the native L3 gateway. |
 | Build host | .NET SDK **11.0.101** (pinned by `global.json`), Python **3.10+**, git and network access or a populated `tmp/native-supply-cache`. PowerShell 7 is optional. |
