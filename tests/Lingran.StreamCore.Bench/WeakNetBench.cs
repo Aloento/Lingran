@@ -66,6 +66,8 @@ public static class WeakNetBench
         public double BbrProbeGain = 1.10;
         public int BbrFilterMs = 2000;
         public double BbrMargin = 0.04;
+        public double FateProbeGain = 1.10;
+        public int FateProbeInterval = 8;
         public bool ProfileNoHash = false;
         public int FlowRounds = 0;
         public int FlowBytes = 4096;
@@ -125,6 +127,8 @@ public static class WeakNetBench
                 case "--bbr-probe-gain": o.BbrProbeGain = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--bbr-filter-ms": o.BbrFilterMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--bbr-margin": o.BbrMargin = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--fate-probe-gain": o.FateProbeGain = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--fate-probe-interval": o.FateProbeInterval = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--json": o.JsonOut = Next(); break;
                 case "--seed": o.Seed = ulong.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--label": o.Label = Next(); break;
@@ -197,7 +201,8 @@ public static class WeakNetBench
             BbrStartupOvershootCapRatio = o.BbrStartupCap,
             BbrBandwidthFilterMs = o.BbrFilterMs,
             BbrPacingMargin = o.BbrMargin,
-            ProbeGain = mode == RateControlMode.Bbr ? o.BbrProbeGain : 1.10,
+            ProbeGain = mode == RateControlMode.Bbr ? o.BbrProbeGain : o.FateProbeGain,
+            ProbeIntervalRounds = o.FateProbeInterval,
         };
         cfg.Validate();
         return cfg;
