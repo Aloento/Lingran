@@ -11,7 +11,7 @@ using Lingran.Nodes;
 namespace Lingran.Desktop.Tests;
 
 /// <summary>Deterministic runtime port used to verify options forwarding and snapshot-driven presentation.</summary>
-internal sealed class VisibilityRuntimeService : IClientRuntimeService
+internal class VisibilityRuntimeService : IClientRuntimeService
 {
     public event Action<DesktopRuntimeSnapshot>? Changed;
 

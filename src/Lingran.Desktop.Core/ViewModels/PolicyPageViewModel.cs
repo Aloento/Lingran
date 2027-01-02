@@ -3,6 +3,7 @@ using System.Globalization;
 using Lingran.Desktop.Core.Infrastructure;
 using Lingran.Desktop.Core.Localization;
 using Lingran.Desktop.Core.Presentation;
+using Lingran.Desktop.Core.Services;
 using Lingran.Desktop.Core.State;
 using Lingran.Desktop.Runtime;
 using Lingran.Policy;
@@ -24,6 +25,12 @@ public sealed class PolicyPageViewModel : PageViewModel
     private long _generation;
     private CancellationTokenSource? _queryCancellation;
     private bool _disposed;
+    private RuntimeRuleSetStatus? _ruleSetStatus;
+    private IReadOnlyList<RuntimePolicyHit> _hits = Array.Empty<RuntimePolicyHit>();
+    private bool _hasLoadedRuleSetStatus;
+    private bool _isRefreshingRuleSets;
+    private string? _ruleSetRefreshMessage;
+    private bool _ruleSetRefreshFailed;
 
     /// <summary>Creates the policy page.</summary>
     public PolicyPageViewModel(
@@ -42,10 +49,14 @@ public sealed class PolicyPageViewModel : PageViewModel
             _runtime.PropertyChanged += OnRuntimePropertyChanged;
         }
         RefreshCommand = new AsyncRelayCommand(() => RefreshAsync());
+        RefreshRuleSetsCommand = new AsyncRelayCommand(RefreshRuleSetsAsync, () => CanRefreshRuleSets);
     }
 
     /// <summary>Re-reads the compiled policy snapshot through the shared runtime session.</summary>
     public AsyncRelayCommand RefreshCommand { get; }
+
+    /// <summary>Triggers one immediate rule-set check/update and hot switch on the runtime.</summary>
+    public AsyncRelayCommand RefreshRuleSetsCommand { get; }
 
     /// <summary>Heading for the compiled runtime policy card.</summary>
     public string RuntimeTitle => Text["policy.runtime.title"];
@@ -177,6 +188,143 @@ public sealed class PolicyPageViewModel : PageViewModel
 
     /// <summary>Heading for compiler diagnostics.</summary>
     public string RuntimeDiagnosticsTitle => Text["policy.runtime.diagnosticsTitle"];
+    /// <summary>Heading of the rule-set store and update card.</summary>
+    public string RuleSetTitle => Text["policy.rules.title"];
+    /// <summary>Explains the difference between the built-in catalog and a configured update store.</summary>
+    public string RuleSetNote => Text["policy.rules.note"];
+    /// <summary>Label of the immediate check/update action.</summary>
+    public string RuleSetRefreshText => Text["policy.rules.refresh"];
+    /// <summary>Whether a rule-set check/update is in progress.</summary>
+    public bool IsRuleSetRefreshing => _isRefreshingRuleSets;
+    /// <summary>Whether the runtime reported rule-set status (feature supported).</summary>
+    public bool HasRuleSetStatus => _ruleSetStatus is not null;
+    /// <summary>Whether a completed status read found no rule-set feature.</summary>
+    public bool ShowRuleSetUnavailable => _hasLoadedRuleSetStatus && _ruleSetStatus is null;
+    /// <summary>Truthful reason when rule-set status is unavailable.</summary>
+    public string RuleSetUnavailableText
+    {
+        get
+        {
+            if (_runtime is null)
+            {
+                return Text["policy.rules.notAttached"];
+            }
+            if (!_runtime.HasRuleSetFeature)
+            {
+                return Text["policy.rules.unsupported"];
+            }
+            return Text["policy.rules.unavailable"];
+        }
+    }
+    /// <summary>Whether the runtime has no rule-set store configured and uses the built-in catalog.</summary>
+    public bool ShowRuleSetStoreMissing => _ruleSetStatus is { StoreConfigured: false };
+    /// <summary>Guidance for enabling an update store from Settings.</summary>
+    public string RuleSetStoreMissingText => Text["policy.rules.storeMissing"];
+    /// <summary>Whether an update store is configured.</summary>
+    public bool RuleSetStoreConfigured => _ruleSetStatus is { StoreConfigured: true };
+    /// <summary>Compact summary of the active bundle, or the built-in catalog.</summary>
+    public string RuleSetSummaryText => _ruleSetStatus is { } status
+        ? status.StoreConfigured
+            ? Text.Format("policy.rules.summary", status.ActiveBundleId ?? "—",
+                status.BundleVersion?.ToString(CultureInfo.InvariantCulture) ?? "—", status.SetCount)
+            : Text["policy.rules.builtin"]
+        : string.Empty;
+    /// <summary>Whether the last rule-set operation reported an error.</summary>
+    public bool HasRuleSetError => _ruleSetStatus is { } status
+        && (!string.IsNullOrWhiteSpace(status.LastErrorMessage) || !string.IsNullOrWhiteSpace(status.LastErrorCode));
+    /// <summary>Last rule-set error message or code.</summary>
+    public string RuleSetErrorText => _ruleSetStatus is { } status
+        ? Text.Format("policy.rules.errorDetail",
+            string.IsNullOrWhiteSpace(status.LastErrorMessage) ? status.LastErrorCode ?? "—" : status.LastErrorMessage)
+        : string.Empty;
+    /// <summary>Reminder that a failed update keeps the previous active bundle.</summary>
+    public string RuleSetErrorRetainedText => Text["policy.rules.errorRetained"];
+    /// <summary>Fact rows for the active bundle, timestamps and hot-switch state.</summary>
+    public IReadOnlyList<PolicyFactRowViewModel> RuleSetDetailRows
+    {
+        get
+        {
+            if (_ruleSetStatus is not { StoreConfigured: true } status)
+            {
+                return Array.Empty<PolicyFactRowViewModel>();
+            }
+            return
+            [
+                new(Text["policy.rules.field.bundle"], status.ActiveBundleId ?? "—"),
+                new(Text["policy.rules.field.version"], status.BundleVersion?.ToString(CultureInfo.InvariantCulture) ?? "—"),
+                new(Text["policy.rules.field.sets"], status.SetCount.ToString(CultureInfo.InvariantCulture)),
+                new(Text["policy.rules.field.updated"], FormatStatusTime(status.UpdatedAtUtc)),
+                new(Text["policy.rules.field.activated"], FormatStatusTime(status.ActivatedAtUtc)),
+                new(Text["policy.rules.field.lastChecked"], FormatStatusTime(status.LastCheckedAtUtc)),
+                new(Text["policy.rules.field.nextCheck"], status.NextCheckAtUtc is { } next ? FormatStatusTime(next) : Text["policy.rules.notScheduled"]),
+                new(Text["policy.rules.field.hotSwitch"], HotSwitchText(status.HotSwitchState)),
+                new(Text["policy.rules.field.fingerprint"], status.PolicyFingerprint ?? "—"),
+                new(Text["policy.rules.field.generation"], status.Generation.ToString(CultureInfo.InvariantCulture)),
+            ];
+        }
+    }
+    /// <summary>Label of the refresh-status button.</summary>
+    public string RuleSetReloadText => Text["common.refresh"];
+    /// <summary>Whether the update action can run now.</summary>
+    public bool CanRefreshRuleSets => _runtime is not null && !_runtime.IsDisposed && !_runtime.IsBusy
+        && _runtime.HasConfiguration && _ruleSetStatus is { StoreConfigured: true } && !_isRefreshingRuleSets;
+    /// <summary>Whether the last manual update produced a message.</summary>
+    public bool HasRuleSetRefreshMessage => _ruleSetRefreshMessage is not null;
+    /// <summary>Result message of the last manual rule-set update.</summary>
+    public string RuleSetRefreshMessageText => _ruleSetRefreshMessage ?? string.Empty;
+    /// <summary>Whether the last manual update failed.</summary>
+    public bool IsRuleSetRefreshError => _ruleSetRefreshFailed;
+    /// <summary>Whether the last manual update succeeded.</summary>
+    public bool IsRuleSetRefreshSuccess => _ruleSetRefreshMessage is not null && !_ruleSetRefreshFailed;
+    /// <summary>Heading of real recent policy hits.</summary>
+    public string HitsTitle => Text["policy.hits.title"];
+    /// <summary>Explains that hits come from real runtime evaluation and are bounded.</summary>
+    public string HitsNote => Text["policy.hits.note"];
+    /// <summary>Real recent hits, newest first.</summary>
+    public IReadOnlyList<PolicyHitRowViewModel> RecentHits => _hits
+        .OrderByDescending(hit => hit.Sequence)
+        .Select(ToHitRow)
+        .ToArray();
+    /// <summary>Whether any real hit has been recorded.</summary>
+    public bool HasRecentHits => _hits.Count > 0;
+    /// <summary>Whether a loaded runtime exposes the hit feature but no decision has been recorded yet.</summary>
+    public bool ShowHitsEmpty => !HasRecentHits && _runtime is not null && _runtime.HasConfiguration && _runtime.HasRuleSetFeature;
+    /// <summary>Whether hit data cannot be shown for a structural reason.</summary>
+    public bool ShowHitsUnavailable => !HasRecentHits && !ShowHitsEmpty;
+    /// <summary>Truthful reason why hit data is unavailable.</summary>
+    public string HitsUnavailableText
+    {
+        get
+        {
+            if (_runtime is null)
+            {
+                return Text["policy.hits.notAttached"];
+            }
+            if (!_runtime.HasConfiguration)
+            {
+                return Text["policy.hits.noConfig"];
+            }
+            if (!_runtime.HasRuleSetFeature)
+            {
+                return Text["policy.hits.unsupported"];
+            }
+            return Text["policy.hits.unavailable"];
+        }
+    }
+    /// <summary>Empty-state guidance for a loaded runtime with no recorded decisions.</summary>
+    public string HitsEmptyText => Text["policy.hits.empty"];
+    /// <summary>Count line for recorded hits.</summary>
+    public string HitsCountText => Text.Format("policy.hits.count", _hits.Count);
+    /// <summary>Heading of the field guide for reading a hit.</summary>
+    public string HitGuideTitle => Text["policy.hits.guide.title"];
+    /// <summary>Field guide lines for a hit explanation.</summary>
+    public IReadOnlyList<string> HitGuideItems =>
+    [
+        Text["policy.hits.guide.item1"],
+        Text["policy.hits.guide.item2"],
+        Text["policy.hits.guide.item3"],
+        Text["policy.hits.guide.item4"],
+    ];
 
     /// <summary>Policy-engine heading.</summary>
     public string EngineTitle => Text["policy.engine.title"];
@@ -258,10 +406,15 @@ public sealed class PolicyPageViewModel : PageViewModel
         OnAllPropertiesChanged();
 
         DesktopRuntimeRulesSnapshot? snapshot = null;
+        RuntimeRuleSetStatus? status = _ruleSetStatus;
         string? failure = null;
         try
         {
             snapshot = await _runtime.GetRulesSnapshotAsync(cancellation.Token).ConfigureAwait(true);
+            if (_runtime.HasRuleSetFeature)
+            {
+                status = await _runtime.GetRuleSetStatusAsync(cancellation.Token).ConfigureAwait(true) ?? _runtime.RuleSetStatus;
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -288,6 +441,10 @@ public sealed class PolicyPageViewModel : PageViewModel
             _loadFailure = failure;
             _hasLoadedRules = true;
             _isLoadingRules = false;
+            _ruleSetStatus = status;
+            _hits = _runtime.RecentHits;
+            _hasLoadedRuleSetStatus = true;
+            RefreshRuleSetsCommand.RaiseCanExecuteChanged();
             OnAllPropertiesChanged();
         });
     }
@@ -295,8 +452,64 @@ public sealed class PolicyPageViewModel : PageViewModel
     private Task Completed()
     {
         _hasLoadedRules = true;
+        _hasLoadedRuleSetStatus = true;
         OnAllPropertiesChanged();
         return Task.CompletedTask;
+    }
+
+    /// <summary>Triggers one immediate rule-set check/update, reports the result and reloads compiled policy metadata.</summary>
+    public async Task RefreshRuleSetsAsync()
+    {
+        if (_runtime is null || _disposed || _runtime.IsDisposed || !CanRefreshRuleSets)
+        {
+            return;
+        }
+
+        _isRefreshingRuleSets = true;
+        _ruleSetRefreshMessage = null;
+        _ruleSetRefreshFailed = false;
+        OnAllPropertiesChanged();
+        RefreshRuleSetsCommand.RaiseCanExecuteChanged();
+
+        DesktopRuntimeOperationResult result;
+        try
+        {
+            result = await _runtime.RefreshRuleSetsAsync().ConfigureAwait(true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            result = new DesktopRuntimeOperationResult { Succeeded = false };
+        }
+
+        if (_disposed || _runtime.IsDisposed)
+        {
+            return;
+        }
+
+        _ruleSetStatus = await _runtime.GetRuleSetStatusAsync().ConfigureAwait(true) ?? _runtime.RuleSetStatus;
+        _hits = _runtime.RecentHits;
+        _hasLoadedRuleSetStatus = true;
+        _isRefreshingRuleSets = false;
+        _ruleSetRefreshFailed = !result.Succeeded;
+        _ruleSetRefreshMessage = result.Succeeded
+            ? Text["policy.rules.refreshSuccess"]
+            : DescribeRuntimeFailure(result.Error);
+        RefreshRuleSetsCommand.RaiseCanExecuteChanged();
+        OnAllPropertiesChanged();
+        await RefreshAsync().ConfigureAwait(true);
+    }
+
+    private string DescribeRuntimeFailure(DesktopRuntimeError? error)
+    {
+        if (error is null)
+        {
+            return Text["policy.rules.refreshFailed"];
+        }
+        if (!string.IsNullOrEmpty(error.Code) && AppLocalizerCatalog.Texts.ContainsKey(error.Code))
+        {
+            return Text[error.Code];
+        }
+        return string.IsNullOrWhiteSpace(error.Message) ? Text["policy.rules.refreshFailed"] : error.Message;
     }
 
     private void OnRuntimePropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -313,6 +526,18 @@ public sealed class PolicyPageViewModel : PageViewModel
                 _queryCancellation?.Cancel();
             }
             return;
+        }
+        if (string.IsNullOrEmpty(args.PropertyName)
+            || args.PropertyName is nameof(RuntimeSessionViewModel.RuleSetStatus) or nameof(RuntimeSessionViewModel.RecentHits))
+        {
+            _ruleSetStatus = _runtime.RuleSetStatus;
+            _hits = _runtime.RecentHits;
+            if (_runtime.HasRuleSetFeature)
+            {
+                _hasLoadedRuleSetStatus = true;
+            }
+            RefreshRuleSetsCommand.RaiseCanExecuteChanged();
+            OnAllPropertiesChanged();
         }
         if (!string.IsNullOrEmpty(args.PropertyName) && args.PropertyName != nameof(RuntimeSessionViewModel.ConfigurationVersion))
         {
@@ -332,6 +557,59 @@ public sealed class PolicyPageViewModel : PageViewModel
         }
         _ = RefreshAsync();
     }
+
+    private PolicyHitRowViewModel ToHitRow(RuntimePolicyHit hit)
+    {
+        string? address = string.IsNullOrWhiteSpace(hit.DestinationAddress) ? null : hit.DestinationAddress;
+        string? target = !string.IsNullOrWhiteSpace(hit.Domain) ? hit.Domain : address;
+        if (target is not null && hit.DestinationPort is { } port && address is not null && string.Equals(target, address, StringComparison.Ordinal))
+        {
+            target = target.Contains(':', StringComparison.Ordinal) && !target.StartsWith('[', StringComparison.Ordinal)
+                ? "[" + target + "]:" + port.ToString(CultureInfo.InvariantCulture)
+                : target + ":" + port.ToString(CultureInfo.InvariantCulture);
+        }
+        string action = hit.Action switch
+        {
+            "route" => Text["policy.hits.action.route"],
+            "direct" => Text["policy.hits.action.direct"],
+            "block" => Text["policy.hits.action.block"],
+            "reject" => Text["policy.hits.action.reject"],
+            "dns" => Text["policy.hits.action.dns"],
+            _ => hit.Action,
+        };
+        string source = hit.Source switch
+        {
+            "tun" => Text["policy.hits.source.tun"],
+            "entry" => Text["policy.hits.source.entry"],
+            _ => hit.Source,
+        };
+        return new PolicyHitRowViewModel(
+            hit.Sequence.ToString(CultureInfo.InvariantCulture),
+            hit.TimestampUtc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+            source,
+            hit.Protocol.ToUpperInvariant(),
+            target ?? Text["policy.hits.noTarget"],
+            action,
+            string.IsNullOrWhiteSpace(hit.RuleId) ? Text["policy.hits.defaultRule"] : hit.RuleId!,
+            string.IsNullOrWhiteSpace(hit.RuleSet) ? Text["policy.hits.noRuleSet"] : hit.RuleSet!,
+            string.IsNullOrWhiteSpace(hit.Pool) ? Text["policy.hits.noPool"] : hit.Pool!,
+            string.IsNullOrWhiteSpace(hit.Reason) ? Text["policy.hits.noReason"] : hit.Reason!,
+            hit.Action is "block" or "reject",
+            hit.Action == "route");
+    }
+
+    private string HotSwitchText(string state) => state switch
+    {
+        "active" => Text["policy.rules.hotSwitch.active"],
+        "updated" => Text["policy.rules.hotSwitch.updated"],
+        "scheduled" => Text["policy.rules.hotSwitch.scheduled"],
+        "failed" => Text["policy.rules.hotSwitch.failed"],
+        _ => Text["policy.rules.hotSwitch.notConfigured"],
+    };
+
+    private static string FormatStatusTime(DateTimeOffset? value) => value is { } time
+        ? time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+        : "—";
 
     private string ModeText(PolicyMode mode) => mode switch
     {
@@ -367,4 +645,31 @@ public sealed record PolicyRuleRowViewModel(
 {
     public bool HasDescription => !string.IsNullOrWhiteSpace(DescriptionText);
     public bool IsTerminal => !string.IsNullOrEmpty(TerminalText);
+}
+
+/// <summary>One label/value pair shown in the rule-set status card.</summary>
+public sealed record PolicyFactRowViewModel(string Label, string Value);
+
+/// <summary>One real policy decision recorded by the runtime, projected for display.</summary>
+public sealed record PolicyHitRowViewModel(
+    string Sequence,
+    string TimeText,
+    string SourceText,
+    string ProtocolText,
+    string TargetText,
+    string ActionText,
+    string RuleText,
+    string RuleSetText,
+    string PoolText,
+    string ReasonText,
+    bool IsBlocked,
+    bool IsRouted)
+{
+    public string SummaryText => $"{ProtocolText} · {TargetText}";
+
+    public string RuleLine => $"{RuleText}  ·  {RuleSetText}";
+
+    public string OutcomeLine => PoolText;
+
+    public bool IsPlain => !IsBlocked && !IsRouted;
 }
