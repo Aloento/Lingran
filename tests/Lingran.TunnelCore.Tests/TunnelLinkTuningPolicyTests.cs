@@ -33,20 +33,24 @@ public sealed class TunnelLinkTuningPolicyTests
     }
 
     [Fact]
-    public void High_bandwidth_probe_selects_fixed_16MiB_and_default_four_carriers()
+    public void High_bandwidth_probe_selects_fixed_24MiB_eight_flows_and_default_four_carriers()
     {
         var env = Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "500"));
         TunnelLinkTuningDecision decision = Assert.IsType<TunnelLinkTuningDecision>(TunnelLinkTuningPolicy.Decide(env));
         Assert.True(decision.HighBandwidth);
         Assert.Equal(4, decision.Carriers);
         Assert.Equal(TunnelEffectiveWindowMode.Fixed, decision.WindowMode);
-        Assert.Equal(16 * 1024 * 1024, decision.FixedWindowBytes);
+        Assert.Equal(24 * 1024 * 1024, decision.FixedWindowBytes);
+        Assert.Equal(24 * 1024 * 1024, decision.ReceiveWindowBytes);
+        Assert.Equal(8, decision.MaxConcurrentFlows);
+        Assert.Equal(TunnelLinkTuningPolicy.HbFixedWindowBytes, decision.FixedWindowBytes);
+        Assert.Equal(TunnelLinkTuningPolicy.HbMaxConcurrentFlows, decision.MaxConcurrentFlows);
         Assert.Equal(300, decision.ThresholdMbps);
         Assert.Equal(500, decision.ProbeMbps);
 
         TunnelEffectiveWindowSettings window = TunnelEffectiveWindowTuning.FromEnvironment(env);
         Assert.Equal(TunnelEffectiveWindowMode.Fixed, window.Mode);
-        Assert.Equal(16 * 1024 * 1024, window.FixedBytes);
+        Assert.Equal(24 * 1024 * 1024, window.FixedBytes);
     }
 
     [Fact]
@@ -58,6 +62,8 @@ public sealed class TunnelLinkTuningPolicyTests
         Assert.Equal(1, decision.Carriers);
         Assert.Equal(TunnelEffectiveWindowMode.Adaptive, decision.WindowMode);
         Assert.Equal(0, decision.FixedWindowBytes);
+        Assert.Equal(0, decision.ReceiveWindowBytes);
+        Assert.Equal(0, decision.MaxConcurrentFlows);
         Assert.Equal(100, decision.ProbeMbps);
 
         TunnelEffectiveWindowSettings window = TunnelEffectiveWindowTuning.FromEnvironment(env);
@@ -109,6 +115,8 @@ public sealed class TunnelLinkTuningPolicyTests
         TunnelLinkTuningDecision d1 = Assert.IsType<TunnelLinkTuningDecision>(TunnelLinkTuningPolicy.Decide(below));
         Assert.False(d1.HighBandwidth);
         Assert.Equal(1, d1.Carriers);
+        Assert.Equal(0, d1.ReceiveWindowBytes);
+        Assert.Equal(0, d1.MaxConcurrentFlows);
         Assert.Equal(350, d1.ThresholdMbps);
 
         var atThreshold = Env((TunnelLinkTuningPolicy.AutoVariable, "true"), (TunnelLinkTuningPolicy.ProbeVariable, "350"), (TunnelLinkTuningPolicy.ThresholdVariable, "350"), (TunnelLinkTuningPolicy.HbCarriersVariable, "3"));
@@ -116,6 +124,9 @@ public sealed class TunnelLinkTuningPolicyTests
         Assert.True(d2.HighBandwidth);
         Assert.Equal(3, d2.Carriers);
         Assert.Equal(TunnelEffectiveWindowMode.Fixed, d2.WindowMode);
+        Assert.Equal(24 * 1024 * 1024, d2.FixedWindowBytes);
+        Assert.Equal(24 * 1024 * 1024, d2.ReceiveWindowBytes);
+        Assert.Equal(8, d2.MaxConcurrentFlows);
 
         // Repeated calls with the same initial probe return the same decision (no runtime-rate input exists).
         Assert.Equal(d2, TunnelLinkTuningPolicy.Decide(atThreshold));
@@ -149,7 +160,9 @@ public sealed class TunnelLinkTuningPolicyTests
         Assert.True(d6.HighBandwidth);
         Assert.Equal(6, d6.Carriers);
         Assert.Equal(TunnelEffectiveWindowMode.Fixed, d6.WindowMode);
-        Assert.Equal(16 * 1024 * 1024, d6.FixedWindowBytes);
+        Assert.Equal(24 * 1024 * 1024, d6.FixedWindowBytes);
+        Assert.Equal(24 * 1024 * 1024, d6.ReceiveWindowBytes);
+        Assert.Equal(8, d6.MaxConcurrentFlows);
 
         var seven = Env(
             (TunnelLinkTuningPolicy.AutoVariable, "1"),
@@ -157,5 +170,8 @@ public sealed class TunnelLinkTuningPolicyTests
             (TunnelLinkTuningPolicy.HbCarriersVariable, "7"));
         TunnelLinkTuningDecision d7 = Assert.IsType<TunnelLinkTuningDecision>(TunnelLinkTuningPolicy.Decide(seven));
         Assert.Equal(4, d7.Carriers);
+        Assert.Equal(24 * 1024 * 1024, d7.FixedWindowBytes);
+        Assert.Equal(24 * 1024 * 1024, d7.ReceiveWindowBytes);
+        Assert.Equal(8, d7.MaxConcurrentFlows);
     }
 }
