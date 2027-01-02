@@ -147,6 +147,9 @@ internal sealed class StreamSender
     private readonly ReportAuthentication _reportAuth;
     private long _reportAuthenticationFailures;
     private long _reportAuthenticationPreKeyRejections;
+    // Opt-in repair-scheduler trace (LINGRAN_STREAMCORE_DIAG_REPAIR=1); default off, diagnostics only.
+    private static readonly bool DiagnosticRepairTrace = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_REPAIR"));
+    private long _lastRepairTraceUs;
 
     public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, IRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null)
     {
@@ -262,7 +265,7 @@ internal sealed class StreamSender
                 }
                 _tokensBytes -= _cfg.PacketWireBytes;
                 uint seq = ++_packetSeq;
-                RecordSent(repairSlot, seq, nowUs);
+                RecordSent(repairSlot, seq, nowUs, updateBlockWatermark: false);
                 if (item.IsData) _harqRepairPacketsSent++;
                 else
                 {
@@ -520,12 +523,18 @@ internal sealed class StreamSender
         _lastEndSentUs = -1;
     }
 
-    private void RecordSent(SenderSlot slot, uint seq, long nowUs)
+    private void RecordSent(SenderSlot slot, uint seq, long nowUs, bool updateBlockWatermark = true)
     {
         _sentPackets++;
         _sentWireBytes += _cfg.PacketWireBytes;
-        slot.LastSeq = seq;
-        slot.LastSendTimeUs = nowUs;
+        // Repair packets are not part of the block's original data/parity watermark: keeping LastSeq/LastSendTimeUs
+        // on the base transmission lets the settle guard prove that the original block is fully covered without
+        // making each RepairData/extra-parity send restart the guard and serialize subsequent repairs one RTT apart.
+        if (updateBlockWatermark)
+        {
+            slot.LastSeq = seq;
+            slot.LastSendTimeUs = nowUs;
+        }
         _attribution.OnPacketSent(seq, _controller.IsHighRateRegime);
         int idx = (int)(seq & SeqRingMask);
         _seqTags[idx] = seq;
@@ -763,9 +772,25 @@ internal sealed class StreamSender
             _lastRepairRateRefillUs = nowUs;
         }
         int repairs = 0;
-        long repairIntervalUs = Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 750.0));
+        // A RepairData symbol needs one full RTT plus report-timer slack to be reflected in a receiver report.
+        // 0.75*SRTT declared in-flight repairs lost before their receipt could be reported, re-clearing
+        // HarqInFlightMask and re-sending whole missing sets (observed as hundreds of redundant HARQ copies).
+        long repairIntervalUs = Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 1250.0) + 2L * _cfg.ReportIntervalMs * 1000L + 30_000L);
         if (entries > 0)
         {
+            if (DiagnosticRepairTrace && nowUs - _lastRepairTraceUs >= 100_000)
+            {
+                _lastRepairTraceUs = nowUs;
+                ReportEntry de = parsed[0];
+                SenderSlot? ds = _slots[(int)(de.BlockId % (uint)_cfg.WindowBlocks)];
+                int dmiss = -1;
+                if (ds is not null && ds.Active && ds.BlockId == de.BlockId)
+                {
+                    ulong dv = ds.DataCount >= 64 ? ulong.MaxValue : (1UL << ds.DataCount) - 1UL;
+                    dmiss = BitOperations.PopCount(((de.Flags & WireFormat.EntryFlagGap) != 0 ? dv : (~de.DataMask) & dv));
+                }
+                Console.Error.WriteLine($"REPAIRDIAG tMs={nowUs / 1000.0:F1} entries={entries} b0={de.BlockId} d0={de.DataCount} miss0={dmiss} par0={BitOperations.PopCount(de.ParityMask)} extra0={ds?.ExtraRowsEmitted ?? -1} inFlightH0={(ds is not null ? BitOperations.PopCount(ds.HarqInFlightMask) : 0)} dataSent0={ds?.DataSent ?? -1} paritySent0={ds?.ParitySent ?? -1} baseRows0={ds?.BaseRows ?? -1} age0Ms={(ds is not null ? (nowUs - ds.LastSendTimeUs) / 1000.0 : -1):F0} harqAge0Ms={(ds is not null ? (nowUs - ds.LastHarqRepairAtUs) / 1000.0 : -1):F0} ewma={_adaptiveLossEwma:F3} srtt={_controller.SrttMs:F0} high={(_adaptiveLossEwma >= _cfg.AdaptiveMidLossBelow)} delivered={_deliveredBlockId}");
+            }
             int start = (int)(_repairCursor % (uint)entries);
             _repairCursor = (uint)((start + 1) % entries);
             // A receiver report can overtake reordered/lost packets and expose a transient mask that still has
@@ -787,6 +812,7 @@ internal sealed class StreamSender
             // repair arrives looks like the same deficit and re-emits the whole batch, flooding useless parity rows.
             long extraRowAckTimeoutUs = Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 2000.0) + 2L * _cfg.ReportIntervalMs * 1000L + 30_000L);
             bool tokenLimited = false;
+            int skipUnsent = 0, skipUnsettled = 0, skipDeferred = 0, skipInFlight = 0, skipEnqFail = 0;
             // Phase 1: selective data retransmits (gaps, or blocks whose extra-parity budget is exhausted) first.
             // Two phases keep data priority across entries even when phase 2 batches several parity rows for one block.
             // Reports list entries in ascending block id from the receiver's next in-order block, and delivery is
@@ -802,11 +828,11 @@ internal sealed class StreamSender
                 if (slot is null || !slot.Active || slot.BlockId != entry.BlockId) continue;
                 bool gap = (entry.Flags & WireFormat.EntryFlagGap) != 0;
                 if (!gap && entry.DataCount != slot.DataCount) continue;
-                if (slot.DataSent < slot.DataCount || slot.LastSeq == 0) continue; // block not fully dispatched to the wire yet
-                if (slot.ParitySent < slot.BaseRows) continue;
+                if (slot.DataSent < slot.DataCount || slot.LastSeq == 0) { skipUnsent++; continue; } // block not fully dispatched to the wire yet
+                if (slot.ParitySent < slot.BaseRows) { skipUnsent++; continue; }
                 long blockAgeUs = nowUs - slot.LastSendTimeUs;
                 bool settled = blockAgeUs >= settleGuardUs && (report.LargestPacketSeq >= slot.LastSeq || blockAgeUs >= noWatermarkAgeUs);
-                if (!settled) continue;
+                if (!settled) { skipUnsettled++; continue; }
                 ulong validData = slot.DataCount >= 64 ? ulong.MaxValue : (1UL << slot.DataCount) - 1UL;
                 ulong missing = gap ? validData : ((~entry.DataMask) & validData);
                 if (missing == 0) continue;
@@ -823,7 +849,7 @@ internal sealed class StreamSender
                 int extraRowsRemaining = Math.Max(0, _cfg.MaxExtraRepairRows - slot.ExtraRowsEmitted);
                 if (!gap && extraRowsRemaining > 0 && receivedParityCount < missingCount
                     && (!highLossHarq || missingCount - receivedParityCount <= extraRowsRemaining))
-                    continue; // remaining extra parity can close this block, or low-loss paths keep the parity-first policy
+                { skipDeferred++; continue; } // remaining extra parity can close this block, or low-loss paths keep the parity-first policy
                 ulong harqCandidates = missing & ~slot.HarqInFlightMask;
                 if (harqCandidates == 0 && slot.HarqInFlightMask != 0 && nowUs - slot.LastHarqRepairAtUs >= repairIntervalUs)
                 {
@@ -835,6 +861,7 @@ internal sealed class StreamSender
                     // A forged or premature report can only ask for symbols already in flight; account the suppressed
                     // repair-wire amount under the report-side limiter instead of emitting duplicate RepairData.
                     _repairBytesReportLimited += _cfg.PacketWireBytes;
+                    skipInFlight++;
                     continue;
                 }
                 // Outside the high-loss regime keep the one-symbol-per-entry-per-report fairness policy so gaps and
@@ -849,6 +876,7 @@ internal sealed class StreamSender
                     if (!EnqueueRepair(new RepairItem { Slot = slotIndex, BlockId = slot.BlockId, Row = row, IsData = true }, true))
                     {
                         RefundRepairTokens();
+                        skipEnqFail++;
                         break;
                     }
                     slot.HarqInFlightMask |= 1UL << row;
@@ -917,6 +945,8 @@ internal sealed class StreamSender
                     candidate++;
                 }
             }
+            if (DiagnosticRepairTrace)
+                Console.Error.WriteLine($"REPAIRDIAG_END tMs={nowUs / 1000.0:F1} entries={entries} repairs={repairs} tokenLimited={tokenLimited} hSent={_harqRepairPacketsSent} eSent={_extraRepairRowsSent} skipUnsent={skipUnsent} skipUnsettled={skipUnsettled} skipDeferred={skipDeferred} skipInFlight={skipInFlight} skipEnqFail={skipEnqFail} guardMs={settleGuardUs / 1000.0:F0} intervalMs={repairIntervalUs / 1000.0:F0}");
         }
     }
 

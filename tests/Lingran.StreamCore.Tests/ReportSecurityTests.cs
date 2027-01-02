@@ -253,6 +253,50 @@ public sealed class ReportSecurityTests
     }
 
     [Fact]
+    public void RepairSendDoesNotResetBaseBlockSettleWatermark()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 0, repairMaxPerReport: 1, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg);
+        sender.ProcessReport(0, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        sender.ProcessReport(30_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, Gap(0)));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(31_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        // The next report still echoes the original base-packet watermark. Sending the first RepairData must not
+        // advance the block watermark/timer and make the block look unsettled until another full RTT elapses.
+        sender.ProcessReport(32_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, Gap(0)));
+        Assert.Equal(1, sender.RepairQueueCount);
+    }
+
+    [Fact]
+    public void HarqInFlightRetryWaitsForFullRttFeedback()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 1, extraRows: 0, repairMaxPerReport: 1, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 800);
+        // Learn a 100 ms RTT from a watermark-covered report.
+        sender.ProcessReport(100_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry partial = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 0x7F, ParityMask = 0, ReceivedData = 7, ReceivedParity = 0 };
+        sender.ProcessReport(130_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(1, sender.RepairQueueCount);
+        Assert.Equal(0, sender.InvalidReports);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(131_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        // 79 ms later the repair cannot yet be reflected by a 100 ms RTT report; do not clear the in-flight mask
+        // and emit a redundant RepairData copy (the old 0.75*SRTT retry interval did exactly that).
+        sender.ProcessReport(210_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(0, sender.RepairQueueCount);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.True(sender.RepairBytesReportLimited > 0);
+        // After a full RTT plus report-timer/settle slack, an unacknowledged repair is retried once.
+        sender.ProcessReport(300_000, BuildReport(cfg, receiverCtx, 4, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(1, sender.RepairQueueCount);
+    }
+
+    [Fact]
     public void ExtraParityRowsBatchWithinPerReportAndPerBlockBudgets()
     {
         const int packet = 140;
