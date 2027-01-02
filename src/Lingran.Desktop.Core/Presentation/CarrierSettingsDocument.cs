@@ -32,13 +32,14 @@ public enum CarrierDocumentError
     InvalidJson,
     NotObject,
     InvalidShape,
+/// <summary>The document still carries a retired exit profile or cover look field; the editor never rewrites it silently.</summary>
+    UnsupportedLegacyExit,
 }
 
 /// <summary>Non-secret editable projection of the quicStream section of an arbitrary client JSON document.</summary>
 public sealed record CarrierDocumentState(
     QuicStreamProfile Profile,
     QuicStreamTlsBackend TlsBackend,
-    QuicStreamLookProfile LookProfile,
     bool? TcpFallback,
     int TlsTcpFlowWindowBytes,
     bool FastTcpRawConfigured,
@@ -146,6 +147,12 @@ public static class CarrierSettingsDocument
             quic = new JsonObject();
         }
 
+        if (HasLegacyExit(quic))
+        {
+            error = CarrierDocumentError.UnsupportedLegacyExit;
+            return false;
+        }
+
         if (!TryReadQuic(quic, out state))
         {
             error = CarrierDocumentError.InvalidShape;
@@ -153,6 +160,37 @@ public static class CarrierSettingsDocument
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Explicit repair for a document with retired exit fields: removes lookProfile and resets the retired profile
+    /// to streamCore. Never called implicitly; unrelated sections and fields stay untouched.
+    /// </summary>
+    public static bool TryRepairLegacyExit(string? text, out string updated)
+    {
+        updated = text ?? string.Empty;
+        try
+        {
+            if (JsonNode.Parse(updated) is not JsonObject root
+                || root["quicStream"] is not JsonObject quic
+                || !HasLegacyExit(quic))
+            {
+                return false;
+            }
+
+            quic.Remove("lookProfile");
+            if (TryString(quic, "profile", allowNull: false, out string? profile) && profile == "http3Exit")
+            {
+                quic["profile"] = "streamCore";
+            }
+
+            updated = root.ToJsonString(WriteOptions);
+            return true;
+        }
+        catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidOperationException or FormatException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Applies an edit to the quicStream object and serializes the whole document back to indented JSON.</summary>
@@ -205,7 +243,6 @@ public static class CarrierSettingsDocument
             {
                 "streamCore" => QuicStreamProfile.StreamCore,
                 "tlsTcp" => QuicStreamProfile.TlsTcp,
-                "http3Exit" => QuicStreamProfile.Http3Exit,
                 _ => (QuicStreamProfile)(-1),
             };
             if (!Enum.IsDefined(profile))
@@ -225,21 +262,6 @@ public static class CarrierSettingsDocument
                 _ => (QuicStreamTlsBackend)(-1),
             };
             if (!Enum.IsDefined(tlsBackend))
-                return false;
-        }
-
-        QuicStreamLookProfile lookProfile = QuicStreamLookProfile.Default;
-        if (!TryString(quic, "lookProfile", allowNull: false, out string? lookText))
-            return false;
-        if (lookText is not null)
-        {
-            lookProfile = lookText switch
-            {
-                "default" => QuicStreamLookProfile.Default,
-                "u2Look" => QuicStreamLookProfile.U2Look,
-                _ => (QuicStreamLookProfile)(-1),
-            };
-            if (!Enum.IsDefined(lookProfile))
                 return false;
         }
 
@@ -341,7 +363,6 @@ public static class CarrierSettingsDocument
         state = new CarrierDocumentState(
             profile,
             tlsBackend,
-            lookProfile,
             tcpFallback,
             windowBytes ?? ConfigDefaults.TlsTcpFlowWindowBytes,
             raw is not null,
@@ -365,6 +386,10 @@ public static class CarrierSettingsDocument
             protocolProfile);
         return true;
     }
+
+    private static bool HasLegacyExit(JsonObject quic) =>
+        quic.ContainsKey("lookProfile")
+        || (TryString(quic, "profile", allowNull: false, out string? profile) && profile == "http3Exit");
 
     private static string Format(int? value) =>
         value?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;

@@ -137,6 +137,10 @@ public sealed class DashboardPageViewModel : PageViewModel
     /// <summary>Whether the runtime currently exposes a configured carrier plan.</summary>
     public bool HasConfiguredCarrierText => !string.IsNullOrEmpty(ConfiguredCarrierText);
 
+    /// <summary>v1 carrier contract projection from the loaded runtime plan and reported active carrier.</summary>
+    public CarrierContractViewModel CarrierContract =>
+        CarrierContractPresentation.Build(Text, _runtime?.Snapshot.Configuration?.Carrier, _runtime?.Snapshot.Carrier);
+
     /// <summary>Label for the primary-versus-fallback tier state.</summary>
     public string FallbackStateLabel => Text["carrier.fallback.stateLabel"];
 

@@ -54,7 +54,11 @@ public sealed class MainWindowViewModelTests
         MainWindowViewModel viewModel = shell.ViewModel;
 
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
-        Assert.Contains("Local proxy runtime only", viewModel.HostBanner);
+        Assert.Contains("v1 carrier contract: StreamCore → FastTCP → TLS-TCP", viewModel.HostBanner);
+        Assert.Contains("every client targets global TUN", viewModel.HostBanner);
+        Assert.Contains("Global TUN status is Unknown", viewModel.HostBanner);
+        Assert.DoesNotContain("HTTP/3", viewModel.HostBanner, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("u2Look", viewModel.HostBanner, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("measured TCP traffic", viewModel.SliceNote);
         Assert.Equal("Not connected", viewModel.Dashboard.ConnectionState);
         Assert.Equal(shell.Text["runtime.detail.idle"], viewModel.Dashboard.ConnectionDetail);
@@ -83,7 +87,10 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(shell.Text["nav.dashboard.title"], viewModel.CurrentTitle);
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
         Assert.Equal("English", viewModel.LanguageToggleText);
-        Assert.Contains("仅提供本地代理运行时", viewModel.HostBanner);
+        Assert.Contains("v1 承载契约：StreamCore → FastTCP → TLS-TCP", viewModel.HostBanner);
+        Assert.Contains("所有客户端的目标均包含全局 TUN", viewModel.HostBanner);
+        Assert.Contains("全局 TUN 状态为“未知”", viewModel.HostBanner);
+        Assert.DoesNotContain("HTTP/3", viewModel.HostBanner, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("未连接", viewModel.Dashboard.ConnectionState);
         Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[0].Value);
 

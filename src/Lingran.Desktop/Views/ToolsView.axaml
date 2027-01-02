@@ -2,6 +2,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Lingran.Desktop.Core.ViewModels"
+             xmlns:views="using:Lingran.Desktop.Views"
              x:Class="Lingran.Desktop.Views.ToolsView"
              x:DataType="vm:ToolsPageViewModel">
     <StackPanel Spacing="16">
@@ -58,6 +59,7 @@
         <Border Classes="notice" IsVisible="{Binding ShowNotAttached}">
             <TextBlock Classes="body" Text="{Binding NotAttachedText}" TextWrapping="Wrap" />
         </Border>
+        <views:CarrierContractView DataContext="{Binding CarrierContract}" />
         <Border Classes="card">
             <StackPanel Spacing="10">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">

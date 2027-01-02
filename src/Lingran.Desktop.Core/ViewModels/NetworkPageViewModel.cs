@@ -149,6 +149,10 @@ public sealed class NetworkPageViewModel : PageViewModel
     /// <summary>Label for the configured carrier plan loaded in the runtime.</summary>
     public string RuntimeCarrierLabel => Text["carrier.plan.configuredLabel"];
 
+    /// <summary>v1 carrier contract projection from the loaded runtime plan and reported active carrier.</summary>
+    public CarrierContractViewModel CarrierContract =>
+        CarrierContractPresentation.Build(Text, _runtime?.Snapshot.Configuration?.Carrier, _runtime?.Snapshot.Carrier);
+
     /// <summary>Local proxy label for the live detail grid.</summary>
     public string LocalProxyLabel => Text["network.localProxy.title"];
 

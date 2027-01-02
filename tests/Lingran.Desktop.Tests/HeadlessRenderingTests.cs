@@ -46,6 +46,17 @@ public sealed class HeadlessRenderingTests
           }
         }
         """;
+    private const string LegacyCarrierSample = """
+        {
+          "version": 1,
+          "nodes": [],
+          "quicStream": {
+            "profile": "http3Exit",
+            "lookProfile": "u2Look"
+          }
+        }
+        """;
+
     [Fact]
     public async Task Shell_renders_all_pages_and_theme_variants_with_the_real_skia_renderer()
     {
@@ -60,6 +71,20 @@ public sealed class HeadlessRenderingTests
         Assert.NotEqual(light, dark);
         Assert.NotEqual(light, contrast);
         Assert.NotEqual(dark, contrast);
+
+        string contractLight = await CaptureAsync(session, "contract-light", AppThemePreference.Light, AppSection.Dashboard, output,
+            bringIntoViewAutomationId: "contract.card");
+        string contractDark = await CaptureAsync(session, "contract-dark", AppThemePreference.Dark, AppSection.Dashboard, output,
+            bringIntoViewAutomationId: "contract.card");
+        string contractContrast = await CaptureAsync(session, "contract-contrast", AppThemePreference.HighContrast, AppSection.Dashboard, output,
+            bringIntoViewAutomationId: "contract.card");
+        Assert.NotEqual(contractLight, contractDark);
+        Assert.NotEqual(contractLight, contractContrast);
+        Assert.NotEqual(contractDark, contractContrast);
+        await CaptureAsync(session, "network-contract-light", AppThemePreference.Light, AppSection.Network, output,
+            bringIntoViewAutomationId: "contract.card");
+        await CaptureAsync(session, "tools-contract-light", AppThemePreference.Light, AppSection.Tools, output,
+            bringIntoViewAutomationId: "contract.card");
 
         string? insightsLight = null;
         foreach ((string name, AppSection section) in new (string, AppSection)[]
@@ -78,9 +103,11 @@ public sealed class HeadlessRenderingTests
         }
 
         string dashboardTraffic = await CaptureAsync(session, "dashboard-traffic-light", AppThemePreference.Light,
-            AppSection.Dashboard, output, snapshot: TrafficTestFixtures.ConnectedTrafficSnapshot());
+            AppSection.Dashboard, output, bringIntoViewAutomationId: "dashboard.traffic",
+            snapshot: TrafficTestFixtures.ConnectedTrafficSnapshot());
         string dashboardZeroTraffic = await CaptureAsync(session, "dashboard-zero-traffic-light", AppThemePreference.Light,
-            AppSection.Dashboard, output, snapshot: TrafficTestFixtures.ConnectedZeroTrafficSnapshot());
+            AppSection.Dashboard, output, bringIntoViewAutomationId: "dashboard.traffic",
+            snapshot: TrafficTestFixtures.ConnectedZeroTrafficSnapshot());
         string insightsTraffic = await CaptureAsync(session, "insights-traffic-light", AppThemePreference.Light,
             AppSection.Insights, output, snapshot: TrafficTestFixtures.ConnectedTrafficSnapshot());
         Assert.NotEqual(light, dashboardTraffic);
@@ -89,6 +116,14 @@ public sealed class HeadlessRenderingTests
         Assert.NotEqual(insightsLight, insightsTraffic);
 
         await CaptureAsync(session, "settings-contrast", AppThemePreference.HighContrast, AppSection.Settings, output);
+        await CaptureAsync(
+            session,
+            "settings-legacy-repair-light",
+            AppThemePreference.Light,
+            AppSection.Settings,
+            output,
+            viewModel => viewModel.Settings.EditorText = LegacyCarrierSample,
+            "settings.carrier.repairLegacy.notice");
         await CaptureAsync(
             session,
             "settings-carrier-light",

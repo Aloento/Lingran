@@ -11,8 +11,8 @@ public sealed record CarrierOption(string Key, string Label);
 /// <summary>Shared, non-secret carrier formatting used by the shell pages and the runtime session.</summary>
 public static class CarrierPresentation
 {
-    /// <summary>Formats a runtime carrier kind name for display.</summary>
-    public static string FormatName(string? name)
+    /// <summary>Formats a runtime carrier kind name for display; retired or unknown names stay neutral.</summary>
+    public static string FormatName(AppLocalizer text, string? name)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -24,8 +24,7 @@ public static class CarrierPresentation
             "streamcore" => "StreamCore",
             "tls-tcp" => "TLS-TCP",
             "fasttcp-raw" => "FastTCP raw",
-            "http3-exit" => "HTTP/3 exit",
-            _ => name,
+            _ => text["carrier.name.unsupported"],
         };
     }
 
@@ -34,19 +33,19 @@ public static class CarrierPresentation
         string.Equals(version, "tls1.3", StringComparison.OrdinalIgnoreCase) ? "TLS 1.3" : version ?? string.Empty;
 
     /// <summary>Formats the actual connected carrier, or an em dash when none is reported.</summary>
-    public static string FormatActive(DesktopRuntimeCarrier? carrier) => carrier is null
+    public static string FormatActive(AppLocalizer text, DesktopRuntimeCarrier? carrier) => carrier is null
         ? "—"
-        : FormatName(carrier.Name) + " · " + FormatTls(carrier.TlsVersion);
+        : FormatName(text, carrier.Name) + " · " + FormatTls(carrier.TlsVersion);
 
     /// <summary>Localized name of an effective carrier mode.</summary>
     public static string ModeName(AppLocalizer text, DesktopRuntimeCarrierMode mode) => text[mode switch
     {
         DesktopRuntimeCarrierMode.StreamCoreOnly => "carrier.mode.streamCoreOnly",
         DesktopRuntimeCarrierMode.TlsTcpOnly => "carrier.mode.tlsTcp",
-        DesktopRuntimeCarrierMode.Http3Exit => "carrier.mode.http3Exit",
         DesktopRuntimeCarrierMode.ThreeTier => "carrier.mode.threeTier",
         DesktopRuntimeCarrierMode.FastTcpRawOnly => "carrier.mode.fastTcpRawOnly",
-        _ => "carrier.mode.streamCoreTlsTcp",
+        DesktopRuntimeCarrierMode.StreamCoreWithTlsTcpFallback => "carrier.mode.streamCoreTlsTcp",
+        _ => "carrier.mode.unsupported",
     }];
 
     /// <summary>Whether the configured plan applies a TLS-TCP flow window.</summary>
@@ -69,7 +68,7 @@ public static class CarrierPresentation
         };
     }
 
-    /// <summary>One-line carrier mode with the TLS backend or look profile when relevant.</summary>
+    /// <summary>One-line carrier mode with the TLS backend when relevant.</summary>
     public static string Compact(AppLocalizer text, DesktopRuntimeCarrierPlan plan)
     {
         string mode = ModeName(text, plan.Mode);
@@ -78,9 +77,7 @@ public static class CarrierPresentation
             return text.Format("carrier.plan.compactTls", mode, EnumText.ForTlsBackend(text, plan.TlsBackend));
         }
 
-        return plan.Profile == QuicStreamProfile.Http3Exit && plan.LookProfile != QuicStreamLookProfile.Default
-            ? text.Format("carrier.plan.compactLook", mode, EnumText.ForLookProfile(text, plan.LookProfile))
-            : mode;
+        return mode;
     }
 
     /// <summary>All non-secret plan lines for cards: mode, profile, TCP fallback, window and raw FastTCP status.</summary>
@@ -91,11 +88,6 @@ public static class CarrierPresentation
             text.Format("carrier.plan.mode", ModeName(text, plan.Mode)),
             text.Format("carrier.plan.profile", EnumText.ForCarrierProfile(text, plan.Profile), EnumText.ForTlsBackend(text, plan.TlsBackend)),
         };
-        if (plan.Profile == QuicStreamProfile.Http3Exit)
-        {
-            lines.Add(text.Format("carrier.plan.lookProfile", EnumText.ForLookProfile(text, plan.LookProfile)));
-        }
-
         lines.Add(text.Format("carrier.plan.tcpFallback", TcpFallbackState(text, plan)));
         if (UsesTlsTcpFlowWindow(plan))
         {
@@ -136,7 +128,7 @@ public static class CarrierPresentation
             return text["carrier.active.awaiting"];
         }
 
-        string display = FormatName(active.Name);
+        string display = FormatName(text, active.Name);
         if (plan is null)
         {
             return text.Format("carrier.active.unverified", display);
@@ -153,7 +145,6 @@ public static class CarrierPresentation
             },
             DesktopRuntimeCarrierMode.StreamCoreOnly => kind == CarrierKind.StreamCore ? true : null,
             DesktopRuntimeCarrierMode.TlsTcpOnly => kind == CarrierKind.TlsTcp ? true : null,
-            DesktopRuntimeCarrierMode.Http3Exit => kind == CarrierKind.Http3 ? true : null,
             DesktopRuntimeCarrierMode.FastTcpRawOnly => kind == CarrierKind.FastTcpRaw ? true : null,
             DesktopRuntimeCarrierMode.ThreeTier => kind switch
             {
@@ -178,7 +169,6 @@ public static class CarrierPresentation
         StreamCore,
         TlsTcp,
         FastTcpRaw,
-        Http3,
     }
 
     private static CarrierKind Kind(string? name) => name?.ToLowerInvariant() switch
@@ -186,7 +176,6 @@ public static class CarrierPresentation
         "streamcore" => CarrierKind.StreamCore,
         "tls-tcp" => CarrierKind.TlsTcp,
         "fasttcp-raw" => CarrierKind.FastTcpRaw,
-        "http3-exit" => CarrierKind.Http3,
         _ => CarrierKind.Unknown,
     };
 }

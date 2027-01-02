@@ -210,7 +210,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     public bool HasErrorReference => !string.IsNullOrEmpty(ErrorReference);
 
     /// <summary>Active carrier label, or a neutral dash before a connection starts.</summary>
-    public string CarrierText => CarrierPresentation.FormatActive(_snapshot.Carrier);
+    public string CarrierText => CarrierPresentation.FormatActive(_text, _snapshot.Carrier);
 
     /// <summary>Configured carrier mode and TLS/look caveat from the loaded configuration plan, or empty before a load.</summary>
     public string ConfiguredCarrierText => _snapshot.Configuration?.Carrier is { } plan

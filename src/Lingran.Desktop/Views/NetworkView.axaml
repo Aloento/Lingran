@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Lingran.Desktop.Core.ViewModels"
              xmlns:pres="using:Lingran.Desktop.Core.Presentation"
+             xmlns:views="using:Lingran.Desktop.Views"
              x:Class="Lingran.Desktop.Views.NetworkView"
              x:DataType="vm:NetworkPageViewModel">
     <UserControl.Resources>
@@ -127,6 +128,8 @@
                 </StackPanel>
             </StackPanel>
         </Border>
+
+        <views:CarrierContractView DataContext="{Binding CarrierContract}" />
 
         <Border Classes="card">
             <StackPanel Spacing="10">

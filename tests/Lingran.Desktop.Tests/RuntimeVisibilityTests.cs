@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Lingran.Desktop.Core.Composition;
 using Lingran.Desktop.Core.Localization;
+using Lingran.Desktop.Core.Presentation;
 using Lingran.Desktop.Core.Services;
 using Lingran.Desktop.Core.State;
 using Lingran.Desktop.Core.ViewModels;
@@ -319,12 +320,17 @@ public sealed class RuntimeVisibilityTests
             Assert.False(tools.HasSnapshotDiagnostics);
             Assert.Empty(tools.RuntimeDiagnosticRows);
             Assert.Equal(text["tools.snapshot.sourceNone"], tools.SnapshotSourceText);
-            Assert.Equal(DesktopRuntimeCapabilities.All.Count, tools.CapabilityRows.Count);
+            Assert.Equal(VisibleCapabilities().Count, tools.CapabilityRows.Count);
             Assert.Equal(CountCapabilities(true), tools.CapabilityRows.Count(row => row.IsAvailable));
             Assert.Equal(CountCapabilities(false), tools.CapabilityRows.Count(row => row.IsUnavailable));
             Assert.Equal(
                 text.Format("tools.capabilities.summary", CountCapabilities(true), CountCapabilities(false)),
                 tools.CapabilitiesSummaryText);
+            CarrierContractViewModel contract = tools.CarrierContract;
+            Assert.Equal("StreamCore → FastTCP → TLS-TCP", contract.OrderValue);
+            Assert.Equal(3, contract.Stages.Count);
+            Assert.Equal(text["common.unknown"], contract.GlobalTun.Status);
+            Assert.True(contract.GlobalTun.IsUnknown);
 
             DateTimeOffset stateChanged = new(2027, 1, 2, 3, 4, 5, TimeSpan.Zero);
             DateTimeOffset captured = new(2027, 1, 2, 3, 4, 6, TimeSpan.Zero);
@@ -387,9 +393,7 @@ public sealed class RuntimeVisibilityTests
             Assert.True(second.IsWarning);
             Assert.Equal(text["tools.snapshotDiagnostics.severity.warning"], second.SeverityText);
 
-            RuntimeFeatureRowViewModel http3 = Assert.Single(tools.CapabilityRows, feature => feature.Id == "http3");
-            Assert.True(http3.IsAvailable);
-            Assert.Equal(text["tools.capabilities.available"], http3.AvailabilityText);
+            Assert.DoesNotContain(tools.CapabilityRows, feature => feature.Id == "http3");
             RuntimeFeatureRowViewModel systemProxy = Assert.Single(tools.CapabilityRows, feature => feature.Id == "system-proxy");
             Assert.True(systemProxy.IsUnavailable);
             Assert.Equal(text["tools.capabilities.unavailable"], systemProxy.AvailabilityText);
@@ -432,7 +436,8 @@ public sealed class RuntimeVisibilityTests
         Assert.Equal(text["tools.runtime.notAttached"], tools.NotAttachedText);
         Assert.Empty(tools.RuntimeLogRows);
         Assert.Empty(tools.RuntimeDiagnosticRows);
-        Assert.Equal(DesktopRuntimeCapabilities.All.Count, tools.CapabilityRows.Count);
+        Assert.Equal(VisibleCapabilities().Count, tools.CapabilityRows.Count);
+        Assert.DoesNotContain(tools.CapabilityRows, row => row.Id == "http3");
         Assert.Contains(tools.CapabilityRows, row => row.Id == "transport.streamcore-tls13" && row.IsAvailable);
         Assert.Contains(tools.CapabilityRows, row => row.Id == "tun" && row.IsUnavailable);
     }
@@ -581,32 +586,39 @@ public sealed class RuntimeVisibilityTests
     }
 
     [Fact]
-    public void Shell_copy_no_longer_denies_the_explicit_http3_exit_profile()
+    public void Shell_copy_describes_the_v1_three_carrier_contract_and_unknown_global_tun()
     {
-        DesktopRuntimeFeature http3 = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "http3");
-        Assert.True(http3.Available);
         foreach (AppLanguage language in Enum.GetValues<AppLanguage>())
         {
             AppLocalizer text = new(language);
-            Assert.DoesNotContain("and HTTP/3 are not included", text["app.hostBanner"]);
-            Assert.DoesNotContain("HTTP/3 与局域网共享", text["app.hostBanner"]);
+            string banner = text["app.hostBanner"];
+            Assert.Contains("StreamCore → FastTCP → TLS-TCP", banner);
+            Assert.Contains("TCP", banner);
+            Assert.Contains("UDP", banner);
+            Assert.Contains("PING", banner);
+            Assert.Contains(text["common.unknown"], banner);
+            Assert.Contains(text["contract.tun.title"], banner);
+            Assert.DoesNotContain("HTTP/3", banner, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("http3Exit", banner, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("u2Look", banner, StringComparison.OrdinalIgnoreCase);
             if (language == AppLanguage.English)
             {
-                Assert.Contains("Local proxy runtime only", text["app.hostBanner"]);
-                Assert.Contains("HTTP/3 exit profile is an explicit opt-in", text["app.hostBanner"]);
-                Assert.Contains("explicit opt-in", text["dashboard.required.item3"]);
+                Assert.Contains("every client targets global TUN", banner);
+                Assert.Contains("only what Desktop.Runtime actually exposes", banner);
             }
             else
             {
-                Assert.Contains("仅提供本地代理运行时", text["app.hostBanner"]);
-                Assert.Contains("显式启用", text["app.hostBanner"]);
-                Assert.Contains("显式启用", text["dashboard.required.item3"]);
+                Assert.Contains("所有客户端的目标均包含全局 TUN", banner);
+                Assert.Contains("只展示 Desktop.Runtime 实际提供的内容", banner);
             }
         }
     }
 
+    private static IReadOnlyList<DesktopRuntimeFeature> VisibleCapabilities() =>
+        DesktopRuntimeCapabilities.All.Where(feature => !string.Equals(feature.Id, "http3", StringComparison.Ordinal)).ToArray();
+
     private static int CountCapabilities(bool available) =>
-        DesktopRuntimeCapabilities.All.Count(feature => feature.Available == available);
+        VisibleCapabilities().Count(feature => feature.Available == available);
 
     private static string BuildEnvironmentCredentialConfig(string credentialHandle) =>
         "{\"version\":1,\"localProxy\":{\"bind\":\"127.0.0.1\",\"port\":7890}," +

@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Lingran.Desktop.Core.ViewModels"
              xmlns:pres="using:Lingran.Desktop.Core.Presentation"
+             xmlns:views="using:Lingran.Desktop.Views"
              x:Class="Lingran.Desktop.Views.DashboardView"
              x:DataType="vm:DashboardPageViewModel">
     <StackPanel Spacing="16">
@@ -88,7 +89,9 @@
             </Grid>
         </Border>
 
-        <Border Classes="card">
+        <views:CarrierContractView DataContext="{Binding CarrierContract}" />
+
+        <Border Classes="card" AutomationProperties.AutomationId="dashboard.metrics">
             <StackPanel Spacing="8">
                 <TextBlock Classes="h2" Text="{Binding MetricsTitle}" />
                 <TextBlock Classes="muted" Text="{Binding MetricsNote}" TextWrapping="Wrap" />
@@ -112,7 +115,7 @@
             </StackPanel>
         </Border>
 
-        <Border Classes="card">
+        <Border Classes="card" AutomationProperties.AutomationId="dashboard.traffic">
             <StackPanel Spacing="8">
                 <TextBlock Classes="h2" Text="{Binding TrafficTitle}" />
                 <TextBlock Classes="muted" Text="{Binding TrafficNote}" TextWrapping="Wrap" />

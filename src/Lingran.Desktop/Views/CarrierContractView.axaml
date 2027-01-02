@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:pres="using:Lingran.Desktop.Core.Presentation"
+             x:Class="Lingran.Desktop.Views.CarrierContractView"
+             x:DataType="pres:CarrierContractViewModel">
+    <UserControl.Styles>
+        <Style Selector="Border.contractStage">
+            <Setter Property="Background" Value="{DynamicResource FluentLayerAltBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="13,11" />
+        </Style>
+        <Style Selector="Border.contractStage.activeStage">
+            <Setter Property="Background" Value="{DynamicResource FluentBrandSubtleBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandStrokeBrush}" />
+        </Style>
+        <Style Selector="Border.trafficChip">
+            <Setter Property="Background" Value="{DynamicResource FluentLayerBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="9,3" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+        </Style>
+    </UserControl.Styles>
+    <Border Classes="card" AutomationProperties.AutomationId="contract.card">
+        <StackPanel Spacing="14">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <StackPanel Spacing="4" Margin="0,0,12,0">
+                    <TextBlock Classes="eyebrow eyebrowBrand" Text="{Binding Eyebrow}" />
+                    <TextBlock Classes="h2" Text="{Binding Title}" />
+                    <TextBlock Classes="muted" Text="{Binding Note}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Border Grid.Column="1" Classes="badgeNeutral" VerticalAlignment="Top">
+                    <TextBlock Classes="badgeText badgeTextNeutral" Text="v1" />
+                </Border>
+            </Grid>
+            <Border Classes="subcard" Padding="12,10" AutomationProperties.AutomationId="contract.order">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                    <TextBlock Classes="caption" Text="{Binding OrderLabel}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Classes="h3" Text="{Binding OrderValue}" TextWrapping="Wrap" HorizontalAlignment="Right" />
+                </Grid>
+            </Border>
+            <StackPanel Spacing="8">
+                <TextBlock Classes="h4" Text="{Binding StagesTitle}" />
+                <ItemsControl ItemsSource="{Binding Stages}" AutomationProperties.AutomationId="contract.stages" AutomationProperties.Name="{Binding StagesTitle}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="3" ColumnSpacing="10" RowSpacing="10" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="pres:CarrierStageItem">
+                            <Border Classes="contractStage" Classes.activeStage="{Binding IsActive}" Padding="13,11"
+                                    AutomationProperties.AutomationId="{Binding AutomationId}"
+                                    AutomationProperties.Name="{Binding Name}">
+                                <StackPanel Spacing="9">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                        <Border Width="28" Height="28" CornerRadius="14" Background="{DynamicResource FluentBrandSubtleBrush}" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                            <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding Index}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                            <TextBlock Classes="h3" Text="{Binding Name}" />
+                                            <TextBlock Classes="small mono" Text="{Binding Identifier}" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Classes="small" Text="{Binding TrafficLabel}" />
+                                        <Border Classes="trafficChip">
+                                            <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding TrafficSummary}" />
+                                        </Border>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Ellipse Width="7" Height="7" Fill="{DynamicResource FluentSuccessAccentBrush}" IsVisible="{Binding IsActive}" VerticalAlignment="Center" />
+                                        <Ellipse Width="7" Height="7" Fill="{DynamicResource FluentBrandTextBrush}" IsVisible="{Binding IsConfigured}" VerticalAlignment="Center" />
+                                        <Ellipse Width="7" Height="7" Fill="{DynamicResource FluentWarningAccentBrush}" IsVisible="{Binding IsSkipped}" VerticalAlignment="Center" />
+                                        <Ellipse Width="7" Height="7" Fill="{DynamicResource FluentTextTertiaryBrush}" IsVisible="{Binding IsNeutral}" VerticalAlignment="Center" />
+                                        <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding Status}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+            <Border Classes="subcard" Padding="14,12" AutomationProperties.AutomationId="contract.tun">
+                <StackPanel Spacing="8">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <Border Classes="iconBadgeMuted" Width="32" Height="32" CornerRadius="8">
+                            <Path Classes="icon iconMuted" Data="{StaticResource IconLock}" Width="15" Height="15" />
+                        </Border>
+                        <TextBlock Grid.Column="1" Classes="h3" Text="{Binding GlobalTun.Title}" VerticalAlignment="Center" />
+                        <Border Grid.Column="2" Classes="badgeNeutral" VerticalAlignment="Center">
+                            <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding GlobalTun.Status}"
+                                       AutomationProperties.AutomationId="contract.tun.status"
+                                       AutomationProperties.LiveSetting="Polite" />
+                        </Border>
+                    </Grid>
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                        <TextBlock Classes="caption" Text="{Binding GlobalTun.TargetLabel}" />
+                        <TextBlock Grid.Column="1" Classes="caption" FontWeight="SemiBold" Text="{Binding GlobalTun.TargetText}" />
+                    </Grid>
+                    <TextBlock Classes="small" Text="{Binding GlobalTun.Detail}" />
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                        <TextBlock Classes="caption" Text="{Binding GlobalTun.SourceLabel}" />
+                        <TextBlock Grid.Column="1" Classes="caption" Text="{Binding GlobalTun.SourceText}" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </Border>
+</UserControl>

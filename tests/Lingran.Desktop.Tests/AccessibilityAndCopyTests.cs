@@ -537,7 +537,7 @@ public sealed class AccessibilityResourceTests
             "Styles/AppStyles.axaml", "App.axaml", "MainWindow.axaml",
             "Views/DashboardView.axaml", "Views/NetworkView.axaml", "Views/NodesView.axaml",
             "Views/PolicyView.axaml", "Views/InsightsView.axaml", "Views/ToolsView.axaml",
-            "Views/SettingsView.axaml",
+            "Views/SettingsView.axaml", "Views/CarrierContractView.axaml",
         ];
 
         foreach (string file in files)
@@ -555,6 +555,35 @@ public sealed class AccessibilityResourceTests
                         Assert.True(PaletteContains(palette, theme, key), file + " references undeclared " + key + " in " + theme);
                     }
                 }
+            }
+        }
+    }
+
+    [Fact]
+    public void Localized_copy_and_ui_markup_do_not_expose_retired_exit_profiles()
+    {
+        string[] retired = ["http3Exit", "http3-exit", "u2Look", "lookProfile", "HTTP/3"];
+        foreach ((string key, LocalizedText text) in AppLocalizerCatalog.Texts)
+        {
+            foreach (string value in new[] { text.English, text.Chinese })
+            {
+                foreach (string token in retired)
+                {
+                    Assert.False(value.Contains(token, StringComparison.OrdinalIgnoreCase), key + " still mentions " + token);
+                }
+            }
+        }
+
+        string uiRoot = Path.Combine(AppContext.BaseDirectory, "UiSource");
+        string[] markup = Directory.EnumerateFiles(uiRoot, "*.axaml", SearchOption.AllDirectories).ToArray();
+        Assert.NotEmpty(markup);
+        foreach (string file in markup)
+        {
+            string content = File.ReadAllText(file);
+            foreach (string token in retired)
+            {
+                Assert.False(content.Contains(token, StringComparison.OrdinalIgnoreCase),
+                    Path.GetRelativePath(uiRoot, file) + " still mentions " + token);
             }
         }
     }

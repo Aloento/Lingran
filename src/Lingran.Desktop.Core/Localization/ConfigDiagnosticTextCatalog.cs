@@ -51,7 +51,7 @@ public static class ConfigDiagnosticTextCatalog
         ["config.reference_not_found"] = new("The referenced identifier does not exist.", "引用的标识符不存在。"),
         ["config.option_not_allowed"] = new("The option is not allowed in this context.", "此上下文中不允许该选项。"),
         ["config.listen_port_conflict"] = new("Two listeners conflict on the same address and port.", "两个监听器在同一地址和端口上冲突。"),
-        ["config.quic_stream_listener_mismatch"] = new("The HTTP/3 exit profile requires quicStream.bind and port to match one configured listener.", "HTTP/3 出口配置要求 quicStream.bind 与端口匹配一个已配置的监听器。"),
+        ["config.quic_stream_listener_mismatch"] = new("The configured StreamCore profile requires quicStream.bind and port to match one configured listener.", "已配置的 StreamCore 配置档要求 quicStream.bind 与端口匹配一个已配置的监听器。"),
         ["config.port_conflict"] = new("The local proxy and LAN share ports conflict.", "本地代理与局域网共享端口冲突。"),
         ["config.self_signed_risk_not_acknowledged"] = new("A self-signed certificate requires acknowledgeRisk to be true.", "使用自签名证书需要将 acknowledgeRisk 设为 true。"),
         ["config.acme_terms_not_agreed"] = new("ACME requires agreeing to the terms of service.", "ACME 需要同意服务条款。"),

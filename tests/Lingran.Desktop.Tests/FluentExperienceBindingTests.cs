@@ -238,7 +238,6 @@ public sealed class FluentExperienceBindingTests
         [
             ("settings.carrier.CarrierProfileLabel", "CarrierProfileOptions", "SelectedCarrierProfile", null),
             ("settings.carrier.CarrierTlsBackendLabel", "CarrierTlsBackendOptions", "SelectedCarrierTlsBackend", "IsCarrierTlsBackendEnabled"),
-            ("settings.carrier.CarrierLookProfileLabel", "CarrierLookProfileOptions", "SelectedCarrierLookProfile", "IsCarrierLookProfileEnabled"),
             ("settings.carrier.CarrierTcpFallbackLabel", "CarrierTcpFallbackOptions", "SelectedCarrierTcpFallback", "IsCarrierTcpFallbackEnabled"),
             ("settings.carrier.CarrierFastTcpModeLabel", "CarrierFastTcpModeOptions", "SelectedCarrierFastTcpMode", "IsCarrierFastTcpModeEnabled"),
             ("settings.carrier.CarrierRawProtocolLabel", "CarrierRawProtocolOptions", "SelectedCarrierRawProtocol", null),
@@ -346,6 +345,26 @@ public sealed class FluentExperienceBindingTests
         Assert.Equal("{Binding HasCarrierValidationHint}", (string?)hint.Parent!.Attribute("IsVisible"));
         Assert.Contains("noticeWarn", ((string?)hint.Parent!.Attribute("Classes") ?? string.Empty).Split(' '));
 
+        Assert.DoesNotContain(settings.Descendants(), element =>
+        {
+            string attributes = string.Join(" ", element.Attributes().Select(attribute => attribute.Value));
+            return new[] { "CarrierLookProfile", "lookProfile", "u2Look", "http3Exit", "HTTP/3" }
+                .Any(token => attributes.Contains(token, StringComparison.Ordinal));
+        });
+        XElement repairNotice = ControlByAutomationId(settings, "settings.carrier.repairLegacy.notice");
+        Assert.Equal("Border", repairNotice.Name.LocalName);
+        Assert.Equal("{Binding ShowCarrierLegacyRepair}", (string?)repairNotice.Attribute("IsVisible"));
+        Assert.Contains("noticeWarn", ((string?)repairNotice.Attribute("Classes") ?? string.Empty).Split(' '));
+        XElement repairButton = ControlByAutomationId(settings, "settings.carrier.repairLegacy");
+        Assert.Equal("Button", repairButton.Name.LocalName);
+        Assert.Equal("{Binding RepairCarrierLegacyCommand}", (string?)repairButton.Attribute("Command"));
+        Assert.Equal("{Binding CarrierLegacyRepairText}", (string?)repairButton.Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding CarrierLegacyRepairHelp}", (string?)repairButton.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains(repairButton.Descendants(), element =>
+            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding CarrierLegacyRepairText}");
+        Assert.Contains(settings.Descendants(), element =>
+            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding CarrierLegacyRepairHelp}");
+
         Assert.DoesNotContain(editor.Descendants(), element => element.Name.LocalName == "PasswordBox");
         string[] admissionBindings = editor.Descendants()
             .Where(element => element.Name.LocalName == "TextBox")
@@ -390,6 +409,57 @@ public sealed class FluentExperienceBindingTests
             AssertTextBinding(tools, binding);
         }
     }
+
+    [Fact]
+    public void Carrier_contract_view_exposes_ordered_stages_traffic_and_unknown_global_tun_on_three_pages()
+    {
+        foreach (string page in new[] { "Views/DashboardView.axaml", "Views/NetworkView.axaml", "Views/ToolsView.axaml" })
+        {
+            XDocument document = LoadUi(page);
+            XElement instance = Assert.Single(document.Descendants(), element => element.Name.LocalName == "CarrierContractView");
+            Assert.Equal("{Binding CarrierContract}", (string?)instance.Attribute("DataContext"));
+        }
+
+        XDocument contract = LoadUi("Views/CarrierContractView.axaml");
+        Assert.Equal("pres:CarrierContractViewModel", (string?)contract.Root!.Attribute(Xaml + "DataType"));
+        foreach (string automationId in new[] { "contract.card", "contract.order", "contract.stages", "contract.tun", "contract.tun.status" })
+        {
+            Assert.NotNull(ControlByAutomationId(contract, automationId));
+        }
+        foreach (string binding in new[] { "Eyebrow", "Title", "Note", "OrderLabel", "OrderValue", "StagesTitle" })
+        {
+            AssertTextBinding(contract, binding);
+        }
+        XElement stages = ControlByAutomationId(contract, "contract.stages");
+        Assert.Equal("{Binding Stages}", (string?)stages.Attribute("ItemsSource"));
+        Assert.Equal("{Binding StagesTitle}", (string?)stages.Attribute("AutomationProperties.Name"));
+        AssertTemplateBindings(contract, "pres:CarrierStageItem",
+            ["Name", "Index", "Identifier", "TrafficLabel", "TrafficSummary", "Status", "IsActive", "IsConfigured", "IsSkipped", "IsNeutral"]);
+        XElement stageTemplate = contract.Descendants().Single(element =>
+            element.Name.LocalName == "DataTemplate" && (string?)element.Attribute(Xaml + "DataType") == "pres:CarrierStageItem");
+        Assert.Contains(stageTemplate.Descendants(), element =>
+            (string?)element.Attribute("AutomationProperties.AutomationId") == "{Binding AutomationId}");
+        Assert.Contains(stageTemplate.Descendants(), element =>
+            (string?)element.Attribute("Classes.activeStage") == "{Binding IsActive}");
+        foreach (string binding in new[] { "Title", "Status", "TargetLabel", "TargetText", "Detail", "SourceLabel", "SourceText" })
+        {
+            AssertTextBinding(contract, "GlobalTun." + binding);
+        }
+        XElement tunStatus = ControlByAutomationId(contract, "contract.tun.status");
+        Assert.Equal("{Binding GlobalTun.Status}", (string?)tunStatus.Attribute("Text"));
+        Assert.Equal("Polite", (string?)tunStatus.Attribute("AutomationProperties.LiveSetting"));
+
+        foreach (string file in new[] { "Views/CarrierContractView.axaml", "Views/DashboardView.axaml", "Views/NetworkView.axaml", "Views/ToolsView.axaml", "Views/SettingsView.axaml" })
+        {
+            XDocument document = LoadUi(file);
+            string attributes = string.Join(" ", document.Descendants().SelectMany(element => element.Attributes()).Select(attribute => attribute.Value));
+            foreach (string retired in new[] { "http3Exit", "http3-exit", "u2Look", "lookProfile", "HTTP/3" })
+            {
+                Assert.DoesNotContain(retired, attributes, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+
 
     private static XElement AssertProgress(XDocument document, string visibilityBinding)
     {

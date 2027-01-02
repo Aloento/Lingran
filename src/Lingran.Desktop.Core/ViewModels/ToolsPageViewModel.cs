@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using Lingran.Desktop.Core.Infrastructure;
 using Lingran.Desktop.Core.Localization;
+using Lingran.Desktop.Core.Presentation;
 using Lingran.Desktop.Core.Services;
 using Lingran.Desktop.Runtime;
 using Lingran.Diagnostics;
@@ -256,6 +257,7 @@ public sealed class ToolsPageViewModel : PageViewModel
         get
         {
             IReadOnlyList<DesktopRuntimeFeature> features = _runtime?.Snapshot.Features ?? DesktopRuntimeCapabilities.All;
+            features = features.Where(static feature => !string.Equals(feature.Id, "http3", StringComparison.Ordinal)).ToArray();
             return features.Select(feature => new RuntimeFeatureRowViewModel(
                 feature.Id,
                 feature.Name,
@@ -264,6 +266,10 @@ public sealed class ToolsPageViewModel : PageViewModel
                 feature.Available)).ToArray();
         }
     }
+
+    /// <summary>v1 carrier contract projection from the loaded runtime plan and reported active carrier.</summary>
+    public CarrierContractViewModel CarrierContract =>
+        CarrierContractPresentation.Build(Text, _runtime?.Snapshot.Configuration?.Carrier, _runtime?.Snapshot.Carrier);
 
     /// <summary>Explains what is measured and what is deliberately not measured.</summary>
     public string DiagnosticsNote => Text["tools.runtime.note"];
