@@ -31,16 +31,16 @@ Three carriers. Three head-to-head fights. Lingran wins the headline round.
 
 **Up to 39% more goodput, with lower p95 latency.** When the network gets ugly, StreamCore keeps the picture moving.
 
-### 02 · FastTCP — FastTCP vs Tsubasa fakeTCP
+### 02 · FastTCP — FastTCP vs Tsubasa TCP mode
 
 **Four cells. Four wins. No split decision.**
 
 ```text
 Lingran FastTCP   ████████████████████  69.6 Mbps
-Tsubasa fakeTCP   █████████████████     58.7 Mbps
+Tsubasa TCP mode   █████████████████     58.7 Mbps
 ```
 
-| RTT / loss | Lingran FastTCP | Tsubasa fakeTCP | FastTCP lead | p95: Lingran / Tsubasa |
+| RTT / loss | Lingran FastTCP | Tsubasa TCP mode | FastTCP lead | p95: Lingran / Tsubasa |
 | :--- | ---: | ---: | ---: | ---: |
 | 20 ms / 1% | **74.4 Mbps** | 69.4 Mbps | +7% | **469 ms** / 1116 ms |
 | 20 ms / 5% | **72.7 Mbps** | 67.5 Mbps | +8% | **487 ms** / 1165 ms |
@@ -102,7 +102,7 @@ The complete walkthrough is in [Quick start](docs/en/quick-start.md).
 - **Setup:** A1, Ubuntu 26.04 ARM64, 4 vCPU, 24 GiB RAM, .NET 11.0.101; 100 Mbps `tc netem`, 1024 KiB queue, RTT 20 or 120 ms, forward loss as listed; single flow 32 MiB measured + 8 MiB warm-up, 64 KiB chunks, seeds 1–3; every listed run passed valid/exact-byte/SHA-256 checks.
 - **StreamCore vs Tsubasa UDP:** same-window A1 24/24 valid/exact/SHA (Lingran a736 vs official Tsubasa v314.72 full-stack). The U1/U4/U5/U6 cells all won official goodput, with p95 59–62% lower (one 120 ms cell: 71.27 Mbps / 646 ms vs 60.01 Mbps / 1869 ms; a long-loss cell: 22.76 Mbps / 1691 ms vs 20.11 Mbps / 4083 ms). StreamCore CPU was about 1.5–1.9× Tsubasa and near equal in the long-loss cell; wire/pps were not collected. This is an A1 shaping-lab result, not a WAN hard gate.
 - **StreamCore vs Hysteria2:** the 10%/15%/20% iid-loss table at 120 ms is a high-loss stress diagnostic, not the standard 1%/5% release gate. StreamCore resolved two endpoints while Hysteria2 resolved one, and Hysteria2 showed low-value outliers and queue drops in that window. The standard StreamCore 1%/5% gate has not yet produced a clean sweep; startup drain and the remaining 20 ms cells are still being optimized.
-- **FastTCP method and caveats:** raw FastTCP used Lingran's product CLI and ServerHost over Linux TUN (two netns) while Tsubasa TCP mode (fakeTCP), VLESS/REALITY and TLS-TCP used FairBench's isolated-netns runners in the same window; the local entry paths differ, so this is a full-product raw-TUN comparison, not a pure in-process benchmark. The 120 ms rows come from window 13 and the 20 ms rows from window 14; values are 3-rep medians. The raw 1%/120 ms median **includes a first-run cold-start outlier** (50.24 Mbps / p95 1752 ms; window 14 reproduced 49.62 Mbps on the first run, then 68–73 Mbps on repeats). CPU total was 253.9–296.1 s/GiB in those short runs, versus Tsubasa TCP mode about 41–64 s/GiB and VLESS/REALITY about 12–25 s/GiB. The v13 candidate's release runtimeconfig sets System.Runtime.TieredPGO=false: warm 1%/120 measured 72.40 Mbps / 628.4 ms / 168.2 CPU s/GiB vs default 72.13 / 617.1 / 270.3; cold-first 72.66 / 593.4 / 159.0. That cut CPU by ~38% and removed the cold-start tail, though the window-16 p95 gain was not reproduced in window 17. CPU and startup optimization continue.
+- **FastTCP method and caveats:** raw FastTCP used Lingran's product CLI and ServerHost over Linux TUN (two netns) while Tsubasa TCP mode, VLESS/REALITY and TLS-TCP used FairBench's isolated-netns runners in the same window; the local entry paths differ, so this is a full-product raw-TUN comparison, not a pure in-process benchmark. The 120 ms rows come from window 13 and the 20 ms rows from window 14; values are 3-rep medians. The raw 1%/120 ms median **includes a first-run cold-start outlier** (50.24 Mbps / p95 1752 ms; window 14 reproduced 49.62 Mbps on the first run, then 68–73 Mbps on repeats). CPU total was 253.9–296.1 s/GiB in those short runs, versus Tsubasa TCP mode about 41–64 s/GiB and VLESS/REALITY about 12–25 s/GiB. The v13 candidate's release runtimeconfig sets System.Runtime.TieredPGO=false: warm 1%/120 measured 72.40 Mbps / 628.4 ms / 168.2 CPU s/GiB vs default 72.13 / 617.1 / 270.3; cold-first 72.66 / 593.4 / 159.0. That cut CPU by ~38% and removed the cold-start tail, though the window-16 p95 gain was not reproduced in window 17. CPU and startup optimization continue.
 - **TLS-TCP caveats:** the 100 Mbps 15/15 paired wins, the 500 Mbps 1%/120 ms 1.70× cell and the ~1.96× 1 Gbps cell come from v1 candidate builds. At 500 Mbps that cell had p95 1.41× Xray and CPU total 1.62×; at 1 Gbps the candidate cells had p95 about 1.40–1.45× and CPU total about 1.6–2.1×. TLS-TCP remains the standards-based fallback while high-loss tuning continues.
 - **Fairness:** FastTCP and StreamCore use fair congestion control (Fate/BBR-like), never Brutal or an unbounded fixed rate. Lab numbers are not guarantees for every line or every run.
 
