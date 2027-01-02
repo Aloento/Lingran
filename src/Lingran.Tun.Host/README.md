@@ -30,7 +30,7 @@ foreground host, not a service, daemon, installer or DNS/UDP proxy.
   protections stay bypassed and effective capture is fragmented around them.
 - Every accepted TCP flow calls `OpenTcpFlow(source, destination, cancellationToken)`. The CLI passes
   `ClientHost.DispatchTunTcpAsync`, reusing the existing policy, fresh exit health and single
-  QUIC-STREAM/1 direct-exit selection with no direct fallback.
+  direct-exit selection with no direct fallback.
 - Normal stop/cancellation rolls applied routes back while the adapter is open, then disposes the TCP
   terminator, pipeline and device. Startup failure cleans up and rolls back. Rollback failure keeps the
   durable journal, marks the host `Faulted`, and surfaces an error for a later explicit run to recover.
@@ -42,8 +42,8 @@ foreground host, not a service, daemon, installer or DNS/UDP proxy.
   startup cleanup, and surface `tun.rollback_failed` / `LastCleanupErrorCode=tun.rollback_failed` if still
   unresolved. Recovery uses the durable inventory newest-first and is scoped to the current adapter alias
   when the backend implements `ITunJournalAdapterScope`; noncanonical journal filenames fail closed.
-- The TUN data path is UDP-fail-closed; the CLI's separate loopback entry may still opt in to the merged
-  QUIC-STREAM/1 UDP DATAGRAM exit when configured, but TUN packets are never forwarded over UDP DATAGRAM.
+- The TUN data path is UDP-fail-closed. No current product carrier profile carries a UDP exit, and TUN
+  packets are never forwarded over UDP.
 
 ## Evidence and limits
 

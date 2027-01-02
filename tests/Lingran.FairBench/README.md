@@ -1,6 +1,9 @@
 # Lingran.FairBench (experimental C# fairness measurement harness)
 
 Status: **measurement prototype for the v1.0.0 performance investigation, not a product component and not a gate result.**
+
+> **Historical note (2027-01-02):** sections that describe the thin-QUIC/`QUIC-STREAM/1` product stack record the pre-convergence tree. That profile and its settings were removed in `bc0d059e`; current main defaults to StreamCoreV1 with T1/TLS-TCP fallback. Those runner descriptions and measurements are not current v1.0.0 release-gate evidence and must not be cited as product defaults or release results.
+
 It is C#-only, lives under `tests/Lingran.FairBench`, and is registered in `Lingran.slnx` / `Lingran.Core.slnf`.
 No upstream protocol source was read, copied, translated or modified; official Hysteria2 binaries are used only as unmodified
 black-box peers from ignored `tmp/` and are never referenced by any product or build project.

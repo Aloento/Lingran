@@ -84,8 +84,8 @@ option (see “Backend selection and configuration” below).
 
 ## TS1Q bearer admission (inside TLS only)
 
-Wire format is aligned byte-for-byte with the existing product TS1Q implementation in
-`src/Lingran.MsQuic.Hosting/MsQuicHostProtocol.cs` (QUIC-STREAM/1 admission):
+Wire format is aligned byte-for-byte with the current product TS1Q implementation in
+`src/Lingran.MsQuic.Hosting/MsQuicHostProtocol.cs` (bearer admission inside TLS for current carriers including StreamCoreV1 and T1/TLS-TCP):
 
 | Field | Size | Value |
 | --- | --- | --- |

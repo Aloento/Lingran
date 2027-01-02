@@ -1,6 +1,6 @@
 # Lingran.Desktop.Runtime
 
-Desktop-facing service layer for the real Lingran client. It owns strict configuration preflight and the real loopback entry lifecycle. The only carrier is **QUIC-STREAM/1** (`ts1-quic-stream/1`, TLS 1.3 over native MsQuic) composed through `Lingran.QuicStreams` (`QuicStreamClientHostComposer`). There is no fake carrier, HTTP/2 or HTTP/3 dependency, Go host, test seam, system-proxy or TUN integration in this project.
+Desktop-facing service layer for the real Lingran client. It owns strict configuration preflight and the real loopback entry lifecycle. It composes the configured TLS 1.3 carrier through the real client host: **StreamCoreV1** (default, UDP with T1/TLS-TCP fallback), direct `tlsTcpV1`, or explicit opt-in `http3Exit` (optionally with `lookProfile: u2Look`). Verified carriers are reported as `streamcore-v1`, `tls-tcp-t1` or `http3-exit` with `tls1.3`. There is no fake carrier, Go host, test seam, system-proxy or TUN integration in this project; FastTCP candidates are not merged into main and are not selectable here.
 
 Reference `src/Lingran.Desktop.Runtime/Lingran.Desktop.Runtime.csproj` (namespace `Lingran.Desktop.Runtime`). The controller is `DesktopClientRuntime`, `IAsyncDisposable`, with immutable `DesktopRuntimeSnapshot` observations. All public operations are safe to call from different threads.
 
@@ -35,7 +35,7 @@ DesktopRuntimeValidationReport preflight = await runtime.ValidateAsync();
 if (!preflight.IsValid)
 {
     // Full non-connecting preflight: policy rules, secrets, trust roots, DNS host and
-    // QUIC-STREAM/1 host composition. preflight.NotEvaluated lists what was not checked.
+    // configured StreamCoreV1/T1/http3Exit host composition. preflight.NotEvaluated lists what was not checked.
 }
 
 DesktopRuntimeOperationResult connected = await runtime.ConnectAsync();
@@ -66,14 +66,14 @@ States: `Idle`, `Loading`, `Connecting`, `Connected`, `Disconnecting`, `Failed`,
 
 ## Validation and snapshots
 
-- `ValidateAsync()` performs policy compilation, secret resolution, trust-root loading, explicit DNS host creation and real QUIC-STREAM/1 host composition through `QuicStreamClientHostComposer`, then disposes it. Composition does not load native MsQuic or bind any listener; the native runtime gate runs when Connect starts each exit session. Validation opens no connection and does not change `State` or `Revision`; `NotEvaluated` lists network reachability, health probes and unsupported OS features. If cancellation is observed after composition it disposes that composition before returning Cancelled.
+- `ValidateAsync()` performs policy compilation, secret resolution, trust-root loading, explicit DNS host creation and real StreamCoreV1/T1/http3Exit host composition through the current client host builders, then disposes it. Composition does not bind any listener; the native runtime gate runs when Connect starts each exit session. Validation opens no connection and does not change `State` or `Revision`; `NotEvaluated` lists network reachability, health probes and unsupported OS features. If cancellation is observed after composition it disposes that composition before returning Cancelled.
 - `GetRulesSnapshotAsync()` returns the compiled snapshot metadata, rule summaries, rule-set ids and the loaded plan's pools (`DesktopRuntimePoolSnapshot`: selector, members, manual exit and default marker). It does not evaluate a flow.
 - `RunDiagnosticsAsync()` runs the registered config-derived diagnostic probes (including `config.rules-snapshot`). `Report.Results` contains the whole catalog; checks without a registered probe are explicitly `Unavailable`, as are the IDs in `UnavailableCheckIds`. Do not render those as healthy; this call performs no network measurement.
 - `GetNodesSnapshot()` joins configured nodes with real `ClientHost.CaptureExitHealth`/status observations from the controller. Before a real connected exit, State and Health are `Unknown` (not healthy). Exit health uses only the real local observation; no latency, throughput, success rate or carrier connection count is ever fabricated. `LocalProxyActiveConnections` is the real ClientHost loopback-entry active connection count, not a carrier count.
-- `Refresh()` reads the live host only while a composition exists. It derives `Carrier` and `Connected` from an exit that is actually Connected with a verified carrier (`quic-stream` + `tls1.3`); a missing connected exit records a sanitized `connection_lost` error and `Failed` state (and subsequent refreshes can restore `Connected` when an exit reconnects). Disconnect also cleans up a composition in that degraded Failed state.
+- `Refresh()` reads the live host only while a composition exists. It derives `Carrier` and `Connected` from an exit that is actually Connected with a verified carrier (`streamcore-v1`, `tls-tcp-t1` or `http3-exit` with `tls1.3`); a missing connected exit records a sanitized `connection_lost` error and `Failed` state (and subsequent refreshes can restore `Connected` when an exit reconnects). Disconnect also cleans up a composition in that degraded Failed state.
 - `ConfigSource` is `memory` or `file` (with path); `Configuration` is a summary only. `LocalProxy` arrives only from a bound real entry; `Carrier` only from a verified real connected exit. `Uptime` is null when not Connected.
 - Logs are a bounded ring (last 200 entries) of codes plus fixed/safe messages. They never contain tokens, secret values, raw config documents or exception text.
 
 ## Tests
 
-`tests/Lingran.Desktop.Runtime.Tests` (xunit) covers strict configuration fields/unsupported gates, validation and secret canaries, lifecycle races/cancellation/dispose, snapshot and exit mapping contracts, query availability, and startup failure cleanup/retry against a real composed host with a refused localhost endpoint. Release result for this tree: 51 passing Runtime.Tests. No successful live outbound QUIC-STREAM/1 connection has been verified on this Windows 10 host; a GUI must still surface a real connect failure rather than claim connectivity. This is bounded evidence, not a claim of live outbound connectivity on this host.
+`tests/Lingran.Desktop.Runtime.Tests` (xunit) covers strict configuration fields/unsupported gates, validation and secret canaries, lifecycle races/cancellation/dispose, snapshot and exit mapping contracts, query availability, and startup failure cleanup/retry against a real composed host with a refused localhost endpoint. Recorded Release result on 2027-01-01: 51 passing Runtime.Tests. No successful live outbound carrier connection has been verified on this Windows 10 host; a GUI must still surface a real connect failure rather than claim connectivity. This is bounded evidence, not a claim of live outbound connectivity on this host.

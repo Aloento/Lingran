@@ -140,9 +140,11 @@ staging a source-build RID fails closed.
   `https://github.com/openssl/openssl/archive/453eaaa9e6bb1304730abacfbb73d51868cb6ab9.tar.gz`,
   53,371,152 bytes, SHA-256 `f385ca52efde69c4f0d0e2f8af988c28b302eac8126b3dde861a5a10a7be36f0`).
 - Android NDK `27.2.12479018` (r27c) with its clang 18 and GNU Make 4.3; Android SDK CMake `3.31.6`
-  (with Ninja); `ANDROID_PLATFORM=android-26`; Release. Verified on both a Windows x64 build host
-  from Git for Windows Bash and the Ubuntu 24.04 GitHub Actions `android-build` job (run
-  52703543177, job 163108625934, head `b6e9468c`), where both ABIs matched the same pinned bytes.
+  (with Ninja); `ANDROID_PLATFORM=android-26`; Release. The pre-rename verification covered both a
+  Windows x64 build host from Git for Windows Bash and the Ubuntu 24.04 GitHub Actions
+  `android-build` job (run 52703543177, job 163108625934, head `b6e9468c`) under the old
+  `/tsubasasharp/openssl` prefix; the pins below were refreshed for the `/lingran/openssl` prefix
+  after rename `ad018742`.
 - Host-only Perl workaround for OpenSSL `Configure` on Windows: Git for Windows' Perl was used with
   pure-Perl modules supplied via `PERL5LIB` (CPAN `Locale::Maketext::Simple` 0.21 and
   `ExtUtils::MakeMaker`, `Pod::Usage`, `Pod::Text`, `Pod::Simple`, `Pod::Escapes` from Strawberry Perl
@@ -238,25 +240,34 @@ Build notes:
 
 | RID | ABI | Stripped `libmsquic.so` bytes | SHA-256 | Unstripped bytes | Unstripped SHA-256 |
 |---|---|---:|---|---:|---|
-| android-arm64 | arm64-v8a | 6,065,056 | `808c8902426a819b436741804a2000c774fcab8daea750937aadc53b3b1ef3cf` | 9,639,144 | `4b1b421b696c94fbb9f1cb47acadee6ba086e9100b1e95a1f8eab0f272799846` |
-| android-x64 | x86_64 | 6,464,912 | `ea0106cf13812df679c3e5a1cccf8dfef9a2f5e02c19754bdbd38f4a5c11d53f` | 9,772,752 | `68a8bdeaa94a0e15dbaf9f05601e37d2ec910f8ddfd76c0e769f0fe25e08f255` |
+| android-arm64 | arm64-v8a | 6,065,056 | `5fc1392f49da519aa91826ebd9c24d50a7d5ceee52b9f9913c457826381dc6bc` | 9,662,608 | `b098e5c8c2372c211562cc20a36d88f12337013f76dbad3b1f8ada2eec3566b5` |
+| android-x64 | x86_64 | 6,464,912 | `cc718299331291969e6ab995c9ed24d6eb2264a69f3afda9dea64cb9bb0455dd` | 9,796,224 | `cedafccdf65ef96981af756751721b4d6d0b086d1a296397b40bb5874989fb1e` |
 
-Only the stripped columns are pinned in `manifest.json`. The unstripped values record the Windows
-workspace's debug build: DWARF compilation-directory metadata still contains the checkout path and
-differs between hosts, so unstripped bytes and hashes vary. The stripped outputs are the pinned
-deliverables and were byte-identical between the Windows x64 build host and the Ubuntu 24.04
-GitHub Actions `android-build` job (run 52703543177, job 163108625934, head `b6e9468c`).
+Only the stripped columns are pinned in `manifest.json`. The unstripped columns record the Ubuntu
+24.04 GitHub Actions build in run `53141864976` (job `164561599465`, head `1dc36de7`): DWARF
+compilation-directory metadata still varies by host, so unstripped bytes and hashes are
+informational only. The previous pins (`808c8902...`, `ea0106cf...`) were produced with the
+pre-rename `/tsubasasharp/openssl` prefix and stopped matching when `ad018742` renamed the project
+and synthetic prefix to `/lingran/openssl`. On 2027-01-02 the release-audit branch updated the pins
+from the CI-uploaded `android-msquic-built-libs` artifact (artifact `18401484759`), re-hashed both
+stripped libraries locally, confirmed the embedded `/lingran/openssl` string and the absence of
+`/tsubasasharp` or host paths, and passed `stage-msquic.py --archive` plus
+`verify-android-msquic.py` against the updated manifest. Hosted CI has not yet re-run the updated
+pins through the full Android job.
 
 ### Verification performed (static checks and CI build)
 
-- `scripts/ci/build-msquic-android.sh` completed on the Windows x64 build host (Git Bash, NDK
-  `27.2.12479018`, CMake `3.31.6`) and in GitHub Actions run 52703543177 (Ubuntu 24.04, job
-  163108625934): both hosts built both ABIs from freshly extracted, SHA-256-verified tarballs,
-  matched the same manifest pins above, staged into `tmp/native-staged/android/<abi>/`, and passed
-  `scripts/ci/verify-android-msquic.py ... --forbid <work> --forbid <sdk>`. The CI job also ran the
-  managed mobile tests (64 passed, 2 skipped) and the native-gated Linux-host tests (66 passed, 0
-  failed, 0 skipped), built the Release mobile solution and verified both APK `libmsquic.so` entries
-  against the manifest pins.
+- Earlier verification (pre-rename, historical): `scripts/ci/build-msquic-android.sh` completed on
+  the Windows x64 build host (Git Bash, NDK `27.2.12479018`, CMake `3.31.6`) and in GitHub Actions
+  run 52703543177 (Ubuntu 24.04, job 163108625934) under the old prefix; the CI job also ran
+  managed mobile tests (64 passed, 2 skipped), native-gated Linux-host tests (66 passed, 0 failed,
+  0 skipped), built the Release mobile solution and verified both APK `libmsquic.so` entries
+  against the then-current pins. In run 53141864976 (job 164561599465, head `1dc36de7`) both ABIs
+  were rebuilt from the SHA-256-verified tarballs with the `/lingran/openssl` prefix: stripped
+  sizes stayed 6,065,056/6,464,912 bytes and the stripped SHA-256 became
+  `5fc1392f...`/`cc718299...` (artifact re-verified locally as above), while the job stopped at
+  the stale-pin hash check. The updated manifest still needs a hosted Android job run to pass
+  staging, APK entry checks and the native-gated tests end to end.
 - `llvm-readelf -h -d -l`: ELF64 DYN; AArch64 and Advanced Micro Devices X86-64; SONAME
   `libmsquic.so`; `DT_NEEDED` only `libdl.so`, `libm.so`, `libc.so`; three LOAD segments each with
   `Align 0x4000` (16384).
@@ -295,14 +306,14 @@ The `ios-native-build` CI job (`xcode-27` runner, Xcode 27.3, CMake 4.5.1) runs 
 
 | RID | SDK / MsQuic target | OpenSSL target | `libmsquic.a` bytes | SHA-256 |
 | --- | --- | --- | ---: | --- |
-| `ios-arm64` | `iphoneos` / `OS64` | `ios64-xcrun` | 12,244,456 | `8920697e09fabc5fca11b09a0d33de823295c4f7de0c625ae62f0656f2051f13` |
-| `iossimulator-arm64` | `iphonesimulator` / `SIMULATORARM64` | `iossimulator-arm64-xcrun` | 12,362,656 | `7f3e025a36c836dfee9b889505a4b1a3393e1beb102db386b0880dfcde0ae603` |
+| `ios-arm64` | `iphoneos` / `OS64` | `ios64-xcrun` | 12,243,096 | `2b64a44444b3961d27f73eb819d0cbf6eb87f4031045af438df311650097a568` |
+| `iossimulator-arm64` | `iphonesimulator` / `SIMULATORARM64` | `iossimulator-arm64-xcrun` | 12,361,368 | `14c3d2f350839376d6f0fbc0a9e6b637eda1e6e871f07d6b1d780ccecc6fa4ad` |
 
-Observed toolchain: Xcode 27.3 and CMake 4.5.1 on the GitHub Actions `xcode-27` runner (image `xcode-27-arm64`, 2026-12-16 build), arm64 host. Earlier builds without header normalization produced the same archive sizes but different SHA-256 values because `libtool` embedded the build time and runner uid/gid in every BSD ar header, so header normalization is part of the recipe and changing it requires rebuilding both artifacts and updating the manifest pins and these hashes together.
+Observed toolchain: Xcode 27.3 and CMake 4.5.1 on the GitHub Actions `xcode-27` runner (image `xcode-27-arm64`, 2026-12-16 build), arm64 host. Earlier builds without header normalization produced the same archive sizes but different SHA-256 values because `libtool` embedded the build time and runner uid/gid in every BSD ar header, so header normalization is part of the recipe and changing it requires rebuilding both artifacts and updating the manifest pins and these hashes together. The previous pins (`8920697e...`, `7f3e025a...`) were produced with the pre-rename `/tsubasasharp/ios-<rid>` prefix and stopped matching when `ad018742` renamed it to `/lingran/ios-<rid>`. On 2027-01-02 the release-audit branch updated the pins to the sizes and SHA-256 values printed by the hosted build in run `53141864976` (job `164561599421`, head `1dc36de7`) after archive normalization: 12,243,096 bytes / `2b64a444...` (device) and 12,361,368 bytes / `14c3d2f3...` (simulator). That job failed the stale-pin check before its artifact upload step, so no iOS archive artifact exists from it; the next hosted `ios-native-build` run must confirm the updated pins and upload both archives. The `$(rid)` echo bug at line 180 of the script (fixed on the release-audit branch as `$rid`) did not change archive bytes.
 
 ### Verification performed and limits
 
-- The archives were built by the `ios-native-build` job in CI run `52744214811` (job `163245215810`) and again from the pinned sources after header normalization. In branch CI run `52771984168` (job `163339073560`, code commit `9db1e6a4`), `stage-msquic.py --archive` verified both normalized archives against the manifest pins above, and the manifest check listed all ten entries.
+- Historical (pre-rename) verification: the archives were built by the `ios-native-build` job in CI run `52744214811` (job `163245215810`) and again from the pinned sources after header normalization. In branch CI run `52771984168` (job `163339073560`, code commit `9db1e6a4`), `stage-msquic.py --archive` verified both normalized archives against the then-current manifest pins, and the manifest check listed all ten entries. The refreshed pins above have not yet passed a hosted `ios-native-build` run; run `53141864976` failed on the stale pins and no artifact was uploaded.
 - The `ios-build` job in CI run `52771984168` (job `163341725214`) ran **55/55** managed tests, linked the unsigned simulator app and embedded extension against the pinned simulator `libmsquic.a` (0 errors, 12 pre-existing `Lingran.RuleSets.Tool` host-file `PublishFolderType` warnings), and verified the app/extension plists, appex architecture (`arm64`), absence of a dynamic `libmsquic` dependency, exported `MsQuicOpenVersion` in the appex (402 exported symbols), internal `MsQuicClose` and `SSL_CTX_new` in the appex's full symbol table (42,744 lines), and exported `MsQuicOpenVersion` in the host app executable. Only `MsQuicOpenVersion` is P/Invoked directly; the rest of the MsQuic API is reached through the table it returns, so those internal symbols are local in a Release link.
 - **Not verified on a device or simulator runtime**: `MsQuicOpenVersion` and the real TLS/QUIC/lease/packet flow were never executed on iOS; signing, provisioning, App Group container access, NetworkExtension permission/start/stop, and packet forwarding remain untested. The simulator artifact is unsigned (`EnableCodeSigning=false`); a real Apple Developer team, App IDs with Network Extensions and App Groups, matching provisioning profiles and certificates are required for a device archive/IPA and are not committed or tested.
 

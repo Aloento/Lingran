@@ -156,11 +156,11 @@
       "kind": "source-build",
       "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
       "size": 6065056,
-      "sha256": "808c8902426a819b436741804a2000c774fcab8daea750937aadc53b3b1ef3cf",
+      "sha256": "5fc1392f49da519aa91826ebd9c24d50a7d5ceee52b9f9913c457826381dc6bc",
       "members": {
         "libmsquic.so": {
           "size": 6065056,
-          "sha256": "808c8902426a819b436741804a2000c774fcab8daea750937aadc53b3b1ef3cf"
+          "sha256": "5fc1392f49da519aa91826ebd9c24d50a7d5ceee52b9f9913c457826381dc6bc"
         }
       },
       "stage": [
@@ -215,11 +215,11 @@
       "kind": "source-build",
       "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
       "size": 6464912,
-      "sha256": "ea0106cf13812df679c3e5a1cccf8dfef9a2f5e02c19754bdbd38f4a5c11d53f",
+      "sha256": "cc718299331291969e6ab995c9ed24d6eb2264a69f3afda9dea64cb9bb0455dd",
       "members": {
         "libmsquic.so": {
           "size": 6464912,
-          "sha256": "ea0106cf13812df679c3e5a1cccf8dfef9a2f5e02c19754bdbd38f4a5c11d53f"
+          "sha256": "cc718299331291969e6ab995c9ed24d6eb2264a69f3afda9dea64cb9bb0455dd"
         }
       },
       "stage": [
@@ -273,12 +273,12 @@
     "ios-arm64": {
       "kind": "source-build",
       "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
-      "size": 12244456,
-      "sha256": "8920697e09fabc5fca11b09a0d33de823295c4f7de0c625ae62f0656f2051f13",
+      "size": 12243096,
+      "sha256": "2b64a44444b3961d27f73eb819d0cbf6eb87f4031045af438df311650097a568",
       "members": {
         "libmsquic.a": {
-          "size": 12244456,
-          "sha256": "8920697e09fabc5fca11b09a0d33de823295c4f7de0c625ae62f0656f2051f13"
+          "size": 12243096,
+          "sha256": "2b64a44444b3961d27f73eb819d0cbf6eb87f4031045af438df311650097a568"
         }
       },
       "stage": [
@@ -329,12 +329,12 @@
     "iossimulator-arm64": {
       "kind": "source-build",
       "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
-      "size": 12362656,
-      "sha256": "7f3e025a36c836dfee9b889505a4b1a3393e1beb102db386b0880dfcde0ae603",
+      "size": 12361368,
+      "sha256": "14c3d2f350839376d6f0fbc0a9e6b637eda1e6e871f07d6b1d780ccecc6fa4ad",
       "members": {
         "libmsquic.a": {
-          "size": 12362656,
-          "sha256": "7f3e025a36c836dfee9b889505a4b1a3393e1beb102db386b0880dfcde0ae603"
+          "size": 12361368,
+          "sha256": "14c3d2f350839376d6f0fbc0a9e6b637eda1e6e871f07d6b1d780ccecc6fa4ad"
         }
       },
       "stage": [

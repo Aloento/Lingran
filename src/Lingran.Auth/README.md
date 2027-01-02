@@ -113,7 +113,7 @@ An opaque bearer token is checked against the store on every authentication; the
 - Combine the notification with a bounded revalidation poll (for example every second). Polling also observes record deletion and changes committed by another process; the bound is the poll interval plus store latency.
 - Store failures fail closed. A host callback that ignores cancellation can delay cleanup after invalidation.
 
-The legacy HTTP-lane host that previously consumed both mechanisms was removed in v1. The helpers remain public for hosts that keep long-lived resources after admission; the QUIC-STREAM/1 thin profile checks bearer tokens on each admission against the store. A matching invalidation should close the affected resource, never extend its authorization.
+The legacy HTTP-lane host that previously consumed both mechanisms was removed in v1. The helpers remain public for hosts that keep long-lived resources after admission; current carrier admissions (StreamCoreV1, T1/TLS-TCP and explicit HTTP/3 cover) check bearer tokens on each admission against the store. A matching invalidation should close the affected resource, never extend its authorization.
 
 ## Transport guard and TLS requirements
 
@@ -227,6 +227,6 @@ On the recorded Windows 10 host the operating system TLS stack lacks TLS 1.3, so
 ## Related documentation
 
 - [Lingran.Cover](../Lingran.Cover/README.md) — HTTPS listener and `Preprocessor` seam.
-- [Lingran.QuicStreams](../Lingran.QuicStreams/README.md) — QUIC-STREAM/1 thin carrier that admits bearer tokens on stream 0.
+- [Lingran.QuicStreams](../Lingran.QuicStreams/README.md) — explicit HTTP/3 cover exit and current host composition/session helpers; the former QUIC-STREAM/1 thin carrier is removed.
 - [Security model](../../docs/en/security.md) — repository-wide trust boundaries.
 - [Module reference](../../docs/en/modules.md) — all modules at a glance.

@@ -1,12 +1,13 @@
 # Lingran.ClientHost
 
-**Composes a policy snapshot, injected direct TCP exits (with optional UDP capability), and loopback entry listeners for the Lingran client data path.**
+**Composes a policy snapshot, injected direct TCP exits (and optional UDP-capable test seams), and loopback entry listeners for the Lingran client data path.**
 
 `Lingran.ClientHost` is the shared client library. It binds a compiled policy, one caller-supplied
 `IClientHostDirectTcpExit` per configured node, loaded credentials, and a loopback SOCKS5 / HTTP
 CONNECT entry into one foreground host. It never creates a carrier, discovers endpoints, resolves
 names by itself, changes OS settings, or opens a direct egress path. The legacy TS1/HTTP-lane
-runtime has been removed; the only carrier seam is the direct TCP exit used by QUIC-STREAM/1.
+runtime has been removed; the carrier seam is the direct TCP exit used by the current
+StreamCoreV1/T1 and explicit HTTP/3 cover hosts. No current product carrier carries UDP exits.
 
 ## Overview
 
@@ -126,13 +127,14 @@ Tests cover direct-exit lifecycle and startup refusal, SOCKS5/HTTP relay and hal
 requests, status mapping, health/selection policy, domain resolution gates and failure categories,
 fail-closed UDP without capability, and UDP dispatch through a UDP-capable fake direct exit
 (SOCKS5 UDP ASSOCIATE roundtrip, domain resolution, blocked policy, timeout/error mapping). They use
-test-only in-process direct exits and do not establish production or remote-node qualification. See
-[Lingran.QuicStreams](../Lingran.QuicStreams/README.md) for the QUIC-STREAM/1 composer
-and native loopback tests including real SOCKS5 UDP DATAGRAM relay.
+test-only in-process direct exits and do not establish production or remote-node qualification;
+UDP relay coverage here does not mean a current product profile supports UDP exits. See
+[Lingran.QuicStreams](../Lingran.QuicStreams/README.md) for the explicit HTTP/3 cover exit and
+remaining composition helpers; current defaults and evidence are in the docs.
 
 ## Related documentation
 
-- [Lingran.QuicStreams](../Lingran.QuicStreams/README.md) — thin QUIC-STREAM/1 composer and direct TCP exits.
+- [Lingran.QuicStreams](../Lingran.QuicStreams/README.md) — explicit HTTP/3 cover exit, session helpers and composition seams.
 - [Lingran.Entry](../Lingran.Entry/README.md) — loopback SOCKS5 and HTTP CONNECT server.
 - [Lingran.Policy](../Lingran.Policy/README.md) — policy evaluation and selectors.
 - [Lingran.Exit](../Lingran.Exit/README.md) — numeric exit protocols and connectors.

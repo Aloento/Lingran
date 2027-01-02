@@ -8,7 +8,7 @@ This small class library implements the product operation behind `lingran networ
 
 - The only managed sysctl keys are `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem`, read from `/proc/sys/net/ipv4/tcp_wmem` and `/proc/sys/net/ipv4/tcp_rmem` by default.
 - The target keeps the current minimum and default and raises only the maximum to 32 MiB (`33554432` bytes). If the current maximum is already larger, it is kept. No value is ever lowered by planning or apply.
-- `net.core.*` is never read or written. The measured TCP autotuning result on Linux does not require `net.core.rmem_max`/`wmem_max`, and those limits are not network-namespace scoped. Separately, high-throughput deployments of the thin QUIC DATAGRAM exit on Linux need the operator to set `net.core.rmem_max >= 32 MiB`; MsQuic sets `SO_RCVBUF` itself and the product documents this requirement only, never mutating `net.core.*`.
+- `net.core.*` is never read or written. The measured TCP autotuning result on Linux does not require `net.core.rmem_max`/`wmem_max`, and those limits are not network-namespace scoped.
 - The effect is **host-global for the current Linux network namespace**: every TCP socket in that namespace can use the new autotuning maxima, not only Lingran. Raise requires an explicit administrator decision.
 - Only the running process's network namespace view is changed. This library does not create, enter or select a namespace; operators who want an isolated network namespace must start the command there themselves.
 

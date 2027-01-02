@@ -22,22 +22,25 @@ MsQuicConnectionStatisticsSnapshot snapshot =
 
 `Capture` copies a wrapper `MsQuicConnectionStatistics` value. It is diagnostics only, has no wire
 representation, and changes no connection behavior. The old carrier's live-snapshot helper and
-all carrier, receiver, datagram, and admission types are gone; thin QUIC-STREAM/1 code uses
-`Meziantou.Framework.MsQuic` directly through [Lingran.QuicStreams](../Lingran.QuicStreams/README.md).
+all carrier, receiver, datagram, and admission types are gone; the remaining wrapper is used by
+current QUIC-based hosts through [Lingran.QuicStreams](../Lingran.QuicStreams/README.md),
+[Lingran.MsQuic.Hosting](../Lingran.MsQuic.Hosting/README.md) and [Lingran.L3.Quic](../Lingran.L3.Quic/README.md).
 
 ## Vendored wrapper and native runtime
 
 The vendored wrapper in `src/Meziantou.Framework.MsQuic` keeps its receive-window,
-congestion-control (`Default`/`Cubic`/`Bbr`), and connection-option additions used by the thin
-profile. `MsQuicReceiveWindowLimits.Validate` checks `StreamReceiveWindowBytes` (power of two,
+congestion-control (`Default`/`Cubic`/`Bbr`), and connection-option additions. These are library
+options with defaults; the removed thin-QUIC product profile no longer exposes them in `quicStream`
+configuration. `MsQuicReceiveWindowLimits.Validate` checks `StreamReceiveWindowBytes` (power of two,
 4096..67,108,864; 64 KiB default), `StreamReceiveBufferBytes` (4096..16,777,216; 4 KiB default),
 and `ConnectionFlowControlWindowBytes` (power of two, 4096..268,435,456; 16 MiB default).
 
 `Meziantou.Framework.MsQuic` P/Invokes `msquic.dll` from the application's runtime directory.
 Use an operator-supplied **MsQuic 2.6.5 OpenSSL x64** binary next to a self-contained win-x64
 application; the shared .NET runtime's older 2.5.12 binary must not be used. The DLL is not
-committed. The thin QUIC-STREAM/1 tests are environment-gated (`LINGRAN_MSQUIC_INTEGRATION=1`)
-and build with `-p:MsQuicNativeDll=<path>`.
+committed. Unit tests in `tests/Lingran.MsQuic.Tests` cover receive-window validation/pooling and
+the Android loader without a live runtime; native loopback tests in `tests/Lingran.L3.Quic.Tests`
+are environment-gated (`LINGRAN_MSQUIC_INTEGRATION=1`) and build with `-p:MsQuicNativeDll=<path>`.
 
 ## Verification
 

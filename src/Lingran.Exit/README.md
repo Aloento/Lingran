@@ -3,12 +3,13 @@
 **Numeric TCP and UDP exit wire protocols, contracts, connectors, and authorizers.**
 
 `Lingran.Exit` owns the version 1 numeric exit wire formats and the mandatory
-authorization/connector seams. It does not own a carrier or a hosted exit service: in v1 the
-thin QUIC-STREAM/1 profile drives TCP exit flows directly through `TcpExitProtocol`,
-`ITcpExitAuthorizer`, and `ITcpExitConnector`, and optionally drives UDP associations through
-`IUdpExitAuthorizer`, `IUdpExitConnector`, and `UdpExitProtocol` when RFC 9221 DATAGRAM is
-negotiated on both peers. The TS1-bound `TcpExitService` and `UdpExitService` were removed with
-the legacy carriers. Nothing here resolves DNS or implements an open relay.
+authorization/connector seams. It does not own a carrier or a hosted exit service: current
+TCP-exit carriers (StreamCoreV1, direct T1/TLS-TCP and the explicit HTTP/3 cover profile) drive
+TCP exit flows through `TcpExitProtocol`, `ITcpExitAuthorizer`, and `ITcpExitConnector`. No current
+product profile carries UDP exit associations, so UDP dispatch fails closed; the UDP wire codec
+types and contracts remain for tests and optional future carriers. The TS1-bound `TcpExitService`
+and `UdpExitService` were removed with the legacy carriers. Nothing here resolves DNS or implements
+an open relay.
 
 ## TCP exit wire protocol
 
@@ -39,7 +40,8 @@ byte 1      TcpExitStatus: 0 Success, 1 Denied, 2 ConnectionRefused, 3 Timeout,
 
 `Success` is written only after the connector has connected. A client accepts the flow only after
 reading `Success`; any other status fails the flow closed. `QuicStreamExitSession` implements this
-sequence over QUIC-STREAM/1 streams and maps non-success statuses to `EntryFlowDispatchException`.
+sequence for the explicit HTTP/3 cover exit path and maps non-success statuses to
+`EntryFlowDispatchException`. The former thin-QUIC/`QUIC-STREAM/1` transport is removed.
 
 ## TCP contracts and usage
 
@@ -65,14 +67,13 @@ version 1: `OPEN [1][1][family 4|6][port_hi][port_lo][address 4|16]`, `DATA [1][
 `CLOSE [1][3]`, server `DATA [1][2][payload]`, and `STATUS [1][0x81][UdpExitStatus]`. Message
 boundaries are preserved; there is no retransmission or fragmentation layer.
 
-**Thin integration:** both old TS1 exit services were removed. `Lingran.QuicStreams` now
-drives these UDP types on an optional QUIC-STREAM/1 association: the control stream carries
-`0x02 | UdpExitProtocol.EncodeOpen` and a `STATUS` response, while best-effort RFC 9221
-DATAGRAMs carry `flow_id | version | kind=DATA | payload`. Authorization and dialing still use
-the caller-supplied `IUdpExitAuthorizer` (default deny) and `IUdpExitConnector`
-(`SocketUdpExitConnector` by default); `ClientHost` offers SOCKS5 UDP ASSOCIATE only when the
-selected direct exit advertises UDP capability and both peers negotiated DATAGRAM. Otherwise UDP
-remains fail closed as `Unavailable`; there is no legacy or reliable-stream fallback.
+**Removed thin-QUIC integration:** both old TS1 exit services and the optional thin-QUIC
+UDP DATAGRAM association were removed with the legacy carriers. No current product profile
+carries UDP exit associations. The UDP wire types remain for tests and optional future carriers;
+authorization and dialing use the caller-supplied `IUdpExitAuthorizer` (default deny) and
+`IUdpExitConnector` (`SocketUdpExitConnector` by default). `ClientHost` offers SOCKS5 UDP
+ASSOCIATE only for a test/fake direct exit that advertises UDP capability; otherwise UDP remains
+fail closed as `Unavailable`, with no legacy or reliable-stream fallback.
 
 ## Limits and verification
 
@@ -89,7 +90,8 @@ remains fail closed as `Unavailable`; there is no legacy or reliable-stream fall
 dotnet test tests/Lingran.Exit.Tests/Lingran.Exit.Tests.csproj -c Release
 ```
 
-The unit tests cover the TCP and UDP codecs and connectors. The former service/session tests were
-removed with the TS1-only services. Thin QUIC-STREAM/1 exit coverage lives in
-[Lingran.QuicStreams](../Lingran.QuicStreams/README.md). See the
+The unit tests cover the TCP and UDP codecs and connectors. Former TS1-only service tests were
+removed with the legacy services. HTTP/3 cover exit coverage lives in
+[Lingran.QuicStreams](../Lingran.QuicStreams/README.md); current default carrier tests live with
+their host projects. See the
 [security model](../../docs/en/security.md) and [current status](../../docs/en/status.md).

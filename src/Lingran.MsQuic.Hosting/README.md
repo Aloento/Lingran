@@ -1,43 +1,27 @@
 # Lingran.MsQuic.Hosting
 
-**Shared MsQuic host helpers used by the QUIC-STREAM/1 thin profile.**
+**Shared MsQuic host helpers used by the current QUIC-based hosts and the explicit HTTP/3 cover path.**
 
-`Lingran.MsQuic.Hosting` is an internal-facing helper library. In v1 the legacy TS1 hosts and
-composition APIs (`ClientHostComposer`, `ServerOptions`, `SessionServer`, `MsQuicAuthenticationGate`,
-`CarrierFactory`, `HostConnection`, `NodeBinding`, datagram drain, shared initialization, and silent
-shutdown) were removed together with their tests. Five helper files remain, exposed to the thin
-profile and server host through `InternalsVisibleTo`:
+`Lingran.MsQuic.Hosting` is an internal-facing helper library. The former legacy TS1 hosts and composition APIs were removed; the remaining helpers are exposed to the current host implementations through `InternalsVisibleTo`.
 
 | Helper | Purpose |
 | --- | --- |
 | `MsQuicStrictCertificateValidator` | TLS 1.3 leaf validation against caller trust roots, exact hostname, validity time, serverAuth EKU, and no revocation fallback |
-| `MsQuicHostProtocol` | Bounded `TS1Q` admission preamble codec and read/write helpers |
+| `MsQuicHostProtocol` | Bounded `TS1Q` bearer admission preamble codec and read/write helpers used by current carriers |
 | `MsQuicHostRuntime` | Requires the loaded MsQuic runtime version `2.6.5`; throws `MsQuicHostRuntimeException` with `msquic_host.runtime_unavailable` or `msquic_host.runtime_unsupported` |
-| `MsQuicHostTimeouts` | Bounded handshake, authentication, connect, and cleanup defaults used by the direct host paths |
+| `MsQuicHostTimeouts` | Bounded handshake, authentication, connect and cleanup defaults |
 | `MsQuicHostBindingException` | Stable `client_host.msquic.*` binding/validation error codes |
 
-Thin QUIC-STREAM/1 servers, clients, and admission live in
-[Lingran.QuicStreams](../Lingran.QuicStreams/README.md); the direct host implementations
-that previously used the removed types are gone; the thin profile negotiates `ts1-quic-stream/1`.
+Current product defaults (`streamCoreV1` with T1 fallback, direct `tlsTcpV1`, explicit `http3Exit` and QUIC-L3/1) and their admission rules are documented in [Protocols and modes](../../docs/en/protocols.md) and [Security model](../../docs/en/security.md). Removed thin-QUIC/`QUIC-STREAM/1` hosts and TS1 legacy carriers are not provided here.
 
 ## Runtime requirement
 
-Native calls use the pinned **MsQuic 2.6.5 OpenSSL** runtime beside the application for the
-selected RID. The repository does not commit native binaries. `MsQuicHostRuntime.EnsureSupported()`
-checks the loaded library version before a native host starts. The release packaging pipeline
-(`packaging/release/build.py`) validates the pinned runtime and stages its app-local copies in the
-generated desktop archive; ordinary builds and tests require the operator to place the matching
-native library beside the executable.
+Native calls use the pinned **MsQuic 2.6.5 OpenSSL** runtime beside the application for the selected RID. The repository does not commit native binaries. `MsQuicHostRuntime.EnsureSupported()` checks the loaded library version before a native host starts. The release packaging pipeline (`packaging/release/build.py`) validates the pinned runtime and stages its app-local copies in the generated archive; ordinary builds and tests require the operator to place the matching native library beside the executable.
 
 ## Verification
 
-There is no standalone test project for this library in v1. Its helpers are exercised through
-`tests/Lingran.QuicStreams.Tests` and `tests/Lingran.ServerHost.Tests`, which include
-gated native loopback tests (set `LINGRAN_MSQUIC_INTEGRATION=1` and build with
-`-p:MsQuicNativeDll=<path>`).
+There is no standalone test project for this library. Its helpers are exercised through the current host and carrier test projects (StreamCore, TunnelCore, ServerHost and related suites) plus gated native loopback tests when enabled by the test project's documented environment switches. Native MsQuic binaries are supplied from the pinned manifest and are not committed.
 
 ## Attribution
 
-See the repository [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) and
-[`../Lingran.MsQuic/README.md`](../Lingran.MsQuic/README.md) for Meziantou and MsQuic
-license references. Native runtimes are supplied from the pinned supply and are not committed; `packaging/release/build.py` stages the selected RID's library into the generated desktop archive and copies the MsQuic license texts into its `licenses/` directory.
+See [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) and [`../Lingran.MsQuic/README.md`](../Lingran.MsQuic/README.md) for Meziantou and MsQuic license references. `packaging/release/build.py` stages the selected RID's library into the generated archive and copies the MsQuic license texts into its `licenses/` directory.
