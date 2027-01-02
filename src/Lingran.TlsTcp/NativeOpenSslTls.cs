@@ -35,6 +35,8 @@ internal static class NativeOpenSsl
     private const int TlsTxOption = 1;
     private const int TlsRxOption = 2;
     private const int SolTls = 282;
+    // sizeof(tls12_crypto_info_aes_gcm_256 / chacha20_poly1305) = 56, sizeof(tls12_crypto_info_aes_gcm_128) = 40.
+    private static readonly uint[] KtlsCryptoInfoLengths = { 56, 40 };
 
     private static readonly object ResolverGate = new();
     private static bool _resolverInstalled;
@@ -138,8 +140,9 @@ internal static class NativeOpenSsl
     /// <summary>
     /// Probes the kernel TLS ULP state on the connected socket. Returns an explicit "1" only when the kernel
     /// accepts getsockopt(SOL_TLS, TLS_TX/TLS_RX); otherwise reports the probe error/errno so a failed probe
-    /// can never be mistaken for a negotiated kTLS state. The buffer is deliberately larger than any
-    /// struct tls_crypto_info because the kernel rejects a short optlen with EINVAL even for active sockets.
+    /// can never be mistaken for a negotiated kTLS state. Linux requires optlen to be exactly the installed
+    /// struct tls_crypto_info length (56 bytes for AES-256-GCM/CHACHA20-POLY1305, 40 bytes for AES-128-GCM/CCM);
+    /// any other size is rejected with EINVAL even on a fully active kTLS socket, so both known lengths are tried.
     /// </summary>
     internal static string DescribeKtlsState(IntPtr socketHandle)
     {
@@ -147,18 +150,27 @@ internal static class NativeOpenSsl
         try
         {
             int fd = unchecked((int)socketHandle.ToInt64());
-            byte[] buffer = new byte[256];
-            uint length = (uint)buffer.Length;
-            int txResult = getsockopt(fd, SolTls, TlsTxOption, buffer, ref length);
-            int txError = txResult == 0 ? 0 : Marshal.GetLastPInvokeError();
-            length = (uint)buffer.Length;
-            int rxResult = getsockopt(fd, SolTls, TlsRxOption, buffer, ref length);
-            int rxError = rxResult == 0 ? 0 : Marshal.GetLastPInvokeError();
-            string tx = txResult == 0 ? "1" : "probe_error(errno=" + txError + ")";
-            string rx = rxResult == 0 ? "1" : "probe_error(errno=" + rxError + ")";
+            bool txActive = ProbeKtlsDirection(fd, TlsTxOption, out int txError);
+            bool rxActive = ProbeKtlsDirection(fd, TlsRxOption, out int rxError);
+            string tx = txActive ? "1" : "probe_error(errno=" + txError + ")";
+            string rx = rxActive ? "1" : "probe_error(errno=" + rxError + ")";
             return "ktls_tx=" + tx + " ktls_rx=" + rx;
         }
         catch (Exception exception) { return "ktls_probe_exception=" + exception.GetType().Name; }
+    }
+
+    private static bool ProbeKtlsDirection(int fd, int option, out int lastError)
+    {
+        byte[] buffer = new byte[56];
+        lastError = 0;
+        foreach (uint candidate in KtlsCryptoInfoLengths)
+        {
+            uint length = candidate;
+            int result = getsockopt(fd, SolTls, option, buffer, ref length);
+            if (result == 0) return true;
+            lastError = Marshal.GetLastPInvokeError();
+        }
+        return false;
     }
 
     internal static string LastError()
