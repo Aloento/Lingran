@@ -3,7 +3,7 @@
     <RootNamespace>Lingran.L3.Quic</RootNamespace>
     <AssemblyName>Lingran.L3.Quic</AssemblyName>
     <IsPackable>false</IsPackable>
-    <Description>QUIC-L3/1 (ALPN ts1-quic-l3/1) session layer over native MsQuic: TS1Q admission, stream 4 control lease handshake, RFC 9221 datagrams carrying 16-byte L3 fragments, and in-memory TUN integration.</Description>
+    <Description>QUIC-L3 (standard ALPN h3) session layer over native MsQuic: TS1Q admission, stream 4 control lease handshake, RFC 9221 datagrams carrying 16-byte L3 fragments, and in-memory TUN integration.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Lingran.L3/Lingran.L3.csproj" />

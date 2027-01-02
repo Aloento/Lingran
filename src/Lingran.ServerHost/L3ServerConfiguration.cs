@@ -45,7 +45,7 @@ internal sealed record L3ServerConfiguredOptions(
 internal static class L3ServerConfiguration
 {
     internal const string CarrierName = "QUIC-L3/1";
-    internal const string AlpnText = "ts1-quic-l3/1";
+    internal const string AlpnText = L3Protocol.Alpn;
 
     internal static async Task<L3ServerConfiguredOptions> CreateAsync(
         ServerConfig configuration, ServerHostOptions options, CancellationToken cancellationToken = default)

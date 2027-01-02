@@ -221,7 +221,7 @@ boot-time sysctl loader and is not a guarantee; Lingran never schedules an autom
 at logout or reboot. Run network-tuning restore --consent to revert explicitly. status is
 read-only and needs no consent or root; apply/restore require effective root plus --consent.
 Explicit trust roots still require TLS 1.3 and hostname validation. The default carrier is
-StreamCoreV1 (ALPN ts1-streamcore/1): one StreamCore + TLS 1.3 session per TCP exit flow over a
+StreamCoreV1 (ALPN h3): one StreamCore + TLS 1.3 session per TCP exit flow over a
 shared UDP listener, TS1Q admission inside TLS and mandatory caller-supplied trust anchors. The
 default streamCoreV1 configuration also enables T1/TLS-TCP fallback (quicStream.tcpFallback=true):
 UDP starts first and must pass a real readiness probe; when UDP startup, handshake or transport is
@@ -231,7 +231,7 @@ migrated or replayed, transport Open failures are not replayed, and background r
 affect new flows. T1 carries TCP exits only: UDP ASSOCIATE fails closed on the fallback path and no
 DIRECT path is introduced. Set quicStream.tcpFallback=false to disable fallback.
 Setting quicStream.profile to tlsTcpV1 selects T1/TLS-TCP only: one real TCP + TLS 1.3 session
-(ALPN ts1-tls-tcp/1, TS1Q admission inside TLS, strict caller-supplied trust roots) multiplexing TCP
+(ALPN h2, TS1Q admission inside TLS, strict caller-supplied trust roots) multiplexing TCP
 exit flows with bounded credit windows; quicStream.tlsTcpFlowWindowBytes is the per-flow receive
 window. It is TCP-exit only, never falls back to DIRECT and never uses a custom TCP header or
 per-frame ACK/retransmit.
@@ -1501,7 +1501,7 @@ default or speed candidate.
             output.WriteLine(
                 "l3: interface=" + host.InterfaceName +
                 " remote=" + hostOptions.RemoteEndPoint +
-                " alpn=ts1-quic-l3/1 capture=" + captureMode +
+                " alpn=" + L3Protocol.Alpn + " capture=" + captureMode +
                 " routes=" + routeCount.ToString(CultureInfo.InvariantCulture) +
                 " mtu=" + lease.Mtu.ToString(CultureInfo.InvariantCulture) +
                 " ttl=" + lease.TtlSeconds.ToString(CultureInfo.InvariantCulture) +

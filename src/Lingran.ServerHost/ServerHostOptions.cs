@@ -77,7 +77,7 @@ public sealed class ServerHostOptions
     /// <summary>
     /// Test-only seam replacing the per-session TLS/TS1Q establishment of <see cref="StreamCoreServerHost"/>
     /// with an in-process StreamCore session. Production leaves this null and always runs
-    /// <c>StreamCoreTlsSecurity.CreateServerAsync</c> (TLS 1.3 + ALPN ts1-streamcore/1 + TS1Q).
+    /// <c>StreamCoreTlsSecurity.CreateServerAsync</c> (TLS 1.3 + ALPN h3 + TS1Q).
     /// </summary>
     internal Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? StreamCoreSessionFactory { get; init; }
 

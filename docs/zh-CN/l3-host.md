@@ -8,7 +8,7 @@ QUIC-L3/1 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它
 
 ## 范围
 
-- 仅 TLS 1.3，ALPN `ts1-quic-l3/1`，TS1Q bearer 准入，带动态租约的 QUIC DATAGRAM 原始 IP 传输，不回退到 StreamCoreV1、T1、HTTP/3 或 UDP 出口。
+- 仅 TLS 1.3，标准 ALPN `h3`，TS1Q bearer 准入，带动态租约的 QUIC DATAGRAM 原始 IP 传输，不回退到 StreamCoreV1、T1、HTTP/3 或 UDP 出口。
 - Linux 与 macOS 14+ 内核网关处理转发、IPv4/IPv6 NAT 与内核 ICMP/ICMPv6 错误。macOS 网关额外提供有界且有作用域的 C# IPv4 Fragmentation Needed 回退。Windows WinDivert Model R2 网关是运行在操作者提供的 WinDivert 2.2.2 驱动之上的有界 C# 引擎，负责 NAT、允许列表、状态与内核发出的 ICMP 错误转换；它不是 WFP 内核 NAT，也不自行合成 ICMP 回复。
 - 服务端 `l3` 与 `quicStream` 互斥。`--tls12-compatibility` 与 `l3` 一起会被拒绝（`host.l3_tls12_conflict`）。不支持的平台失败关闭（`host.l3_platform_unsupported`）。
 - 桌面端不暴露 L3。L3 模式下客户端从不修改操作系统 DNS、`/etc/resolv.conf` 或系统代理设置。

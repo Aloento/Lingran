@@ -14,7 +14,7 @@ public enum StreamCoreTlsFailureKind
     /// <summary>TLS 1.3 is unavailable or the peer/OS provider does not support it; no older TLS version is attempted.</summary>
     Tls13Unavailable,
 
-    /// <summary>The peer did not negotiate the fixed ALPN token ts1-streamcore/1.</summary>
+    /// <summary>The peer did not negotiate the required standard ALPN token h3.</summary>
     AlpnMismatch,
 
     /// <summary>The server certificate chain is not anchored in the caller-supplied explicit trust roots.</summary>

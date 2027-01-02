@@ -39,7 +39,7 @@ public sealed class L3QuicNegativeTests
         await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         attempt.CancelAfter(TimeSpan.FromSeconds(5));
-        Exception? failure = await Record.ExceptionAsync(() => harness.ConnectRawAsync(alpn: "ts1-quic-l3/2", cancellationToken: attempt.Token));
+        Exception? failure = await Record.ExceptionAsync(() => harness.ConnectRawAsync(alpn: "h2", cancellationToken: attempt.Token));
         Assert.NotNull(failure);
         Assert.IsType<MsQuicException>(failure);
         Assert.Equal(0, harness.Server.ActiveLeaseCount);

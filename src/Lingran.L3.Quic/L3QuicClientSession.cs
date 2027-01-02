@@ -214,7 +214,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
             if (!string.Equals(connection.NegotiatedApplicationProtocol.ToString(), L3Protocol.Alpn, StringComparison.Ordinal))
             {
                 await connection.DisposeAsync().ConfigureAwait(false);
-                throw new L3QuicException(L3QuicFailureKind.Security, "The server did not negotiate ts1-quic-l3/1.");
+                throw new L3QuicException(L3QuicFailureKind.Security, $"The server did not negotiate ALPN {L3Protocol.Alpn}.");
             }
             if (connection.RemoteCertificate is null || validator.Accepted == 0)
             {

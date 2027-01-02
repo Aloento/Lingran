@@ -204,10 +204,10 @@ class ConvergedCarrierPackagingTests(unittest.TestCase):
         startup = ("serve: listening\n"
                    "carrier: StreamCoreV1\n"
                    "profile: streamCoreV1\n"
-                   "streamcore: address=127.0.0.1 port=41234 alpn=ts1-streamcore/1 tls=TLS 1.3 tlsBackend=auto\n"
-                   "tcp-fallback: carrier=T1/TLS-TCP address=127.0.0.1 port=41234 alpn=ts1-tls-tcp/1 tls=TLS 1.3 udpExit=none\n")
+                   "streamcore: address=127.0.0.1 port=41234 alpn=h3 tls=TLS 1.3 tlsBackend=auto\n"
+                   "tcp-fallback: carrier=T1/TLS-TCP address=127.0.0.1 port=41234 alpn=h2 tls=TLS 1.3 udpExit=none\n")
         self.assertEqual(smoke.parse_streamcore_port(startup), 41234)
-        fallback_only = "tcp-fallback: carrier=T1/TLS-TCP address=127.0.0.1 port=42000 alpn=ts1-tls-tcp/1\n"
+        fallback_only = "tcp-fallback: carrier=T1/TLS-TCP address=127.0.0.1 port=42000 alpn=h2\n"
         self.assertEqual(smoke.parse_streamcore_port(fallback_only), 42000)
         with self.assertRaises(smoke.SmokeFailure):
             smoke.parse_streamcore_port("serve: listening\ncarrier: StreamCoreV1\n")

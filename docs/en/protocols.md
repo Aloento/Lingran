@@ -8,17 +8,17 @@ Lingran has one default UDP carrier, **StreamCoreV1**, and one TCP fallback, **T
 
 | Mode / profile | ALPN | Transport | Exits | Availability |
 | :--- | :--- | :--- | :--- | :--- |
-| **StreamCoreV1** (`streamCoreV1`, default) | `ts1-streamcore/1` | UDP + TLS 1.3, one session per TCP flow | TCP only | Default UDP carrier; same-port T1 fallback enabled by default |
-| **T1/TLS-TCP** (`tlsTcpV1`, or default fallback) | `ts1-tls-tcp/1` | Real TCP + TLS 1.3 multiplexing | TCP only | Automatic fallback and direct TCP-only option |
+| **StreamCoreV1** (`streamCoreV1`, default) | `h3` | UDP + TLS 1.3, one session per TCP flow | TCP only | Default UDP carrier; same-port T1 fallback enabled by default |
+| **T1/TLS-TCP** (`tlsTcpV1`, or default fallback) | `h2` | Real TCP + TLS 1.3 multiplexing | TCP only | Automatic fallback and direct TCP-only option |
 | **HTTP/3 cover** (`http3Exit`) | `h3` with cover listener | UDP HTTP/3 plus TCP HTTP/1.1+HTTP/2 cover | TCP only | Explicit opt-in on both ends |
 | **FastTCP raw** (`quicStream.fastTcpRaw`) | TLS 1.3 + TS1Q inside the raw FastTCP carrier | Raw IP packets over Linux TUN or WinDivert, plus Kestrel bootstrap/cover | TCP only | Explicit opt-in, off by default |
-| **QUIC-L3/1** (`l3` section) | `ts1-quic-l3/1` | QUIC DATAGRAM over TUN | IPv4/IPv6 raw IP | Explicit opt-in in CLI and ServerHost |
+| **QUIC-L3/1** (`l3` section) | `h3` | QUIC DATAGRAM over TUN | IPv4/IPv6 raw IP | Explicit opt-in in CLI and ServerHost |
 
 ## StreamCoreV1 and T1 fallback
 
 `quicStream.profile` defaults to `streamCoreV1` on both client and server; omitted or null `tcpFallback` on `streamCoreV1` means `true`. The server binds a shared UDP listener for StreamCoreV1 and, when fallback is enabled, a T1 TLS listener on the **same bind IP and numeric port**. TCP and UDP therefore coexist on that port; the public HTTPS cover listener still needs its own port as documented in [Server configuration](server.md).
 
-StreamCoreV1 uses TLS 1.3 with mandatory ALPN `ts1-streamcore/1`, TS1Q bearer admission inside TLS, strict remote-endpoint/session-id demultiplexing, a StreamCore cookie handshake and one TLS/StreamCore session per TCP exit flow. The exit then applies the numeric allowlist and TcpExit connector. TLS backend selection is `auto` (default), `platform` or `portable`; only `streamCoreV1` accepts a non-auto setting. Callers must provide PEM trust roots; certificate hostname verification is strict. There is no 0-RTT, DATAGRAM exit, UDP exit or multiplexing over the StreamCore flow.
+StreamCoreV1 uses TLS 1.3 with the standard ALPN `h3`, TS1Q bearer admission inside TLS, strict remote-endpoint/session-id demultiplexing, a StreamCore cookie handshake and one TLS/StreamCore session per TCP exit flow. The exit then applies the numeric allowlist and TcpExit connector. TLS backend selection is `auto` (default), `platform` or `portable`; only `streamCoreV1` accepts a non-auto setting. Callers must provide PEM trust roots; certificate hostname verification is strict. There is no 0-RTT, DATAGRAM exit, UDP exit or multiplexing over the StreamCore flow.
 
 Wire v3 is negotiated by default: the session announces v3 capability over a v2 frame and, once the peer announces too, switches its send direction to the compact 27-byte header with an 8-byte derived session tag; v2-only peers keep the 40-byte header. `ProtocolConfig.SymbolBytes` defaults to 1412 and shared batch receive (`EnableSharedBatchReceive`) is enabled by default.
 
@@ -28,7 +28,7 @@ StreamCoreV1 exposes rate-control modes `fate` (default), `brutal` and `bbr` thr
 
 ## TLS 1.3 and T1/TLS-TCP
 
-T1 is a real TCP connection secured by TLS 1.3 with mandatory ALPN `ts1-tls-tcp/1` and TS1Q bearer admission inside TLS. It multiplexes TCP exit flows with 10-byte frames, a 64 KiB maximum data frame, credit-windowed per-flow receive windows (4 MiB default), half-close support and kernel TCP congestion control. `tlsTcpV1` selects it directly; `tcpFallback=false` disables the automatic fallback listener.
+T1 is a real TCP connection secured by TLS 1.3 with the standard HTTPS ALPN `h2` and TS1Q bearer admission inside TLS. It multiplexes TCP exit flows with 10-byte frames, a 64 KiB maximum data frame, credit-windowed per-flow receive windows (4 MiB default), half-close support and kernel TCP congestion control. `tlsTcpV1` selects it directly; `tcpFallback=false` disables the automatic fallback listener.
 
 `Lingran.TlsPortable` is the pure C# TLS 1.3-only stream backend used by portable and Desktop paths when platform TLS 1.3 is unavailable. It supports AES-GCM and ChaCha20-Poly1305 with mandatory exact ALPN, explicit custom-root trust only, and no 0-RTT, PSK, tickets, resumption, client certificates, CRL, OCSP or CT. Server private keys must be exportable. It may have lower throughput and higher CPU use than native TLS.
 
@@ -44,7 +44,11 @@ FastTCP needs Linux TUN with CAP_NET_ADMIN or an operator-supplied WinDivert 2.2
 
 ## QUIC-L3/1 raw-IP tunnel
 
-QUIC-L3/1 is independent of `quicStream`: configure an `l3` section and run with `--l3 --l3-state-dir`. It uses ALPN `ts1-quic-l3/1`, strict TLS 1.3 MsQuic sessions, TS1Q admission, dynamic leases, TUN capture and kernel-handled forwarding/NAT/ICMP. Clients exist for Linux, Windows and macOS; gateways exist for Linux, macOS 14+ and Windows (WinDivert Model R2). See [L3 host](l3-host.md).
+QUIC-L3/1 is independent of `quicStream`: configure an `l3` section and run with `--l3 --l3-state-dir`. It uses the standard ALPN `h3`, strict TLS 1.3 MsQuic sessions, TS1Q admission, dynamic leases, TUN capture and kernel-handled forwarding/NAT/ICMP. Clients exist for Linux, Windows and macOS; gateways exist for Linux, macOS 14+ and Windows (WinDivert Model R2). See [L3 host](l3-host.md).
+
+## ALPN and active probing
+
+TLS-TCP (including the StreamCore fallback) advertises and requires the standard HTTPS ALPN `h2`; UDP StreamCore and QUIC-L3 advertise and require the standard HTTP/3 ALPN `h3`. Servers accept only these values, so peers offering the old project-specific tokens fail the TLS handshake. These standard tokens are not a complete camouflage: StreamCore and TLS-TCP still bind their own port instead of the public HTTPS cover listener, the TLS handshake completes before TS1Q bearer admission, the TCP listener does not implement HTTP/2, StreamCore is TLS over UDP rather than QUIC, and QUIC-L3 carries raw IP rather than HTTP/3 requests. Active probes against those dedicated ports can still distinguish the service.
 
 ## Transport limits
 

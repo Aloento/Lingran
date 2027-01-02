@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/android-client.md) · [文档索引](index.md)
 
-Android 客户端是 **QUIC-L3/1** 的 L3 VPN 客户端。它从应用私有存储加载共享的客户端 version 1 配置，用与 CLI 相同的解析器与策略引擎校验，并在 Android `VpnService` 内运行真实的 `L3QuicTunClient`（TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q 准入、严格证书校验）。应用以 debug 签名的 APK 分发，不是商店签名发布版本。
+Android 客户端是 **QUIC-L3/1** 的 L3 VPN 客户端。它从应用私有存储加载共享的客户端 version 1 配置，用与 CLI 相同的解析器与策略引擎校验，并在 Android `VpnService` 内运行真实的 `L3QuicTunClient`（TLS 1.3、标准 ALPN `h3`、TS1Q 准入、严格证书校验）。应用以 debug 签名的 APK 分发，不是商店签名发布版本。
 
 ## 要求与构建
 

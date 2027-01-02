@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/android-client.md) · [Documentation index](index.md)
 
-The Android client is an L3 VPN client for **QUIC-L3/1**. It loads the shared client version-1 configuration from app-private storage, validates it with the same parser and policy engine as the CLI, and runs a real `L3QuicTunClient` (TLS 1.3, ALPN `ts1-quic-l3/1`, TS1Q admission, strict certificate validation) inside an Android `VpnService`. The app is distributed as a debug-signed APK, not a store-signed release.
+The Android client is an L3 VPN client for **QUIC-L3/1**. It loads the shared client version-1 configuration from app-private storage, validates it with the same parser and policy engine as the CLI, and runs a real `L3QuicTunClient` (TLS 1.3, standard ALPN `h3`, TS1Q admission, strict certificate validation) inside an Android `VpnService`. The app is distributed as a debug-signed APK, not a store-signed release.
 
 ## Requirements and build
 

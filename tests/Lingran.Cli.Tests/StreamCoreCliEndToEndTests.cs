@@ -184,7 +184,7 @@ public sealed class StreamCoreCliEndToEndTests
             Assert.Contains("check-config: accepted", checkText, StringComparison.Ordinal);
             Assert.Contains("profile: streamCoreV1", checkText, StringComparison.Ordinal);
             Assert.Contains("carrier: StreamCoreV1", checkText, StringComparison.Ordinal);
-            Assert.Contains("alpn=ts1-streamcore/1", checkText, StringComparison.Ordinal);
+            Assert.Contains("alpn=h3", checkText, StringComparison.Ordinal);
             Assert.Contains("tlsBackend=" + tlsBackend, checkText, StringComparison.Ordinal);
         }
 
@@ -211,7 +211,7 @@ public sealed class StreamCoreCliEndToEndTests
                 + " stderr: " + serverError.Text);
             string serverStartup = serverOutput.Text;
             Assert.Contains("carrier: StreamCoreV1", serverStartup, StringComparison.Ordinal);
-            Assert.Contains("alpn=ts1-streamcore/1", serverStartup, StringComparison.Ordinal);
+            Assert.Contains("alpn=h3", serverStartup, StringComparison.Ordinal);
             Assert.Contains("tls=TLS 1.3", serverStartup, StringComparison.Ordinal);
             Assert.Contains("tlsBackend=" + tlsBackend, serverStartup, StringComparison.Ordinal);
             int streamCorePort = ParsePort(serverStartup, "streamcore:");

@@ -8,7 +8,7 @@ QUIC-L3/1 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is 
 
 ## Scope
 
-- TLS 1.3 only, ALPN `ts1-quic-l3/1`, TS1Q bearer admission, QUIC DATAGRAM raw-IP transport with dynamic leases, and no fallback to StreamCoreV1, T1, HTTP/3 or UDP exit.
+- TLS 1.3 only, standard ALPN `h3`, TS1Q bearer admission, QUIC DATAGRAM raw-IP transport with dynamic leases, and no fallback to StreamCoreV1, T1, HTTP/3 or UDP exit.
 - Linux and macOS 14+ kernel gateways handle forwarding, IPv4/IPv6 NAT and kernel ICMP/ICMPv6 errors. The macOS gateway adds a scoped, bounded C# IPv4 Fragmentation Needed fallback. The Windows WinDivert Model R2 gateway is a bounded C# engine over an operator-supplied WinDivert 2.2.2 driver for NAT, allowlist, state and translation of kernel-emitted ICMP errors; it is not WFP kernel NAT and does not synthesize ICMP replies itself.
 - On the server, `l3` and `quicStream` are mutually exclusive. `--tls12-compatibility` is rejected with `l3` (`host.l3_tls12_conflict`). Unsupported platforms fail closed (`host.l3_platform_unsupported`).
 - Desktop does not expose L3. In L3 mode the client never edits OS DNS, `/etc/resolv.conf` or system-proxy settings.

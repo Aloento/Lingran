@@ -225,7 +225,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
 
     /// <summary>
     /// Opens one independent StreamCore+TLS 1.3 session over a fresh connected UDP socket for one proxied
-    /// TCP flow, runs the cookie handshake, TLS 1.3 (explicit roots, SNI, ALPN ts1-streamcore/1) and TS1Q
+    /// TCP flow, runs the cookie handshake, TLS 1.3 (explicit roots, SNI, ALPN h3) and TS1Q
     /// admission, writes the TcpExit open header and returns the relay flow only for TcpExitStatus.Success.
     /// </summary>
     public async ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken = default)

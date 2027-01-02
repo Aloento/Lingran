@@ -185,9 +185,9 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 | `tlsTcpFlowWindowBytes` | 4194304（4 MiB） | 每流 T1 接收窗口，4096–16777216 字节；对 `tlsTcpV1` 或 `streamCoreV1` 回退有效。这不是 QUIC 流窗口。 |
 | `lookProfile` | 省略（`default`） | `u2Look` 只与 `profile: http3Exit` 一起接受。它选择托管的仅客户端外观栈，不会静默回退，只允许 CUBIC 并拒绝冲突调优。它可能比原生 MsQuic 慢，是外观选项，不是速度保证。 |
 
-`streamCoreV1` 需要带显式 PEM 锚点的 `--trust-root <file>`、HTTPS 节点端点与有效的 `serverName`（默认是端点主机）。每个 TCP 出口流对选中的服务器地址使用一个 StreamCore + TLS 1.3 + TS1Q 会话（ALPN `ts1-streamcore/1`）。先执行真实的 UDP 就绪探测；UDP 失败或失联时，只把新流以有界退避与熔断器切到同一端点主机和数值端口的 T1，且不重放 Open 失败。StreamCore 速率控制默认 `fate`；`--streamcore-rate-control fate|brutal|bbr` 与 `--streamcore-rate-mbps`（仅 Brutal）只对 `streamCoreV1` 有效。
+`streamCoreV1` 需要带显式 PEM 锚点的 `--trust-root <file>`、HTTPS 节点端点与有效的 `serverName`（默认是端点主机）。每个 TCP 出口流对选中的服务器地址使用一个 StreamCore + TLS 1.3 + TS1Q 会话（标准 ALPN `h3`）。先执行真实的 UDP 就绪探测；UDP 失败或失联时，只把新流以有界退避与熔断器切到同一端点主机和数值端口的 T1，且不重放 Open 失败。StreamCore 速率控制默认 `fate`；`--streamcore-rate-control fate|brutal|bbr` 与 `--streamcore-rate-mbps`（仅 Brutal）只对 `streamCoreV1` 有效。
 
-`tlsTcpV1` 是仅 TCP 出口的直接载体：真实 TCP + TLS 1.3，ALPN `ts1-tls-tcp/1`，TLS 内 TS1Q bearer 准入与长度分帧的信用窗口流多路复用。它需要显式 `--trust-root` 锚点、HTTPS 端点与严格的 `serverName` 校验；Windows 10 使用 C# 便携 TLS 1.3 后端。默认每流 4 MiB 窗口与 64 个并发流；它拒绝 HTTP/3 cover 共绑与 QUIC 专用调优。见[协议与模式](protocols.md)。
+`tlsTcpV1` 是仅 TCP 出口的直接载体：真实 TCP + TLS 1.3，标准 HTTPS ALPN `h2`，TLS 内 TS1Q bearer 准入与长度分帧的信用窗口流多路复用。它需要显式 `--trust-root` 锚点、HTTPS 端点与严格的 `serverName` 校验；Windows 10 使用 C# 便携 TLS 1.3 后端。默认每流 4 MiB 窗口与 64 个并发流；它拒绝 HTTP/3 cover 共绑与 QUIC 专用调优。见[协议与模式](protocols.md)。
 
 **FastTCP raw opt-in。** `quicStream.fastTcpRaw` 增加默认关闭的 raw FastTCP。它需要独立的服务 `serverPort`（匹配服务端的 `--fasttcp-raw-port`）、指向准入密钥环境变量的 `admissionKeyEnv`，以及 Linux TUN/CAP_NET_ADMIN 或操作者提供的 WinDivert 目录。配合 `fastTcpFallback: true` 与启用的 `tcpFallback`，新流依次尝试 StreamCoreV1 → FastTCP → T1；raw-only 模式要求 `tcpFallback: false`。`protocolProfile: lossyWan` 是进一步的两端选项。默认配置仍是两级 StreamCoreV1 → T1 路径。
 

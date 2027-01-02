@@ -18,7 +18,7 @@
         <action android:name="android.net.VpnService" />
       </intent-filter>
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Lingran captures device traffic into its user-space ts1-quic-l3/1 tunnel client." />
+                android:value="Lingran captures device traffic into its user-space QUIC-L3 tunnel client (ALPN h3)." />
     </service>
   </application>
 </manifest>

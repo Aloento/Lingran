@@ -57,15 +57,15 @@ public static class ServerHostCommandLine
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
         "When the server document contains quicStream, serve and check-config use the default StreamCoreV1\n" +
         "carrier: one StreamCore+TLS 1.3 session per proxied TCP flow over a shared UDP listener\n" +
-        "(ALPN ts1-streamcore/1, TS1Q inside TLS, existing TcpExit allow-list/connector; no mux, HTTP/3 cover,\n" +
+        "(ALPN h3, TS1Q inside TLS, existing TcpExit allow-list/connector; no mux, HTTP/3 cover,\n" +
         "UDP exit, DATAGRAM or QUIC FEC). By default the server also listens for T1/TLS-TCP on the same bind IP\n" +
         "literal and numeric TCP port, sharing the certificate, bearer store, TCP allow-list and limits; set\n" +
         "quicStream.tcpFallback=false for UDP-only StreamCore. quicStream.profile=tlsTcpV1 selects T1-only:\n" +
-        "real TCP with TLS 1.3 (ALPN ts1-tls-tcp/1), TS1Q admission inside TLS and a length-framed credit-windowed\n" +
+        "real TCP with TLS 1.3 (ALPN h2), TS1Q admission inside TLS and a length-framed credit-windowed\n" +
         "mux of TCP exit flows (T1 cannot carry UDP datagrams). quicStream.profile=http3Exit is the explicit\n" +
         "opt-in HTTP/3 cover/anti-detection profile and is never the default data plane.\n" +
         "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
-        "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
+        "(ALPN h3) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
         "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
         "--tls12-compatibility is rejected with quicStream or l3.\n";
 

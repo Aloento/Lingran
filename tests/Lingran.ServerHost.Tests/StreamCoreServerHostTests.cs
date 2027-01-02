@@ -78,7 +78,7 @@ public sealed class StreamCoreServerHostTests
         Assert.Contains("check-config: accepted", stdout, StringComparison.Ordinal);
         Assert.Contains("profile: streamCoreV1", stdout, StringComparison.Ordinal);
         Assert.Contains("carrier: StreamCoreV1", stdout, StringComparison.Ordinal);
-        Assert.Contains("streamcore: bind=127.0.0.1 port=4443 alpn=ts1-streamcore/1 tls=TLS 1.3 allowRules=1 maxConcurrentFlows=64 tlsBackend=auto", stdout, StringComparison.Ordinal);
+        Assert.Contains("streamcore: bind=127.0.0.1 port=4443 alpn=h3 tls=TLS 1.3 allowRules=1 maxConcurrentFlows=64 tlsBackend=auto", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("carrier: HTTP/3 exit", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain(store, stdout + stderr, StringComparison.Ordinal);
         Assert.DoesNotContain(token, stdout + stderr, StringComparison.Ordinal);

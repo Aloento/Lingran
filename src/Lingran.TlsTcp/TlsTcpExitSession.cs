@@ -14,7 +14,7 @@ namespace Lingran.TlsTcp;
 
 /// <summary>
 /// One explicit T1 client exit binding for a configured node. It opens one real TCP connection, then delegates the
-/// TLS 1.3 handshake (ALPN ts1-tls-tcp/1, strict certificate validation through the injected stream factory), TS1Q
+/// TLS 1.3 handshake (standard HTTPS ALPN h2, strict certificate validation through the injected stream factory), TS1Q
 /// admission inside TLS, flow multiplexing and TcpExit open to the shared <see cref="TunnelClientSession"/> over a
 /// <see cref="StreamTunnelByteTransport"/>. This class owns only DNS/address iteration, TCP connection timeouts,
 /// client state/binding and entry error mapping. It never falls back to QUIC, plaintext, TLS 1.2 or DIRECT, and

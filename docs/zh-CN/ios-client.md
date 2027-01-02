@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/ios-client.md) · [文档索引](index.md)
 
-iOS 客户端是 **QUIC-L3/1** 分组隧道客户端。包含它的应用负责校验存储在 App Group 容器中的共享客户端配置，并通过 `NETunnelProviderManager` 启动 NetworkExtension 分组隧道扩展。扩展加载同一配置，运行共享的 `L3QuicTunClient`（TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q 准入），并把 `NEPacketTunnelFlow` 桥接给它。应用与扩展链接静态构建的 MsQuic 2.6.5 OpenSSL 归档；模拟器产物未签名，设备构建需要你自己的 Apple 签名。
+iOS 客户端是 **QUIC-L3/1** 分组隧道客户端。包含它的应用负责校验存储在 App Group 容器中的共享客户端配置，并通过 `NETunnelProviderManager` 启动 NetworkExtension 分组隧道扩展。扩展加载同一配置，运行共享的 `L3QuicTunClient`（TLS 1.3、标准 ALPN `h3`、TS1Q 准入），并把 `NEPacketTunnelFlow` 桥接给它。应用与扩展链接静态构建的 MsQuic 2.6.5 OpenSSL 归档；模拟器产物未签名，设备构建需要你自己的 Apple 签名。
 
 ## 要求与构建
 

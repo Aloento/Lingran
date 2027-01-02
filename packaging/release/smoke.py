@@ -946,7 +946,7 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
                                       "ServerHost serve", 30)
         check("carrier: StreamCoreV1" in server_text, "ServerHost did not report the StreamCoreV1 carrier")
         check("profile: streamCoreV1" in server_text, "ServerHost did not report profile: streamCoreV1")
-        check("alpn=ts1-streamcore/1" in server_text, "ServerHost did not report the ts1-streamcore/1 ALPN")
+        check("alpn=h3" in server_text, "ServerHost did not report the h3 ALPN")
         check("tls=TLS 1.3" in server_text, "ServerHost did not report TLS 1.3 for StreamCoreV1")
         quic_port = parse_streamcore_port(server_text)
         client_config["nodes"][0]["endpoint"] = f"https://127.0.0.1:{quic_port}/"

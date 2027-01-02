@@ -22,7 +22,7 @@ public enum QuicStreamProfile
     /// <summary>
     /// Default StreamCoreV1 UDP carrier: one independent StreamCore transport session per
     /// proxied TCP flow, carrying TLS 1.3 inside the StreamCore byte stream (ALPN
-    /// <c>ts1-streamcore/1</c>, TS1Q admission inside TLS; no mux, no HTTP/3 cover, and no QUIC
+    /// <c>h3</c>, TS1Q admission inside TLS; no mux, no HTTP/3 cover, and no QUIC
     /// UDP exit or DATAGRAM). With <see cref="TcpFallbackEnabled"/> a T1/TLS-TCP fallback listener
     /// shares the same bind IP, numeric port, certificate, token store and allowlist.
     /// </summary>
@@ -30,7 +30,7 @@ public enum QuicStreamProfile
 
     /// <summary>
     /// Explicit T1 carrier profile: standard platform TLS 1.3 over a real TCP connection
-    /// (ALPN <c>ts1-tls-tcp/1</c>) carrying TS1Q admission and length-framed, credit-windowed
+    /// (standard ALPN <c>h2</c>) carrying TS1Q admission and length-framed, credit-windowed
     /// multiplexed TCP exit flows. TCP only; UDP exits are fail-closed.
     /// </summary>
     TlsTcpV1 = 3,

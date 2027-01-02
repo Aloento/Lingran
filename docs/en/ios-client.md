@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/ios-client.md) · [Documentation index](index.md)
 
-The iOS client is a **QUIC-L3/1** packet-tunnel client. The containing app validates a shared client configuration stored in an App Group container and starts a NetworkExtension packet-tunnel extension through `NETunnelProviderManager`. The extension loads the same configuration, runs the shared `L3QuicTunClient` (TLS 1.3, ALPN `ts1-quic-l3/1`, TS1Q admission) and bridges `NEPacketTunnelFlow` to it. The app and extension link a statically built MsQuic 2.6.5 OpenSSL archive; the simulator artifact is unsigned and a device build requires your own Apple signing.
+The iOS client is a **QUIC-L3/1** packet-tunnel client. The containing app validates a shared client configuration stored in an App Group container and starts a NetworkExtension packet-tunnel extension through `NETunnelProviderManager`. The extension loads the same configuration, runs the shared `L3QuicTunClient` (TLS 1.3, standard ALPN `h3`, TS1Q admission) and bridges `NEPacketTunnelFlow` to it. The app and extension link a statically built MsQuic 2.6.5 OpenSSL archive; the simulator artifact is unsigned and a device build requires your own Apple signing.
 
 ## Requirements and build
 

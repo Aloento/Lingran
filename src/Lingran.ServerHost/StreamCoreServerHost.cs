@@ -174,7 +174,7 @@ internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
 
 /// <summary>
 /// Host composition of <see cref="ServerHostType"/> with a shared-UDP StreamCoreV1 TCP-exit listener
-/// (ALPN <c>ts1-streamcore/1</c>, TLS 1.3 with TS1Q admission inside TLS). The listener is separate
+/// (standard ALPN <c>h3</c>, TLS 1.3 with TS1Q admission inside TLS). The listener is separate
 /// from the cover HTTPS endpoint and starts only when this wrapper is constructed. Each admitted
 /// StreamCore session maps to one proxied TCP flow using the existing TcpExit protocol, bearer
 /// authentication, destination allow-list and TCP connector.

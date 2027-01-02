@@ -9,7 +9,7 @@ namespace Lingran.TlsTcp.Portable;
 /// <summary>
 /// T1 TLS backend over the pure-C# portable TLS 1.3 implementation (<see cref="PortableTls13"/>).
 /// Used on platforms whose native TLS stack cannot negotiate TLS 1.3 (for example Windows 10 Schannel);
-/// both peers still speak standard TLS 1.3 with ALPN <c>ts1-tls-tcp/1</c>. The returned stream owns the
+/// both peers still speak standard TLS 1.3 with the standard HTTPS ALPN <c>h2</c>. The returned stream owns the
 /// transport (LeaveTransportOpen=false). Portable handshakes use their bounded default 10 s deadline and
 /// are canceled by the caller token from T1.
 /// </summary>

@@ -8,17 +8,17 @@ Lingran 只有一个默认 UDP 载体 **StreamCoreV1** 和一个 TCP 回退 **T1
 
 | 模式 / profile | ALPN | 传输 | 出口 | 可用性 |
 | :--- | :--- | :--- | :--- | :--- |
-| **StreamCoreV1**（`streamCoreV1`，默认） | `ts1-streamcore/1` | UDP + TLS 1.3，每个 TCP 流一个会话 | 仅 TCP | 默认 UDP 载体；默认启用同端口 T1 回退 |
-| **T1/TLS-TCP**（`tlsTcpV1` 或默认回退） | `ts1-tls-tcp/1` | 真实 TCP + TLS 1.3 多路复用 | 仅 TCP | 自动回退与直接纯 TCP 选项 |
+| **StreamCoreV1**（`streamCoreV1`，默认） | `h3` | UDP + TLS 1.3，每个 TCP 流一个会话 | 仅 TCP | 默认 UDP 载体；默认启用同端口 T1 回退 |
+| **T1/TLS-TCP**（`tlsTcpV1` 或默认回退） | `h2` | 真实 TCP + TLS 1.3 多路复用 | 仅 TCP | 自动回退与直接纯 TCP 选项 |
 | **HTTP/3 cover**（`http3Exit`） | `h3` 配合 cover 监听器 | UDP HTTP/3 加 TCP HTTP/1.1+HTTP/2 cover | 仅 TCP | 两端显式 opt-in |
 | **FastTCP raw**（`quicStream.fastTcpRaw`） | raw FastTCP 载体内的 TLS 1.3 + TS1Q | 基于 Linux TUN 或 WinDivert 的原始 IP 包，加 Kestrel bootstrap/cover | 仅 TCP | 显式 opt-in，默认关闭 |
-| **QUIC-L3/1**（`l3` 配置段） | `ts1-quic-l3/1` | 基于 TUN 的 QUIC DATAGRAM | IPv4/IPv6 原始 IP | CLI 与 ServerHost 显式 opt-in |
+| **QUIC-L3/1**（`l3` 配置段） | `h3` | 基于 TUN 的 QUIC DATAGRAM | IPv4/IPv6 原始 IP | CLI 与 ServerHost 显式 opt-in |
 
 ## StreamCoreV1 与 T1 回退
 
 客户端与服务端的 `quicStream.profile` 默认都是 `streamCoreV1`；在 `streamCoreV1` 下省略或为 null 的 `tcpFallback` 表示 `true`。服务端为 StreamCoreV1 绑定共享 UDP 监听器，并在启用回退时，在**同一绑定 IP 与数值端口**上启动 T1 TLS 监听器。因此 TCP 与 UDP 共存于该端口；公开 HTTPS cover 监听器仍需使用自己的端口，详见[服务器配置](server.md)。
 
-StreamCoreV1 使用 TLS 1.3 与强制 ALPN `ts1-streamcore/1`，在 TLS 内执行 TS1Q bearer 准入，按远端端点与会话 ID 严格解复用，带 StreamCore cookie 握手，每个 TCP 出口流对应一个 TLS/StreamCore 会话。出口随后执行数值允许列表与 TcpExit 连接器。TLS 后端可选 `auto`（默认）、`platform` 或 `portable`；只有 `streamCoreV1` 接受非 auto 设置。调用方必须提供 PEM 信任根，证书主机名校验严格。不支持 0-RTT、DATAGRAM 出口、UDP 出口或 StreamCore 流内多路复用。
+StreamCoreV1 使用 TLS 1.3 与标准 ALPN `h3`，在 TLS 内执行 TS1Q bearer 准入，按远端端点与会话 ID 严格解复用，带 StreamCore cookie 握手，每个 TCP 出口流对应一个 TLS/StreamCore 会话。出口随后执行数值允许列表与 TcpExit 连接器。TLS 后端可选 `auto`（默认）、`platform` 或 `portable`；只有 `streamCoreV1` 接受非 auto 设置。调用方必须提供 PEM 信任根，证书主机名校验严格。不支持 0-RTT、DATAGRAM 出口、UDP 出口或 StreamCore 流内多路复用。
 
 默认协商 wire v3：会话先通过 v2 帧宣告 v3 能力，双方都宣告后发送方向切换到带 8 字节派生会话标签的 27 字节紧凑头；仅支持 v2 的对端保留 40 字节头。`ProtocolConfig.SymbolBytes` 默认 1412，共享批量接收（`EnableSharedBatchReceive`）默认启用。
 
@@ -28,7 +28,7 @@ StreamCoreV1 通过 `--streamcore-rate-control`（或配置）提供 `fate`（�
 
 ## TLS 1.3 与 T1/TLS-TCP
 
-T1 是在真实 TCP 连接上使用 TLS 1.3 的载体，强制 ALPN `ts1-tls-tcp/1`，并在 TLS 内执行 TS1Q bearer 准入。它以 10 字节帧、最大 64 KiB 数据帧、按流信用窗口（默认 4 MiB）、半关闭支持与内核 TCP 拥塞控制来多路复用 TCP 出口流。`tlsTcpV1` 直接选择 T1；`tcpFallback=false` 禁用自动回退监听器。
+T1 是在真实 TCP 连接上使用 TLS 1.3 的载体，强制使用标准 HTTPS ALPN `h2`，并在 TLS 内执行 TS1Q bearer 准入。它以 10 字节帧、最大 64 KiB 数据帧、按流信用窗口（默认 4 MiB）、半关闭支持与内核 TCP 拥塞控制来多路复用 TCP 出口流。`tlsTcpV1` 直接选择 T1；`tcpFallback=false` 禁用自动回退监听器。
 
 `Lingran.TlsPortable` 是在平台 TLS 1.3 不可用时便携与 Desktop 路径使用的纯 C# TLS 1.3 流后端。它支持 AES-GCM 与 ChaCha20-Poly1305，强制精确 ALPN，仅接受显式自定义信任根，不支持 0-RTT、PSK、ticket、会话恢复、客户端证书、CRL、OCSP 或 CT。服务端私钥必须可导出。它的吞吐可能低于原生 TLS，CPU 占用可能更高。
 
@@ -44,7 +44,11 @@ FastTCP 需要 Linux TUN 与 CAP_NET_ADMIN，或 Windows 上操作者提供的 W
 
 ## QUIC-L3/1 原始 IP 隧道
 
-QUIC-L3/1 独立于 `quicStream`：配置 `l3` 段并通过 `--l3 --l3-state-dir` 运行。它使用 ALPN `ts1-quic-l3/1`、严格的 TLS 1.3 MsQuic 会话、TS1Q 准入、动态租约、TUN 捕获以及内核处理的转发/NAT/ICMP。客户端支持 Linux、Windows 与 macOS；网关支持 Linux、macOS 14+ 与 Windows（WinDivert Model R2）。见 [L3 宿主](l3-host.md)。
+QUIC-L3/1 独立于 `quicStream`：配置 `l3` 段并通过 `--l3 --l3-state-dir` 运行。它使用标准 ALPN `h3`、严格的 TLS 1.3 MsQuic 会话、TS1Q 准入、动态租约、TUN 捕获以及内核处理的转发/NAT/ICMP。客户端支持 Linux、Windows 与 macOS；网关支持 Linux、macOS 14+ 与 Windows（WinDivert Model R2）。见 [L3 宿主](l3-host.md)。
+
+## ALPN 与主动探测
+
+TLS-TCP（包括 StreamCore 回退）宣告并要求标准 HTTPS ALPN `h2`；UDP 上的 StreamCore 与 QUIC-L3 宣告并要求标准 HTTP/3 ALPN `h3`。服务端只接受这些值，因此仍提供旧项目专用 ALPN 的对端会在 TLS 握手阶段失败。标准 ALPN 并不等于完整伪装：StreamCore 与 TLS-TCP 仍使用独立端口而非公开 HTTPS cover 监听器，TLS 握手在 TS1Q bearer 准入之前完成，TCP 监听器不实现 HTTP/2，StreamCore 是承载 TLS 的 UDP 载体而非 QUIC，QUIC-L3 承载原始 IP 而非 HTTP/3 请求。针对这些独立端口的主动探测仍可区分该服务。
 
 ## 传输限制
 

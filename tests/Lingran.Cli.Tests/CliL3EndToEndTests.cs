@@ -247,7 +247,7 @@ public sealed class CliL3EndToEndTests
         Assert.True(tunnelPort is >= 1 and <= 65535);
         Assert.Contains("serve: listening", serverOutput.Text, StringComparison.Ordinal);
         Assert.Contains("carrier: QUIC-L3/1", serverOutput.Text, StringComparison.Ordinal);
-        Assert.Contains("alpn=ts1-quic-l3/1", serverOutput.Text, StringComparison.Ordinal);
+        Assert.Contains("alpn=h3", serverOutput.Text, StringComparison.Ordinal);
         Assert.NotNull(gatewayOptions);
         Assert.NotNull(gatewayBackend);
         Assert.Equal(1, gatewayBackend!.StartCount);
@@ -311,7 +311,7 @@ public sealed class CliL3EndToEndTests
         Assert.Equal("tsl3c0", host.InterfaceName);
         Assert.Contains("carrier: QUIC-L3/1", clientOutput.Text, StringComparison.Ordinal);
         Assert.Contains("run: starting", clientOutput.Text, StringComparison.Ordinal);
-        Assert.Contains("alpn=ts1-quic-l3/1", clientOutput.Text, StringComparison.Ordinal);
+        Assert.Contains("alpn=h3", clientOutput.Text, StringComparison.Ordinal);
         Assert.Contains("capture=split routes=1", clientOutput.Text, StringComparison.Ordinal);
         Assert.Contains("mtu=1500", clientOutput.Text, StringComparison.Ordinal);
         Assert.DoesNotContain(token, clientOutput.Text + clientError.Text, StringComparison.Ordinal);

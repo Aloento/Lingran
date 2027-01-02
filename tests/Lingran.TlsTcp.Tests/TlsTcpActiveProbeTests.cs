@@ -114,8 +114,10 @@ public sealed class TlsTcpActiveProbeTests
         Assert.Equal(0, server.Connector.Calls);
     }
 
-    [Fact]
-    public async Task TLS13_client_offering_a_different_ALPN_is_rejected_before_T1_admission()
+    [Theory]
+    [InlineData("http/1.1")]
+    [InlineData("ts1-tls-tcp/1")]
+    public async Task TLS13_client_offering_a_different_ALPN_is_rejected_before_T1_admission(string offeredAlpn)
     {
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PortableTlsTcpStreamFactory.Instance);
@@ -123,7 +125,7 @@ public sealed class TlsTcpActiveProbeTests
         using TcpClient tcp = await ConnectTcpAsync(server.EndPoint, timeout.Token);
         Exception? error = await Record.ExceptionAsync(async () =>
         {
-            await using Stream tls = await ConnectTlsAsync(tcp, cert, timeout.Token, alpn: "http/1.1");
+            await using Stream tls = await ConnectTlsAsync(tcp, cert, timeout.Token, alpn: offeredAlpn);
         });
         Assert.NotNull(error);
         Assert.True(await T1TestData.WaitUntilAsync(() => server.Server.GetStats().HandshakeFailures >= 1, TimeSpan.FromSeconds(5)));
@@ -131,6 +133,42 @@ public sealed class TlsTcpActiveProbeTests
         Assert.Equal(0, stats.AcceptedSessions);
         Assert.Equal(0, stats.AdmissionFailures);
         Assert.Equal(0, server.Connector.Calls);
+    }
+
+    [Fact]
+    public async Task Default_TLS13_client_offers_and_negotiates_standard_h2_alpn_without_ts1_tokens()
+    {
+        Assert.Equal("h2", TlsTcpProtocol.Alpn);
+        Assert.DoesNotContain("ts1-", TlsTcpProtocol.Alpn, StringComparison.Ordinal);
+        using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
+        ITlsTcpStreamFactory factory = T1TestData.RealStreamFactory;
+        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, factory);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using TcpClient tcp = await ConnectTcpAsync(server.EndPoint, timeout.Token);
+        var recording = new RecordingClientStream(tcp.GetStream());
+        Stream tls = await factory.AuthenticateAsClientAsync(recording, new TlsTcpClientAuthenticationOptions
+        {
+            TargetHost = "localhost",
+            TrustRoots = [cert.Root],
+        }, timeout.Token);
+        try
+        {
+            string negotiated = tls switch
+            {
+                SslStream ssl => ssl.NegotiatedApplicationProtocol.ToString(),
+                PortableTls13Stream portable => portable.NegotiatedApplicationProtocol,
+                _ => throw new InvalidOperationException("Unexpected TLS stream type " + tls.GetType().Name + "."),
+            };
+            Assert.Equal("h2", negotiated);
+            Assert.DoesNotContain("ts1-", negotiated, StringComparison.Ordinal);
+            string[] offered = ClientHelloAlpnReader.Read(recording.RecordedBytes);
+            Assert.Equal(new[] { "h2" }, offered);
+            Assert.DoesNotContain(offered, static protocol => protocol.StartsWith("ts1-", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await tls.DisposeAsync();
+        }
     }
 
     [Fact]

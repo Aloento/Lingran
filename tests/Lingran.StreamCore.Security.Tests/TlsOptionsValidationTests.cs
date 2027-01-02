@@ -19,8 +19,9 @@ public sealed class TlsOptionsValidationTests
     [Fact]
     public void Protocol_constants_fix_ALPN_and_TLS_version()
     {
-        Assert.Equal("ts1-streamcore/1", StreamCoreTlsProtocol.AlpnText);
+        Assert.Equal("h3", StreamCoreTlsProtocol.AlpnText);
         Assert.Equal(StreamCoreTlsProtocol.AlpnText, StreamCoreTlsProtocol.Alpn.ToString());
+        Assert.DoesNotContain("ts1-", StreamCoreTlsProtocol.AlpnText, StringComparison.Ordinal);
         Assert.Equal(System.Security.Authentication.SslProtocols.Tls13, StreamCoreTlsProtocol.RequiredTlsProtocol);
         Assert.Equal("1.3.6.1.5.5.7.3.1", StreamCoreTlsProtocol.ServerAuthOid);
     }

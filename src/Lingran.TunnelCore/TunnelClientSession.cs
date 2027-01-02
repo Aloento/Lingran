@@ -80,7 +80,7 @@ public sealed class TunnelClientSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// Wraps one already authenticated StreamCore TLS session (TLS 1.3 with ts1-streamcore/1, TS1Q admission and
+    /// Wraps one already authenticated StreamCore TLS session (TLS 1.3 with ALPN h3, TS1Q admission and
     /// REPORT authentication) in a shared multi-flow tunnel client session. Ownership of <paramref name="tlsSession"/>
     /// transfers to the returned session: disposing it disposes the TLS session, its StreamCore duplex session and
     /// the underlying transport. No TLS, admission, FEC, pacing or congestion-control handshake is run again.

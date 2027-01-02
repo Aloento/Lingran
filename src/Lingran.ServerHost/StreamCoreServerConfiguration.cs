@@ -47,7 +47,7 @@ internal sealed record StreamCoreConfiguredSettings(
 internal static class StreamCoreServerConfiguration
 {
     internal const string CarrierName = "StreamCoreV1";
-    internal const string AlpnText = "ts1-streamcore/1";
+    internal const string AlpnText = StreamCoreTlsProtocol.AlpnText;
     internal const int MaxSessions = 1024;
 
     internal static async Task<StreamCoreConfiguredSettings> CreateAsync(

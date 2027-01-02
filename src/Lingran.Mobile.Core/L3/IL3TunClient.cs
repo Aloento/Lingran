@@ -23,7 +23,7 @@ public enum L3TunClientState
 public sealed record L3TunClientStatus(L3TunClientState State, string Message);
 
 /// <summary>
-/// Shared seam between platform VPN services and the ts1-quic-l3/1 QUIC client. The
+/// Shared seam between platform VPN services and the QUIC-L3 (standard ALPN h3) QUIC client. The
 /// <see cref="L3QuicTunClient"/> adapter owns the real <c>L3QuicClientSession</c> and calls
 /// <c>establishTun</c> from the session's <c>beforeConfirm</c> hook: after OFFER validation while
 /// the lease is still Reserved and before CONFIRM/ACTIVE. The platform callback builds its OS

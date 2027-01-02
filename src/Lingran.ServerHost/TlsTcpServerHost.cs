@@ -126,7 +126,7 @@ internal sealed class TlsTcpCoverCertificateSource : IAsyncDisposable
 
 /// <summary>
 /// Explicit opt-in host composition of the real cover <see cref="ServerHostType"/> with a real TCP listener
-/// carrying TLS 1.3 T1 flows (ALPN ts1-tls-tcp/1, TS1Q inside TLS). The listener is separate from the cover
+/// carrying TLS 1.3 T1 flows (standard ALPN h2, TS1Q inside TLS). The listener is separate from the cover
 /// HTTPS endpoint: no HTTP/3 cover, no QUIC, no UDP exit, no DATAGRAM, no FEC. Each admitted TLS session
 /// multiplexes TCP exit flows mapped to existing bearer authentication, destination allow-list and TCP connector.
 /// T1 carries TCP exit flows only. The ordinary server host never starts this listener implicitly.

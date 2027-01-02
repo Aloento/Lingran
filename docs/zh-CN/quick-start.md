@@ -101,7 +101,7 @@ $env:LINGRAN_EDGE_A_TOKEN = '<paste-token>'
 .\server\Lingran.ServerHost.exe serve --config C:\ProgramData\Lingran\server.json --allow-external-certificate-files
 ```
 
-`token issue` 在需要时创建存储目录，打印凭据描述符，并只显示一次明文令牌；之后无法从存储中恢复。明文只放在客户端环境变量（或密钥管理器）中，绝不写入 JSON。`manualPem` 与 `manualPfx` 需要 `--allow-external-certificate-files`。`check-config` 的预期输出包含 `check-config: accepted`、`carrier: StreamCoreV1`、`0.0.0.0:443` 的 cover 监听器行，以及 StreamCoreV1 配置（`profile: streamCoreV1`、ALPN `ts1-streamcore/1`、TLS 1.3、启用回退）。私有证书链不受信任的警告是预期行为。`serve` 打印 `serve: listening ...` 并保持前台运行，直到 Ctrl+C。
+`token issue` 在需要时创建存储目录，打印凭据描述符，并只显示一次明文令牌；之后无法从存储中恢复。明文只放在客户端环境变量（或密钥管理器）中，绝不写入 JSON。`manualPem` 与 `manualPfx` 需要 `--allow-external-certificate-files`。`check-config` 的预期输出包含 `check-config: accepted`、`carrier: StreamCoreV1`、`0.0.0.0:443` 的 cover 监听器行，以及 StreamCoreV1 配置（`profile: streamCoreV1`、标准 ALPN `h3`、TLS 1.3、启用回退）。私有证书链不受信任的警告是预期行为。`serve` 打印 `serve: listening ...` 并保持前台运行，直到 Ctrl+C。
 
 > 如果 `check-config` 报告 `config.path_not_absolute`，修复 `server.json` 中的三个路径。如果报告 `host.quic_stream_credential_store_unavailable`，先签发令牌，并确保 `tokenStoreDirectory` 指向同一个绝对存储目录。权限失败时重新检查证书/私钥 ACL 或模式。见[故障排查](troubleshooting.md)。
 

@@ -10,7 +10,7 @@ namespace Lingran.TlsTcp;
 
 /// <summary>
 /// Opt-in native OpenSSL 3 backend for T1 (LINGRAN_T1_TLS_BACKEND=openssl). It performs a standard TLS 1.3
-/// handshake with ALPN ts1-tls-tcp/1 through the system libssl/libcrypto and can hand the record layer to the
+/// handshake with the standard HTTPS ALPN h2 through the system libssl/libcrypto and can hand the record layer to the
 /// Linux kernel TLS ULP (LINGRAN_T1_KTLS=1, OpenSSL SSL_OP_ENABLE_KTLS). No early data / 0-RTT API is ever
 /// called, session tickets and renegotiation are disabled, and the presented certificate chain is validated
 /// by the same T1 explicit-root validator before any application byte is accepted or returned.
@@ -478,11 +478,11 @@ internal sealed class NativeOpenSslTlsStream : Stream
     {
         NativeOpenSsl.SSL_get0_alpn_selected(ssl, out IntPtr data, out uint length);
         if (length != (uint)NativeOpenSsl.AlpnExpected.Length || data == IntPtr.Zero)
-            throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "The T1 TLS peer did not negotiate ALPN ts1-tls-tcp/1.");
+            throw new TlsTcpAuthenticationException("tls.alpn_mismatch", $"The TLS-TCP peer did not negotiate ALPN {TlsTcpProtocol.Alpn}.");
         byte[] selected = new byte[length];
         Marshal.Copy(data, selected, 0, (int)length);
         if (!selected.AsSpan().SequenceEqual(NativeOpenSsl.AlpnExpected))
-            throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "The T1 TLS peer did not negotiate ALPN ts1-tls-tcp/1.");
+            throw new TlsTcpAuthenticationException("tls.alpn_mismatch", $"The TLS-TCP peer did not negotiate ALPN {TlsTcpProtocol.Alpn}.");
     }
 
     private static void VerifyPeerCertificate(IntPtr ssl, TlsTcpClientAuthenticationOptions options)
