@@ -296,6 +296,7 @@ public sealed class TunnelCoreSessionTests
         };
         var stats = new StreamCoreSessionStats { ControlDeliveredMaxMbps = 1.0, ControlMinSrttMs = 5.0 };
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         byte[] payload = new byte[96 * 1024 + 17];
         for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((i * 13 + 5) & 0xff);
         byte[] received = new byte[payload.Length];
@@ -311,6 +312,9 @@ public sealed class TunnelCoreSessionTests
                     if (read == 0) break;
                     offset += read;
                 }
+                // Hold the server backend open until the client has completed its write half; otherwise the
+                // server can tear the flow down at EOF and race the client's CompleteWritesAsync.
+                await finish.Task.WaitAsync(ct).ConfigureAwait(false);
                 receivedCount = offset;
             })), null, null, () => stats);
         await using var client = new TunnelFlowMuxConnection(b, true, options, null, null, null, () => stats);
@@ -330,6 +334,7 @@ public sealed class TunnelCoreSessionTests
         Assert.False(write.IsCompleted);
         gate.TrySetResult();
         await write.WaitAsync(timeout.Token);
+        finish.TrySetResult();
         await WaitUntilAsync(() => receivedCount == payload.Length, TimeSpan.FromSeconds(10));
         Assert.Equal(payload.Length, receivedCount);
         Assert.Equal(payload, received);
