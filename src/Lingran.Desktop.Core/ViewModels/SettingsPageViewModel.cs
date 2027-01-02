@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
 using Lingran.Desktop.Core.Infrastructure;
 using Lingran.Desktop.Core.Localization;
 using Lingran.Desktop.Core.Presentation;
@@ -45,6 +47,14 @@ public sealed class SettingsPageViewModel : PageViewModel
     private string _secretFileRoot = string.Empty;
     private string _ruleSetStorePath = string.Empty;
     private string _invalidOptionsKey = string.Empty;
+    private CarrierDocumentState? _carrierState;
+    private CarrierDocumentError _carrierError = CarrierDocumentError.Empty;
+    private IReadOnlyList<CarrierOption> _carrierProfileOptions = Array.Empty<CarrierOption>();
+    private IReadOnlyList<CarrierOption> _carrierTlsBackendOptions = Array.Empty<CarrierOption>();
+    private IReadOnlyList<CarrierOption> _carrierLookProfileOptions = Array.Empty<CarrierOption>();
+    private IReadOnlyList<CarrierOption> _carrierTcpFallbackOptions = Array.Empty<CarrierOption>();
+    private IReadOnlyList<CarrierOption> _carrierFastTcpModeOptions = Array.Empty<CarrierOption>();
+    private IReadOnlyList<CarrierOption> _carrierRawProtocolOptions = Array.Empty<CarrierOption>();
 
     /// <summary>Creates the settings page.</summary>
     public SettingsPageViewModel(
@@ -71,7 +81,10 @@ public sealed class SettingsPageViewModel : PageViewModel
         };
         ValidateCommand = new RelayCommand(Validate);
         ClearCommand = new RelayCommand(Clear);
+        RemoveFastTcpRawCommand = new RelayCommand(() => IsFastTcpRawConfigured = false);
         LoadIntoRuntimeCommand = new AsyncRelayCommand(LoadIntoRuntimeAsync, () => CanLoadIntoRuntime);
+        RebuildCarrierOptions();
+        RefreshCarrierEditor();
         if (_runtime is not null)
         {
             _runtime.PropertyChanged += (_, _) => OnRuntimeStateChanged();
@@ -86,6 +99,9 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Loads the current validated document into the real desktop runtime.</summary>
     public AsyncRelayCommand LoadIntoRuntimeCommand { get; }
+
+    /// <summary>Removes the raw FastTCP block and any fastTcpFallback value from the document.</summary>
+    public RelayCommand RemoveFastTcpRawCommand { get; }
 
     /// <summary>Whether this view is connected to a shared runtime session.</summary>
     public bool HasRuntime => _runtime is not null;
@@ -159,6 +175,535 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Label for the configuration held by the runtime.</summary>
     public string RuntimeConfigurationLabel => Text["runtime.config.label"];
+
+    /// <summary>Full configured carrier plan loaded in the runtime, when available.</summary>
+    public string RuntimeCarrierPlanText => _runtime?.CarrierPlanText ?? string.Empty;
+
+    /// <summary>Whether the runtime exposes a configured carrier plan.</summary>
+    public bool HasRuntimeCarrierPlan => _runtime?.HasConfiguredCarrier ?? false;
+
+    /// <summary>Label for the configured carrier plan.</summary>
+    public string RuntimeCarrierLabel => Text["carrier.plan.configuredLabel"];
+
+    /// <summary>Label for the carrier observed by the runtime.</summary>
+    public string RuntimeCarrierActiveLabel => Text["dashboard.metrics.carrier"];
+
+    /// <summary>Active carrier from the runtime snapshot, or a neutral dash.</summary>
+    public string RuntimeCarrierActiveText => _runtime?.CarrierText ?? "—";
+
+    /// <summary>Label for the primary-versus-fallback tier state.</summary>
+    public string RuntimeCarrierFallbackLabel => Text["carrier.fallback.stateLabel"];
+
+    /// <summary>Whether the connected carrier is the primary path, a fallback tier or unverified.</summary>
+    public string RuntimeCarrierFallbackText => _runtime?.FallbackStateText ?? Text["carrier.active.awaiting"];
+
+    // ---- Structured carrier editor (document-bound, non-secret) ----
+
+    /// <summary>Whether the editor text parses far enough to show the structured quicStream editor.</summary>
+    public bool HasCarrierEditor => _carrierState is not null;
+
+    /// <summary>Whether the structured editor is replaced by a syntax or shape hint.</summary>
+    public bool ShowCarrierEditorUnavailable => !HasCarrierEditor;
+
+    /// <summary>Localized explanation for why the structured editor is unavailable.</summary>
+    public string CarrierEditorUnavailableText => _carrierError switch
+    {
+        CarrierDocumentError.Empty => Text["settings.carrier.unavailable.empty"],
+        CarrierDocumentError.InvalidJson => Text["settings.carrier.unavailable.json"],
+        CarrierDocumentError.NotObject or CarrierDocumentError.InvalidShape => Text["settings.carrier.unavailable.shape"],
+        _ => string.Empty,
+    };
+
+    /// <summary>Heading of the carrier editor card.</summary>
+    public string CarrierTitle => Text["settings.carrier.title"];
+
+    /// <summary>Explains that structured edits rewrite only quicStream inside the JSON editor text.</summary>
+    public string CarrierNote => Text["settings.carrier.note"];
+
+    /// <summary>States the opt-in and default boundaries of the carrier editor.</summary>
+    public string CarrierBoundary => Text["settings.carrier.boundary"];
+
+    /// <summary>Heading of the profile and TLS section.</summary>
+    public string CarrierBasicsTitle => Text["settings.carrier.section.basics"];
+
+    /// <summary>Heading of the fallback and FastTCP section.</summary>
+    public string CarrierFallbackTitle => Text["settings.carrier.section.fallback"];
+
+    /// <summary>Heading of the raw FastTCP settings section.</summary>
+    public string CarrierRawTitle => Text["settings.carrier.section.raw"];
+
+    /// <summary>Label of the carrier profile selector.</summary>
+    public string CarrierProfileLabel => Text["settings.carrier.profile.label"];
+
+    /// <summary>Help text of the carrier profile selector.</summary>
+    public string CarrierProfileHelp => Text["settings.carrier.profile.help"];
+
+    /// <summary>Label of the StreamCoreV1 TLS backend selector.</summary>
+    public string CarrierTlsBackendLabel => Text["settings.carrier.tlsBackend.label"];
+
+    /// <summary>Help text of the TLS backend selector.</summary>
+    public string CarrierTlsBackendHelp => Text["settings.carrier.tlsBackend.help"];
+
+    /// <summary>Label of the HTTP/3 look profile selector.</summary>
+    public string CarrierLookProfileLabel => Text["settings.carrier.lookProfile.label"];
+
+    /// <summary>Help text of the look profile selector.</summary>
+    public string CarrierLookProfileHelp => Text["settings.carrier.lookProfile.help"];
+
+    /// <summary>Label of the T1/TLS-TCP flow window field.</summary>
+    public string CarrierWindowLabel => Text["settings.carrier.window.label"];
+
+    /// <summary>Help text of the T1/TLS-TCP flow window field.</summary>
+    public string CarrierWindowHelp => Text["settings.carrier.window.help"];
+
+    /// <summary>Label of the tcpFallback selector.</summary>
+    public string CarrierTcpFallbackLabel => Text["settings.carrier.tcpFallback.label"];
+
+    /// <summary>Help text of the tcpFallback selector.</summary>
+    public string CarrierTcpFallbackHelp => Text["settings.carrier.tcpFallback.help"];
+
+    /// <summary>Label of the raw FastTCP enable switch.</summary>
+    public string CarrierRawEnableLabel => Text["settings.carrier.rawEnable.label"];
+
+    /// <summary>Help text of the raw FastTCP enable switch.</summary>
+    public string CarrierRawEnableHelp => Text["settings.carrier.rawEnable.help"];
+
+    /// <summary>On-state text of the raw FastTCP enable switch.</summary>
+    public string CarrierRawOnText => Text["common.enabled"];
+
+    /// <summary>Off-state text of the raw FastTCP enable switch.</summary>
+    public string CarrierRawOffText => Text["common.disabled"];
+
+    /// <summary>Label of the FastTCP mode selector.</summary>
+    public string CarrierFastTcpModeLabel => Text["settings.carrier.fastTcpMode.label"];
+
+    /// <summary>Help text of the FastTCP mode selector.</summary>
+    public string CarrierFastTcpModeHelp => Text["settings.carrier.fastTcpMode.help"];
+
+    /// <summary>Label of the admission-key environment variable name field.</summary>
+    public string CarrierAdmissionLabel => Text["settings.carrier.admission.label"];
+
+    /// <summary>Help text of the admission-key environment variable name field.</summary>
+    public string CarrierAdmissionHelp => Text["settings.carrier.admission.help"];
+
+    /// <summary>Always-visible note about admission key handling.</summary>
+    public string CarrierAdmissionNote => Text["settings.carrier.admissionNote"];
+
+    /// <summary>Label of the raw protocol profile selector.</summary>
+    public string CarrierRawProtocolLabel => Text["settings.carrier.raw.protocol.label"];
+
+    /// <summary>Help text of the raw protocol profile selector.</summary>
+    public string CarrierRawProtocolHelp => Text["settings.carrier.raw.protocol.help"];
+
+    /// <summary>Label of the cover base URI field.</summary>
+    public string CarrierCoverBaseUriLabel => Text["settings.carrier.raw.coverBaseUri.label"];
+
+    /// <summary>Help text of the cover base URI field.</summary>
+    public string CarrierCoverBaseUriHelp => Text["settings.carrier.raw.coverBaseUri.help"];
+
+    /// <summary>Label of the local address field.</summary>
+    public string CarrierLocalAddressLabel => Text["settings.carrier.raw.localAddress.label"];
+
+    /// <summary>Help text of the local address field.</summary>
+    public string CarrierLocalAddressHelp => Text["settings.carrier.raw.localAddress.help"];
+
+    /// <summary>Label of the server address field.</summary>
+    public string CarrierServerAddressLabel => Text["settings.carrier.raw.serverAddress.label"];
+
+    /// <summary>Help text of the server address field.</summary>
+    public string CarrierServerAddressHelp => Text["settings.carrier.raw.serverAddress.help"];
+
+    /// <summary>Label of the raw server port field.</summary>
+    public string CarrierServerPortLabel => Text["settings.carrier.raw.serverPort.label"];
+
+    /// <summary>Help text of the raw server port field.</summary>
+    public string CarrierServerPortHelp => Text["settings.carrier.raw.serverPort.help"];
+
+    /// <summary>Label of the bootstrap path field.</summary>
+    public string CarrierBootstrapPathLabel => Text["settings.carrier.raw.bootstrapPath.label"];
+
+    /// <summary>Help text of the bootstrap path field.</summary>
+    public string CarrierBootstrapPathHelp => Text["settings.carrier.raw.bootstrapPath.help"];
+
+    /// <summary>Label of the Linux TUN interface field.</summary>
+    public string CarrierLinuxTunLabel => Text["settings.carrier.raw.linuxTunInterface.label"];
+
+    /// <summary>Help text of the Linux TUN interface field.</summary>
+    public string CarrierLinuxTunHelp => Text["settings.carrier.raw.linuxTunInterface.help"];
+
+    /// <summary>Label of the WinDivert DLL path field.</summary>
+    public string CarrierWinDivertDllLabel => Text["settings.carrier.raw.winDivertDllPath.label"];
+
+    /// <summary>Help text of the WinDivert DLL path field.</summary>
+    public string CarrierWinDivertDllHelp => Text["settings.carrier.raw.winDivertDllPath.help"];
+
+    /// <summary>Label of the WinDivert filter field.</summary>
+    public string CarrierWinDivertFilterLabel => Text["settings.carrier.raw.winDivertFilter.label"];
+
+    /// <summary>Help text of the WinDivert filter field.</summary>
+    public string CarrierWinDivertFilterHelp => Text["settings.carrier.raw.winDivertFilter.help"];
+
+    /// <summary>Label of the official WinDivert supply validation switch.</summary>
+    public string CarrierValidateSupplyLabel => Text["settings.carrier.raw.validateOfficialWinDivertSupply.label"];
+
+    /// <summary>Help text of the official WinDivert supply validation switch.</summary>
+    public string CarrierValidateSupplyHelp => Text["settings.carrier.raw.validateOfficialWinDivertSupply.help"];
+
+    /// <summary>Label of the WinDivert queue capacity field.</summary>
+    public string CarrierQueueLabel => Text["settings.carrier.raw.winDivertQueueCapacity.label"];
+
+    /// <summary>Help text of the WinDivert queue capacity field.</summary>
+    public string CarrierQueueHelp => Text["settings.carrier.raw.winDivertQueueCapacity.help"];
+
+    /// <summary>Label of the receive batch size field.</summary>
+    public string CarrierBatchLabel => Text["settings.carrier.raw.receiveBatchSize.label"];
+
+    /// <summary>Help text of the receive batch size field.</summary>
+    public string CarrierBatchHelp => Text["settings.carrier.raw.receiveBatchSize.help"];
+
+    /// <summary>Label of the poll milliseconds field.</summary>
+    public string CarrierPollLabel => Text["settings.carrier.raw.pollMilliseconds.label"];
+
+    /// <summary>Help text of the poll milliseconds field.</summary>
+    public string CarrierPollHelp => Text["settings.carrier.raw.pollMilliseconds.help"];
+
+    /// <summary>Label of the MTU field.</summary>
+    public string CarrierMtuLabel => Text["settings.carrier.raw.mtuBytes.label"];
+
+    /// <summary>Help text of the MTU field.</summary>
+    public string CarrierMtuHelp => Text["settings.carrier.raw.mtuBytes.help"];
+
+    /// <summary>Label of the TCP timestamps switch.</summary>
+    public string CarrierTimestampsLabel => Text["settings.carrier.raw.enableTcpTimestamps.label"];
+
+    /// <summary>Help text of the TCP timestamps switch.</summary>
+    public string CarrierTimestampsHelp => Text["settings.carrier.raw.enableTcpTimestamps.help"];
+
+    /// <summary>Label of the remove-raw-block button.</summary>
+    public string CarrierRemoveRawText => Text["settings.carrier.raw.remove"];
+
+    /// <summary>Live hint for combinations the validator will reject; empty when the projection is consistent.</summary>
+    public string CarrierValidationHint
+    {
+        get
+        {
+            if (_carrierState is not { } state)
+            {
+                return string.Empty;
+            }
+
+            if (state.FastTcpRawConfigured && state.Profile != QuicStreamProfile.StreamCoreV1)
+            {
+                return Text["settings.carrier.hint.rawProfile"];
+            }
+
+            if (!state.FastTcpRawConfigured && state.HasFastTcpFallbackField)
+            {
+                return Text["settings.carrier.hint.strayFastTcpFallback"];
+            }
+
+            if (state.Profile == QuicStreamProfile.StreamCoreV1)
+            {
+                if (state.FastTcpRawConfigured && state.FastTcpFallback == true && !state.TcpFallbackEnabled)
+                {
+                    return Text["settings.carrier.hint.threeTierFallback"];
+                }
+
+                if (state.FastTcpRawConfigured && state.FastTcpFallback is null && state.TcpFallback != false)
+                {
+                    return Text["settings.carrier.hint.rawOnlyFallback"];
+                }
+            }
+            else if (state.TlsBackend != QuicStreamTlsBackend.Auto)
+            {
+                return Text["settings.carrier.hint.tlsBackendProfile"];
+            }
+
+            if (state.LookProfile != QuicStreamLookProfile.Default && state.Profile != QuicStreamProfile.Http3Exit)
+            {
+                return Text["settings.carrier.hint.lookProfileProfile"];
+            }
+
+            if (state.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes
+                && (state.Profile == QuicStreamProfile.Http3Exit
+                    || (state.Profile == QuicStreamProfile.StreamCoreV1 && !state.TcpFallbackEnabled)))
+            {
+                return Text["settings.carrier.hint.windowProfile"];
+            }
+
+            return string.Empty;
+        }
+    }
+
+    /// <summary>Whether a live carrier combination hint is visible.</summary>
+    public bool HasCarrierValidationHint => CarrierValidationHint.Length > 0;
+
+    /// <summary>Localized options for the carrier profile selector.</summary>
+    public IReadOnlyList<CarrierOption> CarrierProfileOptions => _carrierProfileOptions;
+
+    /// <summary>Localized options for the StreamCoreV1 TLS backend selector.</summary>
+    public IReadOnlyList<CarrierOption> CarrierTlsBackendOptions => _carrierTlsBackendOptions;
+
+    /// <summary>Localized options for the HTTP/3 look selector.</summary>
+    public IReadOnlyList<CarrierOption> CarrierLookProfileOptions => _carrierLookProfileOptions;
+
+    /// <summary>Localized options for the tcpFallback selector.</summary>
+    public IReadOnlyList<CarrierOption> CarrierTcpFallbackOptions => _carrierTcpFallbackOptions;
+
+    /// <summary>Localized options for the FastTCP mode selector.</summary>
+    public IReadOnlyList<CarrierOption> CarrierFastTcpModeOptions => _carrierFastTcpModeOptions;
+
+    /// <summary>Localized options for the raw FastTCP protocol profile selector.</summary>
+    public IReadOnlyList<CarrierOption> CarrierRawProtocolOptions => _carrierRawProtocolOptions;
+
+    /// <summary>Currently selected carrier profile option.</summary>
+    public CarrierOption? SelectedCarrierProfile
+    {
+        get => FindOption(_carrierProfileOptions, _carrierState is { } s ? ProfileKey(s.Profile) : null);
+        set
+        {
+            if (_carrierState is not { } state || value is null || ProfileKey(state.Profile) == value.Key)
+                return;
+            ChangeProfile(value.Key);
+        }
+    }
+
+    /// <summary>Currently selected TLS backend option.</summary>
+    public CarrierOption? SelectedCarrierTlsBackend
+    {
+        get => FindOption(_carrierTlsBackendOptions, _carrierState is { } s ? TlsBackendKey(s.TlsBackend) : null);
+        set
+        {
+            if (_carrierState is not { } state || value is null || TlsBackendKey(state.TlsBackend) == value.Key)
+                return;
+            ChangeTlsBackend(value.Key);
+        }
+    }
+
+    /// <summary>Currently selected HTTP/3 look profile option.</summary>
+    public CarrierOption? SelectedCarrierLookProfile
+    {
+        get => FindOption(_carrierLookProfileOptions, _carrierState is { } s ? LookProfileKey(s.LookProfile) : null);
+        set
+        {
+            if (_carrierState is not { } state || value is null || LookProfileKey(state.LookProfile) == value.Key)
+                return;
+            ChangeLookProfile(value.Key);
+        }
+    }
+
+    /// <summary>Currently selected tcpFallback option.</summary>
+    public CarrierOption? SelectedCarrierTcpFallback
+    {
+        get => FindOption(_carrierTcpFallbackOptions, _carrierState is { } s ? TcpFallbackKey(s.TcpFallback) : null);
+        set
+        {
+            if (_carrierState is not { } state || value is null || TcpFallbackKey(state.TcpFallback) == value.Key)
+                return;
+            ChangeTcpFallback(value.Key);
+        }
+    }
+
+    /// <summary>Currently selected FastTCP raw mode option; null for absent or inconsistent raw blocks.</summary>
+    public CarrierOption? SelectedCarrierFastTcpMode
+    {
+        get => FindOption(_carrierFastTcpModeOptions, _carrierState is { } s ? FastTcpModeKey(s.FastTcpMode) : null);
+        set
+        {
+            if (_carrierState is not { } state || value is null || FastTcpModeKey(state.FastTcpMode) == value.Key)
+                return;
+            ChangeFastTcpMode(value.Key);
+        }
+    }
+
+    /// <summary>Currently selected raw FastTCP protocol profile option.</summary>
+    public CarrierOption? SelectedCarrierRawProtocol
+    {
+        get => FindOption(_carrierRawProtocolOptions, _carrierState is { } s ? ProtocolKey(s.ProtocolProfile) : null);
+        set
+        {
+            if (_carrierState is not { } state || value is null || ProtocolKey(state.ProtocolProfile) == value.Key)
+                return;
+            ApplyCarrierEdit(quic =>
+            {
+                if (quic["fastTcpRaw"] is JsonObject raw)
+                    raw["protocolProfile"] = value.Key;
+            });
+        }
+    }
+
+    /// <summary>Whether the TLS backend selector accepts edits for the current profile.</summary>
+    public bool IsCarrierTlsBackendEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCoreV1 };
+
+    /// <summary>Whether the look profile selector accepts edits for the current profile.</summary>
+    public bool IsCarrierLookProfileEnabled => _carrierState is { Profile: QuicStreamProfile.Http3Exit };
+
+    /// <summary>Whether the tcpFallback selector accepts edits for the current profile.</summary>
+    public bool IsCarrierTcpFallbackEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCoreV1 };
+
+    /// <summary>Whether the T1/TLS-TCP flow window applies to the current profile and fallback selection.</summary>
+    public bool IsCarrierWindowEnabled => _carrierState is { } state
+        && (state.Profile == QuicStreamProfile.TlsTcpV1 || state.TcpFallbackEnabled);
+
+    /// <summary>Whether the FastTCP mode selector accepts edits (raw block present on streamCoreV1).</summary>
+    public bool IsCarrierFastTcpModeEnabled => _carrierState is
+        { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCoreV1 };
+
+    /// <summary>Whether the document currently includes a fastTcpRaw block. Toggling creates or removes it only on explicit user action.</summary>
+    public bool IsFastTcpRawConfigured
+    {
+        get => _carrierState?.FastTcpRawConfigured ?? false;
+        set
+        {
+            if (_carrierState is not { } state || state.FastTcpRawConfigured == value)
+                return;
+            if (value)
+            {
+                ApplyCarrierEdit(quic =>
+                {
+                    if (quic["fastTcpRaw"] is not JsonObject)
+                        quic["fastTcpRaw"] = new JsonObject();
+                    quic["tcpFallback"] = false;
+                    quic.Remove("fastTcpFallback");
+                });
+            }
+            else
+            {
+                ApplyCarrierEdit(quic =>
+                {
+                    quic.Remove("fastTcpRaw");
+                    quic.Remove("fastTcpFallback");
+                });
+            }
+        }
+    }
+
+    /// <summary>Editable tcpFlow window text; invalid text leaves the document unchanged.</summary>
+    public string CarrierWindowText
+    {
+        get => (_carrierState?.TlsTcpFlowWindowBytes ?? ConfigDefaults.TlsTcpFlowWindowBytes)
+            .ToString(CultureInfo.InvariantCulture);
+        set
+        {
+            if (_carrierState is not { } state || !IsCarrierWindowEnabled)
+                return;
+            if (!int.TryParse((value ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+                || parsed == state.TlsTcpFlowWindowBytes)
+                return;
+            ApplyCarrierEdit(quic =>
+            {
+                if (parsed == ConfigDefaults.TlsTcpFlowWindowBytes)
+                    quic.Remove("tlsTcpFlowWindowBytes");
+                else
+                    quic["tlsTcpFlowWindowBytes"] = parsed;
+            });
+        }
+    }
+
+    /// <summary>Cover base URI for the raw FastTCP bootstrap.</summary>
+    public string CarrierCoverBaseUri
+    {
+        get => RawText(static s => s.CoverBaseUri);
+        set => SetRawRequiredString("coverBaseUri", value, static s => s.CoverBaseUri);
+    }
+
+    /// <summary>Local IP address literal for raw FastTCP packets.</summary>
+    public string CarrierLocalAddress
+    {
+        get => RawText(static s => s.LocalAddress);
+        set => SetRawRequiredString("localAddress", value, static s => s.LocalAddress);
+    }
+
+    /// <summary>Server IP address literal for raw FastTCP packets.</summary>
+    public string CarrierServerAddress
+    {
+        get => RawText(static s => s.ServerAddress);
+        set => SetRawRequiredString("serverAddress", value, static s => s.ServerAddress);
+    }
+
+    /// <summary>Optional raw FastTCP destination port; required for three-tier fallback.</summary>
+    public string CarrierServerPort
+    {
+        get => RawText(static s => s.ServerPort);
+        set => SetRawInt("serverPort", value, static s => s.ServerPort);
+    }
+
+    /// <summary>Environment variable name holding the admission key; the key value is never shown or edited.</summary>
+    public string CarrierAdmissionKeyEnv
+    {
+        get => RawText(static s => s.AdmissionKeyEnv);
+        set => SetRawRequiredString("admissionKeyEnv", value, static s => s.AdmissionKeyEnv);
+    }
+
+    /// <summary>Absolute bootstrap route on the cover front door.</summary>
+    public string CarrierBootstrapPath
+    {
+        get => RawText(static s => s.BootstrapPath);
+        set => SetRawRequiredString("bootstrapPath", value, static s => s.BootstrapPath);
+    }
+
+    /// <summary>Linux TUN interface name used by raw FastTCP.</summary>
+    public string CarrierLinuxTunInterface
+    {
+        get => RawText(static s => s.LinuxTunInterface);
+        set => SetRawOptionalString("linuxTunInterface", value, static s => s.LinuxTunInterface);
+    }
+
+    /// <summary>Operator-supplied WinDivert DLL path or directory.</summary>
+    public string CarrierWinDivertDllPath
+    {
+        get => RawText(static s => s.WinDivertDllPath);
+        set => SetRawOptionalString("winDivertDllPath", value, static s => s.WinDivertDllPath);
+    }
+
+    /// <summary>Explicit WinDivert network-layer filter.</summary>
+    public string CarrierWinDivertFilter
+    {
+        get => RawText(static s => s.WinDivertFilter);
+        set => SetRawOptionalString("winDivertFilter", value, static s => s.WinDivertFilter);
+    }
+
+    /// <summary>Whether official WinDivert supply validation is enabled; defaults on.</summary>
+    public bool CarrierValidateSupply
+    {
+        get => _carrierState?.ValidateOfficialWinDivertSupply ?? true;
+        set => SetRawBool("validateOfficialWinDivertSupply", value, static s => s.ValidateOfficialWinDivertSupply);
+    }
+
+    /// <summary>WinDivert receive queue capacity (1..65536, default 1024).</summary>
+    public string CarrierQueueCapacity
+    {
+        get => RawText(static s => s.WinDivertQueueCapacity);
+        set => SetRawInt("winDivertQueueCapacity", value, static s => s.WinDivertQueueCapacity);
+    }
+
+    /// <summary>Native provider receive batch size (1..4096, default 32).</summary>
+    public string CarrierReceiveBatchSize
+    {
+        get => RawText(static s => s.ReceiveBatchSize);
+        set => SetRawInt("receiveBatchSize", value, static s => s.ReceiveBatchSize);
+    }
+
+    /// <summary>Native provider poll interval in milliseconds (1..60000, default 50).</summary>
+    public string CarrierPollMilliseconds
+    {
+        get => RawText(static s => s.PollMilliseconds);
+        set => SetRawInt("pollMilliseconds", value, static s => s.PollMilliseconds);
+    }
+
+    /// <summary>Path MTU for raw FastTCP (576..65535, default 1500).</summary>
+    public string CarrierMtuBytes
+    {
+        get => RawText(static s => s.MtuBytes);
+        set => SetRawInt("mtuBytes", value, static s => s.MtuBytes);
+    }
+
+    /// <summary>Whether raw FastTCP offers TCP timestamps; defaults off.</summary>
+    public bool CarrierEnableTcpTimestamps
+    {
+        get => _carrierState?.EnableTcpTimestamps ?? false;
+        set => SetRawBool("enableTcpTimestamps", value, static s => s.EnableTcpTimestamps);
+    }
 
     /// <summary>Label for the load-into-runtime action.</summary>
     public string RuntimeLoadText => Text["settings.runtime.load"];
@@ -332,6 +877,7 @@ public sealed class SettingsPageViewModel : PageViewModel
             _fileError = null;
             _state = SettingsValidationState.NotValidated;
             _diagnostics = Array.Empty<ConfigDiagnostic>();
+            RefreshCarrierEditor();
             NotifyValidationStateChanged();
         }
     }
@@ -532,6 +1078,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         _diagnostics = Array.Empty<ConfigDiagnostic>();
         _editorText = result.Text ?? string.Empty;
         OnPropertyChanged(nameof(EditorText));
+        RefreshCarrierEditor();
         NotifyValidationStateChanged();
     }
 
@@ -654,6 +1201,358 @@ public sealed class SettingsPageViewModel : PageViewModel
         string trimmed = value.Trim();
         return trimmed.Length == 0 ? null : trimmed;
     }
+
+    /// <inheritdoc />
+    protected override void OnLanguageChangedCore()
+    {
+        RebuildCarrierOptions();
+        base.OnLanguageChangedCore();
+    }
+
+    private void RebuildCarrierOptions()
+    {
+        _carrierProfileOptions =
+        [
+            new("streamCoreV1", Text["enum.carrier.profile.streamCoreV1"]),
+            new("tlsTcpV1", Text["enum.carrier.profile.tlsTcpV1"]),
+            new("http3Exit", Text["enum.carrier.profile.http3Exit"]),
+        ];
+        _carrierTlsBackendOptions =
+        [
+            new("auto", Text["enum.carrier.tlsBackend.auto"]),
+            new("platform", Text["enum.carrier.tlsBackend.platform"]),
+            new("portable", Text["enum.carrier.tlsBackend.portable"]),
+        ];
+        _carrierLookProfileOptions =
+        [
+            new("default", Text["enum.carrier.lookProfile.default"]),
+            new("u2Look", Text["enum.carrier.lookProfile.u2Look"]),
+        ];
+        _carrierTcpFallbackOptions =
+        [
+            new("default", Text["enum.tcpFallback.default"]),
+            new("enabled", Text["enum.tcpFallback.enabled"]),
+            new("disabled", Text["enum.tcpFallback.disabled"]),
+        ];
+        _carrierFastTcpModeOptions =
+        [
+            new("rawOnly", Text["enum.fastTcp.mode.rawOnly"]),
+            new("threeTier", Text["enum.fastTcp.mode.threeTier"]),
+            new("killSwitch", Text["enum.fastTcp.mode.killSwitch"]),
+        ];
+        _carrierRawProtocolOptions =
+        [
+            new("default", Text["enum.fastTcp.protocolProfile.default"]),
+            new("lossyWan", Text["enum.fastTcp.protocolProfile.lossyWan"]),
+        ];
+    }
+
+    private static CarrierOption? FindOption(IReadOnlyList<CarrierOption> options, string? key) =>
+        key is null ? null : options.FirstOrDefault(option => option.Key == key);
+
+    private static string ProfileKey(QuicStreamProfile profile) => profile switch
+    {
+        QuicStreamProfile.TlsTcpV1 => "tlsTcpV1",
+        QuicStreamProfile.Http3Exit => "http3Exit",
+        _ => "streamCoreV1",
+    };
+
+    private static string TlsBackendKey(QuicStreamTlsBackend backend) => backend switch
+    {
+        QuicStreamTlsBackend.Platform => "platform",
+        QuicStreamTlsBackend.Portable => "portable",
+        _ => "auto",
+    };
+
+    private static string LookProfileKey(QuicStreamLookProfile profile) =>
+        profile == QuicStreamLookProfile.U2Look ? "u2Look" : "default";
+
+    private static string TcpFallbackKey(bool? value) => value switch
+    {
+        true => "enabled",
+        false => "disabled",
+        _ => "default",
+    };
+
+    private static string FastTcpModeKey(FastTcpMode mode) => mode switch
+    {
+        FastTcpMode.RawOnly => "rawOnly",
+        FastTcpMode.ThreeTier => "threeTier",
+        FastTcpMode.KillSwitch => "killSwitch",
+        _ => string.Empty,
+    };
+
+    private static string ProtocolKey(FastTcpRawProtocolProfile profile) =>
+        profile == FastTcpRawProtocolProfile.LossyWan ? "lossyWan" : "default";
+
+    private void RefreshCarrierEditor()
+    {
+        if (CarrierSettingsDocument.TryRead(_editorText, out CarrierDocumentState? state, out CarrierDocumentError error))
+        {
+            _carrierState = state;
+            _carrierError = CarrierDocumentError.None;
+        }
+        else
+        {
+            _carrierState = null;
+            _carrierError = error;
+        }
+    }
+
+    private void ApplyCarrierEdit(Action<JsonObject> edit)
+    {
+        if (!CarrierSettingsDocument.TryEdit(_editorText, edit, out string updated))
+        {
+            return;
+        }
+
+        if (string.Equals(updated, _editorText, StringComparison.Ordinal))
+        {
+            RefreshCarrierEditor();
+            OnAllPropertiesChanged();
+            return;
+        }
+
+        EditorText = updated;
+    }
+
+    private void ChangeProfile(string key)
+    {
+        ApplyCarrierEdit(quic =>
+        {
+            quic["profile"] = key;
+            if (key != "http3Exit")
+            {
+                quic.Remove("lookProfile");
+            }
+
+            if (key == "streamCoreV1")
+            {
+                return;
+            }
+
+            quic.Remove("tlsBackend");
+            quic.Remove("tcpFallback");
+            quic.Remove("fastTcpFallback");
+            if (key == "http3Exit")
+            {
+                quic.Remove("tlsTcpFlowWindowBytes");
+            }
+        });
+    }
+
+    private void ChangeTlsBackend(string key)
+    {
+        if (_carrierState is not { Profile: QuicStreamProfile.StreamCoreV1 })
+        {
+            return;
+        }
+
+        ApplyCarrierEdit(quic =>
+        {
+            if (key == "auto")
+            {
+                quic.Remove("tlsBackend");
+            }
+            else
+            {
+                quic["tlsBackend"] = key;
+            }
+        });
+    }
+
+    private void ChangeLookProfile(string key)
+    {
+        if (_carrierState is not { Profile: QuicStreamProfile.Http3Exit })
+        {
+            return;
+        }
+
+        ApplyCarrierEdit(quic =>
+        {
+            if (key == "default")
+            {
+                quic.Remove("lookProfile");
+            }
+            else
+            {
+                quic["lookProfile"] = "u2Look";
+            }
+        });
+    }
+
+    private void ChangeTcpFallback(string key)
+    {
+        if (_carrierState is not { Profile: QuicStreamProfile.StreamCoreV1 })
+        {
+            return;
+        }
+
+        ApplyCarrierEdit(quic =>
+        {
+            switch (key)
+            {
+                case "default":
+                    quic.Remove("tcpFallback");
+                    break;
+                case "enabled":
+                    quic["tcpFallback"] = true;
+                    break;
+                case "disabled":
+                    quic["tcpFallback"] = false;
+                    quic.Remove("tlsTcpFlowWindowBytes");
+                    break;
+            }
+        });
+    }
+
+    private void ChangeFastTcpMode(string key)
+    {
+        if (_carrierState is not { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCoreV1 })
+        {
+            return;
+        }
+
+        ApplyCarrierEdit(quic =>
+        {
+            if (quic["fastTcpRaw"] is not JsonObject)
+            {
+                return;
+            }
+
+            switch (key)
+            {
+                case "rawOnly":
+                    quic.Remove("fastTcpFallback");
+                    quic["tcpFallback"] = false;
+                    break;
+                case "threeTier":
+                    quic["fastTcpFallback"] = true;
+                    quic["tcpFallback"] = true;
+                    break;
+                case "killSwitch":
+                    quic["fastTcpFallback"] = false;
+                    break;
+            }
+        });
+    }
+
+    private string RawText(Func<CarrierDocumentState, string> selector) =>
+        _carrierState is { } state ? selector(state) : string.Empty;
+
+    private void SetRawRequiredString(string name, string? value, Func<CarrierDocumentState, string> selector)
+    {
+        if (_carrierState is null)
+        {
+            return;
+        }
+
+        string trimmed = (value ?? string.Empty).Trim();
+        if (string.Equals(selector(_carrierState), trimmed, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        ApplyCarrierEdit(quic =>
+        {
+            if (quic["fastTcpRaw"] is JsonObject raw)
+            {
+                raw[name] = trimmed;
+            }
+        });
+    }
+
+    private void SetRawOptionalString(string name, string? value, Func<CarrierDocumentState, string> selector)
+    {
+        if (_carrierState is null)
+        {
+            return;
+        }
+
+        string trimmed = (value ?? string.Empty).Trim();
+        if (string.Equals(selector(_carrierState), trimmed, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        ApplyCarrierEdit(quic =>
+        {
+            if (quic["fastTcpRaw"] is not JsonObject raw)
+            {
+                return;
+            }
+
+            if (trimmed.Length == 0)
+            {
+                raw.Remove(name);
+            }
+            else
+            {
+                raw[name] = trimmed;
+            }
+        });
+    }
+
+    private void SetRawInt(string name, string? value, Func<CarrierDocumentState, string> selector)
+    {
+        if (_carrierState is null)
+        {
+            return;
+        }
+
+        string trimmed = (value ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            if (selector(_carrierState).Length == 0)
+            {
+                return;
+            }
+
+            ApplyCarrierEdit(quic =>
+            {
+                if (quic["fastTcpRaw"] is JsonObject raw)
+                {
+                    raw.Remove(name);
+                }
+            });
+            return;
+        }
+
+        if (!int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+        {
+            return;
+        }
+
+        if (string.Equals(selector(_carrierState), trimmed, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        ApplyCarrierEdit(quic =>
+        {
+            if (quic["fastTcpRaw"] is JsonObject raw)
+            {
+                raw[name] = parsed;
+            }
+        });
+    }
+
+    private void SetRawBool(string name, bool value, Func<CarrierDocumentState, bool> selector)
+    {
+        if (_carrierState is null || selector(_carrierState) == value)
+        {
+            return;
+        }
+
+        ApplyCarrierEdit(quic =>
+        {
+            if (quic["fastTcpRaw"] is JsonObject raw)
+            {
+                raw[name] = value;
+            }
+        });
+    }
+
 }
 
 internal static class ConfigFileErrorText

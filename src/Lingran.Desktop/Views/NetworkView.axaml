@@ -100,9 +100,21 @@
                                 <TextBlock Classes="h3 mono" Text="{Binding UptimeText}" />
                             </StackPanel>
                         </Border>
+                        <Border Classes="tile" Padding="14,12">
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="metricLabel" Text="{Binding FallbackLabel}" />
+                                <TextBlock Classes="h3" Text="{Binding FallbackStateText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
                     </UniformGrid>
                     <Border Classes="subcard" Padding="12,9" IsVisible="{Binding HasRuntimeConfigurationText}">
-                        <TextBlock Classes="caption" Text="{Binding RuntimeConfigurationText}" TextWrapping="Wrap" />
+                        <StackPanel Spacing="6">
+                            <TextBlock Classes="caption" Text="{Binding RuntimeConfigurationText}" TextWrapping="Wrap" />
+                            <StackPanel Spacing="3" IsVisible="{Binding HasRuntimeCarrierPlan}">
+                                <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding RuntimeCarrierLabel}" />
+                                <TextBlock Classes="caption" Text="{Binding RuntimeCarrierPlanText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </StackPanel>
                     </Border>
                 </StackPanel>
             </StackPanel>

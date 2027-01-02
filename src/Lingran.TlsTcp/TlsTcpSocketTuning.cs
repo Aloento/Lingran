@@ -6,15 +6,10 @@ using System.Text;
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// Opt-in A/B experiment hooks for the real T1 TLS/TCP socket. Defaults are untouched: nothing is changed
-/// unless the process environment explicitly sets LINGRAN_T1_TCP_CONGESTION (Linux TCP_CONGESTION, for
-/// example bbr or cubic), LINGRAN_T1_TCP_SNDBUF or LINGRAN_T1_TCP_RCVBUF (bytes). Failures are logged and
-/// ignored so a missing congestion-control module can never break a connection. Standard kernel TCP/TLS
-/// remains the only carrier; there is no custom TCP header, pacing shim or 0-RTT.
-///
-/// Buffer hooks are applied before connect on the client and on the listener before bind/accept on the server
-/// (and again per accepted socket), so Linux negotiates the TCP receive-window scale from the configured
-/// receive buffer instead of the default rmem maximum.
+/// Optional Linux socket tuning for T1. LINGRAN_T1_TCP_CONGESTION selects the kernel congestion-control
+/// algorithm; LINGRAN_T1_TCP_SNDBUF and LINGRAN_T1_TCP_RCVBUF set send and receive buffer sizes in bytes.
+/// Invalid values are logged and ignored. Buffers are applied before connect and on the listener so accepted
+/// sockets inherit the configured receive-window scale.
 /// </summary>
 internal static class TlsTcpSocketTuning
 {

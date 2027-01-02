@@ -127,6 +127,21 @@ public sealed class DashboardPageViewModel : PageViewModel
     /// <summary>Label for the configuration currently loaded in the runtime.</summary>
     public string RuntimeConfigurationLabel => Text["runtime.config.label"];
 
+    /// <summary>Label for the configured carrier plan loaded in the runtime.</summary>
+    public string ConfiguredCarrierLabel => Text["carrier.plan.configuredLabel"];
+
+    /// <summary>Configured carrier plan compact line from the loaded runtime configuration.</summary>
+    public string ConfiguredCarrierText => _runtime?.ConfiguredCarrierText ?? string.Empty;
+
+    /// <summary>Whether the runtime currently exposes a configured carrier plan.</summary>
+    public bool HasConfiguredCarrierText => !string.IsNullOrEmpty(ConfiguredCarrierText);
+
+    /// <summary>Label for the primary-versus-fallback tier state.</summary>
+    public string FallbackStateLabel => Text["carrier.fallback.stateLabel"];
+
+    /// <summary>Whether the connected carrier is the primary path, a fallback tier or unverified.</summary>
+    public string FallbackStateText => _runtime?.FallbackStateText ?? Text["carrier.active.awaiting"];
+
     /// <summary>Heading for the live metric tiles.</summary>
     public string MetricsTitle => Text["dashboard.metrics.title"];
 
@@ -166,6 +181,11 @@ public sealed class DashboardPageViewModel : PageViewModel
     /// <summary>Configured local-proxy endpoint, with live state reported separately by the runtime.</summary>
     public string ValidatedLocalProxyText => _workspace.ValidatedSummary is { } summary
         ? Text.Format("dashboard.config.localProxy", summary.LocalProxyBind, summary.LocalProxyPort)
+        : string.Empty;
+
+    /// <summary>Configured carrier plan from the last validated summary, with the current defaults when quicStream is omitted.</summary>
+    public string ValidatedCarrierText => _workspace.ValidatedSummary is { } summary
+        ? Text.Format("dashboard.config.carrier", CarrierPresentation.Compact(Text, summary.Carrier))
         : string.Empty;
 
     /// <summary>Reminder that a validated summary is distinct from runtime state.</summary>

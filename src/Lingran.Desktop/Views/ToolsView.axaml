@@ -37,6 +37,22 @@
                 <Border Classes="subcard" Padding="12,9">
                     <TextBlock Classes="caption mono" Text="{Binding SnapshotSourceText}" TextWrapping="Wrap" />
                 </Border>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowSpacing="12">
+                    <Border Grid.Column="0" Classes="tile" Padding="14,12">
+                        <StackPanel Spacing="4">
+                            <TextBlock Classes="metricLabel" Text="{Binding SnapshotActiveCarrierLabel}" />
+                            <TextBlock Classes="h3" Text="{Binding SnapshotActiveCarrierText}" TextWrapping="Wrap" />
+                            <TextBlock Classes="caption" Text="{Binding SnapshotFallbackLabel}" />
+                            <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding SnapshotFallbackStateText}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Column="1" Classes="tile" Padding="14,12">
+                        <StackPanel Spacing="4">
+                            <TextBlock Classes="metricLabel" Text="{Binding SnapshotCarrierLabel}" />
+                            <TextBlock Classes="caption" Text="{Binding SnapshotCarrierPlanText}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
             </StackPanel>
         </Border>
         <Border Classes="notice" IsVisible="{Binding ShowNotAttached}">

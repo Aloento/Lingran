@@ -55,7 +55,7 @@ public sealed class TunnelFlowMuxOptions
     public void Validate()
     {
         if (FlowReceiveWindowBytes is < 4096 or > TunnelProtocol.MaxFlowWindowBytes)
-            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The tunnel flow receive window must be in 4096..16777216 bytes.");
+            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The tunnel flow receive window must be in 4096..33554432 bytes.");
         if (WindowUpdateThresholdBytes < 0 || WindowUpdateThresholdBytes > FlowReceiveWindowBytes)
             throw new ArgumentOutOfRangeException(nameof(WindowUpdateThresholdBytes), "The tunnel window-update threshold must be zero (auto) or between 1 and the flow receive window.");
         if (AdaptiveFlowWindow)

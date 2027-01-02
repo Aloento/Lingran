@@ -174,4 +174,41 @@ public sealed class TunnelLinkTuningPolicyTests
         Assert.Equal(24 * 1024 * 1024, d7.ReceiveWindowBytes);
         Assert.Equal(8, d7.MaxConcurrentFlows);
     }
+
+    [Fact]
+    public void High_bandwidth_window_override_selects_32MiB_and_invalid_values_fall_back_to_24MiB()
+    {
+        var c6 = Env(
+            (TunnelLinkTuningPolicy.AutoVariable, "1"),
+            (TunnelLinkTuningPolicy.ProbeVariable, "1000"),
+            (TunnelLinkTuningPolicy.HbWindowVariable, "33554432"));
+        TunnelLinkTuningDecision decision = Assert.IsType<TunnelLinkTuningDecision>(TunnelLinkTuningPolicy.Decide(c6));
+        Assert.True(decision.HighBandwidth);
+        Assert.Equal(TunnelEffectiveWindowMode.Fixed, decision.WindowMode);
+        Assert.Equal(32 * 1024 * 1024, decision.FixedWindowBytes);
+        Assert.Equal(32 * 1024 * 1024, decision.ReceiveWindowBytes);
+        Assert.Equal(8, decision.MaxConcurrentFlows);
+        Assert.Equal(4, decision.Carriers);
+        TunnelEffectiveWindowSettings window = TunnelEffectiveWindowTuning.FromEnvironment(c6);
+        Assert.Equal(TunnelEffectiveWindowMode.Fixed, window.Mode);
+        Assert.Equal(32 * 1024 * 1024, window.FixedBytes);
+
+        // The historical 24 MiB tier remains the default when the knob is absent or invalid.
+        foreach (string invalid in new[] { "0", "4095", "33554433", "abc", "-1" })
+        {
+            TunnelLinkTuningDecision fallback = Assert.IsType<TunnelLinkTuningDecision>(TunnelLinkTuningPolicy.Decide(
+                Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "1000"), (TunnelLinkTuningPolicy.HbWindowVariable, invalid))));
+            Assert.True(fallback.HighBandwidth);
+            Assert.Equal(TunnelLinkTuningPolicy.HbFixedWindowBytes, fallback.FixedWindowBytes);
+            Assert.Equal(TunnelLinkTuningPolicy.HbFixedWindowBytes, fallback.ReceiveWindowBytes);
+        }
+
+        // The window knob is a high-bandwidth-tier option only: the low tier stays adaptive and unchanged.
+        TunnelLinkTuningDecision low = Assert.IsType<TunnelLinkTuningDecision>(TunnelLinkTuningPolicy.Decide(
+            Env((TunnelLinkTuningPolicy.AutoVariable, "1"), (TunnelLinkTuningPolicy.ProbeVariable, "100"), (TunnelLinkTuningPolicy.HbWindowVariable, "33554432"))));
+        Assert.False(low.HighBandwidth);
+        Assert.Equal(TunnelEffectiveWindowMode.Adaptive, low.WindowMode);
+        Assert.Equal(0, low.FixedWindowBytes);
+        Assert.Equal(0, low.ReceiveWindowBytes);
+    }
 }

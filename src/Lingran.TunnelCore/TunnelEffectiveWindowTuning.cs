@@ -34,15 +34,16 @@ internal sealed record TunnelEffectiveWindowSettings(
 }
 
 /// <summary>
-/// Opt-in sender-side effective flow-window tuning. Defaults are unchanged (Off). Environment variables:
-/// LINGRAN_T1_EFFECTIVE_WINDOW_BYTES forces a fixed effective send window (1/2/4/8/16 MiB are the intended ablation values);
-/// LINGRAN_T1_ADAPTIVE_WINDOW=1 enables BDP-based adaptive effective window (Fixed takes precedence);
-/// LINGRAN_T1_ADAPTIVE_WINDOW_FLOOR_BYTES and LINGRAN_T1_ADAPTIVE_WINDOW_START_BYTES tune adaptive bounds (default 512 KiB);
-/// LINGRAN_T1_ADAPTIVE_WINDOW_HEADROOM_PERCENT (default 100, bounded 0..1600) and
+/// Optional sender-side effective flow-window tuning; defaults are unchanged (Off).
+/// LINGRAN_T1_EFFECTIVE_WINDOW_BYTES forces a fixed send window; LINGRAN_T1_ADAPTIVE_WINDOW=1 enables a BDP-based
+/// adaptive window (Fixed takes precedence). LINGRAN_T1_ADAPTIVE_WINDOW_FLOOR_BYTES and
+/// LINGRAN_T1_ADAPTIVE_WINDOW_START_BYTES set adaptive bounds (default 512 KiB).
+/// LINGRAN_T1_ADAPTIVE_WINDOW_HEADROOM_PERCENT (default 100, 0..1600) and
 /// LINGRAN_T1_ADAPTIVE_WINDOW_MIN_HEADROOM_BYTES (default 1 MiB, 0 disables the floor) bound temporary recovery headroom;
-/// LINGRAN_T1_ADAPTIVE_WINDOW_DEADBAND_PERCENT (default 15, bounded 0..50) suppresses baseline grow/shrink churn.
-/// LINGRAN_T1_AUTO_HB=1 with a valid LINGRAN_T1_INITIAL_PROBE_MBPS selects fixed 24 MiB on high-bandwidth probes or adaptive on
-/// low-bandwidth probes, unless an explicit fixed/adaptive window setting is present (manual settings win).
+/// LINGRAN_T1_ADAPTIVE_WINDOW_DEADBAND_PERCENT (default 15, 0..50) suppresses grow/shrink churn.
+/// LINGRAN_T1_AUTO_HB=1 with a valid LINGRAN_T1_INITIAL_PROBE_MBPS selects a fixed high-bandwidth window
+/// (24 MiB, or LINGRAN_T1_HB_WINDOW_BYTES) or the adaptive low-bandwidth window, unless a manual fixed/adaptive
+/// window setting is present.
 /// </summary>
 internal static class TunnelEffectiveWindowTuning
 {

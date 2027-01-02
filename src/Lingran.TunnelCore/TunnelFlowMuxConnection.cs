@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using Lingran.Exit;
 using Lingran.StreamCore;
 
@@ -35,6 +36,8 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     // strictly sequential flow-id order (the server treats out-of-order Open frames as a protocol violation).
     private readonly SemaphoreSlim _openLock = new(1, 1);
     private readonly byte[] _writeBuffer = new byte[TunnelProtocol.HeaderSize + TunnelProtocol.MaxDataPayload];
+    private const string DataBatchRecordsVariable = "LINGRAN_T1_MUX_BATCH_RECORDS";
+    private const int MaxDataBatchRecords = 4;
     // Single-writer pump state. Control frames (WindowUpdate/OpenResult/Open/Fin/Reset) are queued separately
     // from bulk DATA and are always written before the next DATA frame. Every frame is written atomically in
     // a single stream write (outbound DATA is sized to one TLS record, see TunnelProtocol.OutboundDataPayload),
@@ -54,6 +57,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     private long _windowStallCount;
     private long _windowStallTicks;
     private readonly CancellationTokenSource _lifetimeCts = new();
+    private readonly int _dataBatchRecords;
     private readonly CancellationToken _lifetimeToken;
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _gate = new();
@@ -94,7 +98,22 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         _effectiveWindowSettings = options.EffectiveSendWindow ?? TunnelEffectiveWindowTuning.Current;
         _carrierHealth = stream as ITunnelCarrierHealth;
         _statsProvider = statsProvider;
+        _dataBatchRecords = ParseDataBatchRecords(Environment.GetEnvironmentVariable(DataBatchRecordsVariable));
         _lifetimeToken = _lifetimeCts.Token;
+    }
+
+    internal static int ParseDataBatchRecords(string? text)
+    {
+        text = text?.Trim();
+        if (string.IsNullOrEmpty(text)) return 1;
+        if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int records)
+            && records >= 1 && records <= MaxDataBatchRecords)
+        {
+            if (records > 1) Console.Error.WriteLine("t1-mux-tuning: data_batch_records=" + records.ToString(CultureInfo.InvariantCulture));
+            return records;
+        }
+        Console.Error.WriteLine("t1-mux-tuning: invalid " + DataBatchRecordsVariable + " value; using 1.");
+        return 1;
     }
 
     internal TunnelEffectiveWindowSettings EffectiveWindowSettings => _effectiveWindowSettings;
@@ -735,15 +754,27 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         MarkActivity();
     }
 
-    /// <summary>Writes one record-sized DATA frame; returns true when every byte of the operation was written.</summary>
+    /// <summary>
+    /// Writes one record-sized DATA frame (or an opt-in batch of up to four frames from the same operation, default one)
+    /// and returns true when every byte of the operation was written. Control frames are still checked between each
+    /// batched write; batching only trades a bounded amount of control latency for fewer caller-side stream calls.
+    /// </summary>
     private async ValueTask<bool> WriteDataFrameAsync(DataWrite operation)
     {
-        int remaining = operation.Payload.Length - operation.PayloadOffset;
-        int take = Math.Min(TunnelProtocol.OutboundDataPayload, remaining);
-        TunnelProtocol.WriteHeader(_writeBuffer, TunnelFrameType.Data, operation.FlowId, take);
-        operation.Payload.Span.Slice(operation.PayloadOffset, take).CopyTo(_writeBuffer.AsSpan(TunnelProtocol.HeaderSize, take));
-        operation.PayloadOffset += take;
-        await _stream.WriteAsync(_writeBuffer.AsMemory(0, TunnelProtocol.HeaderSize + take), _lifetimeToken).ConfigureAwait(false);
+        int batchLength = 0;
+        int frames = 0;
+        while (operation.PayloadOffset < operation.Payload.Length && frames < _dataBatchRecords)
+        {
+            int remaining = operation.Payload.Length - operation.PayloadOffset;
+            int take = Math.Min(TunnelProtocol.OutboundDataPayload, remaining);
+            int frameOffset = batchLength;
+            TunnelProtocol.WriteHeader(_writeBuffer.AsSpan(frameOffset), TunnelFrameType.Data, operation.FlowId, take);
+            operation.Payload.Span.Slice(operation.PayloadOffset, take).CopyTo(_writeBuffer.AsSpan(frameOffset + TunnelProtocol.HeaderSize, take));
+            operation.PayloadOffset += take;
+            batchLength += TunnelProtocol.HeaderSize + take;
+            frames++;
+        }
+        await _stream.WriteAsync(_writeBuffer.AsMemory(0, batchLength), _lifetimeToken).ConfigureAwait(false);
         MarkActivity();
         return operation.PayloadOffset >= operation.Payload.Length;
     }

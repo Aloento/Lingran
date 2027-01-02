@@ -214,6 +214,183 @@ public sealed class FluentExperienceBindingTests
         }
     }
 
+    [Fact]
+    public void Carrier_editor_and_runtime_status_bindings_stay_accessible_and_opt_in()
+    {
+        XDocument settings = LoadUi("Views/SettingsView.axaml");
+        XElement editor = ControlByAutomationId(settings, "settings.carrier.editor");
+        Assert.Equal("Border", editor.Name.LocalName);
+        Assert.Equal("{Binding HasCarrierEditor}", (string?)editor.Attribute("IsVisible"));
+        Assert.Contains(settings.Descendants(), element =>
+            element.Name.LocalName == "Border" && (string?)element.Attribute("IsVisible") == "{Binding ShowCarrierEditorUnavailable}"
+            && element.Descendants().Any(child => (string?)child.Attribute("Text") == "{Binding CarrierEditorUnavailableText}"));
+        foreach (string binding in new[]
+                 {
+                     "CarrierTitle", "CarrierNote", "CarrierBoundary", "CarrierBasicsTitle", "CarrierFallbackTitle",
+                     "CarrierRawTitle", "CarrierAdmissionNote",
+                 })
+        {
+            Assert.Contains(editor.Descendants(), element =>
+                element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding " + binding + "}");
+        }
+
+        (string AutomationId, string Options, string Selected, string? Enabled)[] combos =
+        [
+            ("settings.carrier.CarrierProfileLabel", "CarrierProfileOptions", "SelectedCarrierProfile", null),
+            ("settings.carrier.CarrierTlsBackendLabel", "CarrierTlsBackendOptions", "SelectedCarrierTlsBackend", "IsCarrierTlsBackendEnabled"),
+            ("settings.carrier.CarrierLookProfileLabel", "CarrierLookProfileOptions", "SelectedCarrierLookProfile", "IsCarrierLookProfileEnabled"),
+            ("settings.carrier.CarrierTcpFallbackLabel", "CarrierTcpFallbackOptions", "SelectedCarrierTcpFallback", "IsCarrierTcpFallbackEnabled"),
+            ("settings.carrier.CarrierFastTcpModeLabel", "CarrierFastTcpModeOptions", "SelectedCarrierFastTcpMode", "IsCarrierFastTcpModeEnabled"),
+            ("settings.carrier.CarrierRawProtocolLabel", "CarrierRawProtocolOptions", "SelectedCarrierRawProtocol", null),
+        ];
+        foreach ((string automationId, string options, string selected, string? enabled) in combos)
+        {
+            XElement combo = ControlByAutomationId(settings, automationId);
+            Assert.Equal("ComboBox", combo.Name.LocalName);
+            string label = automationId.Split('.')[^1];
+            string help = label[..^"Label".Length] + "Help";
+            Assert.Equal("{Binding " + options + "}", (string?)combo.Attribute("ItemsSource"));
+            Assert.Equal("{Binding " + selected + ", Mode=TwoWay}", (string?)combo.Attribute("SelectedItem"));
+            Assert.Equal("{Binding " + label + "}", (string?)combo.Attribute("AutomationProperties.Name"));
+            Assert.Equal("{Binding " + help + "}", (string?)combo.Attribute("AutomationProperties.HelpText"));
+            Assert.Equal("{Binding #" + label + "}", (string?)combo.Attribute("AutomationProperties.LabeledBy"));
+            if (enabled is not null)
+            {
+                Assert.Equal("{Binding " + enabled + "}", (string?)combo.Attribute("IsEnabled"));
+            }
+            Assert.Contains(editor.Descendants(), element =>
+                element.Name.LocalName == "TextBlock" && (string?)element.Attribute(Xaml + "Name") == label
+                && (string?)element.Attribute("Text") == "{Binding " + label + "}");
+            Assert.Contains(editor.Descendants(), element =>
+                element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding " + help + "}");
+        }
+        XElement[] optionTemplates = settings.Descendants()
+            .Where(element => element.Name.LocalName == "DataTemplate" && (string?)element.Attribute(Xaml + "DataType") == "pres:CarrierOption")
+            .ToArray();
+        Assert.Equal(combos.Length, optionTemplates.Length);
+        Assert.All(optionTemplates, template =>
+            Assert.Contains(template.Descendants(), element => element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding Label}"));
+
+        (string AutomationId, string Binding, string Label, string? Enabled)[] fields =
+        [
+            ("settings.carrier.window", "CarrierWindowText", "CarrierWindowLabel", "IsCarrierWindowEnabled"),
+            ("settings.carrier.raw.cover", "CarrierCoverBaseUri", "CarrierCoverBaseUriLabel", null),
+            ("settings.carrier.raw.admissionKeyEnv", "CarrierAdmissionKeyEnv", "CarrierAdmissionLabel", null),
+            ("settings.carrier.raw.localAddress", "CarrierLocalAddress", "CarrierLocalAddressLabel", null),
+            ("settings.carrier.raw.serverAddress", "CarrierServerAddress", "CarrierServerAddressLabel", null),
+            ("settings.carrier.raw.serverPort", "CarrierServerPort", "CarrierServerPortLabel", null),
+            ("settings.carrier.raw.bootstrapPath", "CarrierBootstrapPath", "CarrierBootstrapPathLabel", null),
+            ("settings.carrier.raw.linuxTunInterface", "CarrierLinuxTunInterface", "CarrierLinuxTunLabel", null),
+            ("settings.carrier.raw.winDivertDllPath", "CarrierWinDivertDllPath", "CarrierWinDivertDllLabel", null),
+            ("settings.carrier.raw.winDivertFilter", "CarrierWinDivertFilter", "CarrierWinDivertFilterLabel", null),
+            ("settings.carrier.raw.mtuBytes", "CarrierMtuBytes", "CarrierMtuLabel", null),
+            ("settings.carrier.raw.winDivertQueueCapacity", "CarrierQueueCapacity", "CarrierQueueLabel", null),
+            ("settings.carrier.raw.receiveBatchSize", "CarrierReceiveBatchSize", "CarrierBatchLabel", null),
+            ("settings.carrier.raw.pollMilliseconds", "CarrierPollMilliseconds", "CarrierPollLabel", null),
+        ];
+        foreach ((string automationId, string binding, string label, string? enabled) in fields)
+        {
+            XElement box = ControlByAutomationId(settings, automationId);
+            Assert.Equal("TextBox", box.Name.LocalName);
+            string help = label[..^"Label".Length] + "Help";
+            Assert.Equal("{Binding " + binding + ", Mode=TwoWay}", (string?)box.Attribute("Text"));
+            Assert.Equal("{Binding " + label + "}", (string?)box.Attribute("AutomationProperties.Name"));
+            Assert.Equal("{Binding " + help + "}", (string?)box.Attribute("AutomationProperties.HelpText"));
+            Assert.Equal("{Binding #" + label + "}", (string?)box.Attribute("AutomationProperties.LabeledBy"));
+            Assert.Contains("field", ((string?)box.Attribute("Classes") ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            if (enabled is not null)
+            {
+                Assert.Equal("{Binding " + enabled + "}", (string?)box.Attribute("IsEnabled"));
+            }
+            Assert.Contains(editor.Descendants(), element =>
+                element.Name.LocalName == "TextBlock" && (string?)element.Attribute(Xaml + "Name") == label
+                && (string?)element.Attribute("Text") == "{Binding " + label + "}");
+            Assert.Contains(editor.Descendants(), element =>
+                element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding " + help + "}");
+        }
+
+        (string AutomationId, string Binding, string Label, string Help)[] toggles =
+        [
+            ("settings.carrier.rawEnable", "IsFastTcpRawConfigured", "CarrierRawEnableLabel", "CarrierRawEnableHelp"),
+            ("settings.carrier.raw.validateOfficialWinDivertSupply", "CarrierValidateSupply", "CarrierValidateSupplyLabel", "CarrierValidateSupplyHelp"),
+            ("settings.carrier.raw.enableTcpTimestamps", "CarrierEnableTcpTimestamps", "CarrierTimestampsLabel", "CarrierTimestampsHelp"),
+        ];
+        foreach ((string automationId, string binding, string label, string help) in toggles)
+        {
+            XElement toggle = ControlByAutomationId(settings, automationId);
+            Assert.Equal("ToggleSwitch", toggle.Name.LocalName);
+            Assert.Equal("{Binding " + binding + ", Mode=TwoWay}", (string?)toggle.Attribute("IsChecked"));
+            Assert.Equal("{Binding CarrierRawOnText}", (string?)toggle.Attribute("OnContent"));
+            Assert.Equal("{Binding CarrierRawOffText}", (string?)toggle.Attribute("OffContent"));
+            Assert.Equal("{Binding " + label + "}", (string?)toggle.Attribute("AutomationProperties.Name"));
+            Assert.Equal("{Binding " + help + "}", (string?)toggle.Attribute("AutomationProperties.HelpText"));
+            Assert.Equal("{Binding #" + label + "}", (string?)toggle.Attribute("AutomationProperties.LabeledBy"));
+            Assert.Contains(editor.Descendants(), element =>
+                element.Name.LocalName == "TextBlock" && (string?)element.Attribute(Xaml + "Name") == label
+                && (string?)element.Attribute("Text") == "{Binding " + label + "}");
+        }
+
+        XElement rawSection = ControlByAutomationId(settings, "settings.carrier.raw.localAddress")
+            .Ancestors().First(element => element.Name.LocalName == "StackPanel" && (string?)element.Attribute("IsVisible") == "{Binding IsFastTcpRawConfigured}");
+        foreach ((string automationId, _, _, _) in fields.Skip(1))
+        {
+            Assert.Contains(rawSection.Descendants(), element => (string?)element.Attribute("AutomationProperties.AutomationId") == automationId);
+        }
+        Assert.Contains(rawSection.Descendants(), element =>
+            element.Name.LocalName == "Button" && (string?)element.Attribute("Command") == "{Binding RemoveFastTcpRawCommand}"
+            && element.Descendants().Any(child => (string?)child.Attribute("Text") == "{Binding CarrierRemoveRawText}"));
+
+        XElement hint = editor.Descendants().Single(element =>
+            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding CarrierValidationHint}");
+        Assert.Equal("Polite", (string?)hint.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Equal("{Binding HasCarrierValidationHint}", (string?)hint.Parent!.Attribute("IsVisible"));
+        Assert.Contains("noticeWarn", ((string?)hint.Parent!.Attribute("Classes") ?? string.Empty).Split(' '));
+
+        Assert.DoesNotContain(editor.Descendants(), element => element.Name.LocalName == "PasswordBox");
+        string[] admissionBindings = editor.Descendants()
+            .Where(element => element.Name.LocalName == "TextBox")
+            .Select(element => (string?)element.Attribute("Text") ?? string.Empty)
+            .Where(text => text.Contains("AdmissionKey", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(["{Binding CarrierAdmissionKeyEnv, Mode=TwoWay}"], admissionBindings);
+
+        foreach (string binding in new[]
+                 {
+                     "RuntimeCarrierPlanText", "RuntimeCarrierLabel", "RuntimeCarrierActiveLabel", "RuntimeCarrierActiveText",
+                     "RuntimeCarrierFallbackLabel", "RuntimeCarrierFallbackText",
+                 })
+        {
+            Assert.Contains(settings.Descendants(), element =>
+                element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding " + binding + "}");
+        }
+        Assert.Contains(settings.Descendants(), element =>
+            element.Name.LocalName == "Border" && (string?)element.Attribute("IsVisible") == "{Binding HasRuntimeCarrierPlan}"
+            && element.Descendants().Any(child => (string?)child.Attribute("Text") == "{Binding RuntimeCarrierPlanText}"));
+
+        XDocument dashboard = LoadUi("Views/DashboardView.axaml");
+        foreach (string binding in new[] { "ConfiguredCarrierLabel", "ConfiguredCarrierText", "FallbackStateLabel", "FallbackStateText", "ValidatedCarrierText" })
+        {
+            AssertTextBinding(dashboard, binding);
+        }
+        Assert.Contains(dashboard.Descendants(), element =>
+            element.Name.LocalName == "Border" && (string?)element.Attribute("IsVisible") == "{Binding HasConfiguredCarrierText}"
+            && element.Descendants().Any(child => (string?)child.Attribute("Text") == "{Binding ConfiguredCarrierText}")
+            && element.Descendants().Any(child => (string?)child.Attribute("Text") == "{Binding FallbackStateText}"));
+        XDocument network = LoadUi("Views/NetworkView.axaml");
+        foreach (string binding in new[] { "FallbackLabel", "FallbackStateText", "RuntimeCarrierPlanText", "RuntimeCarrierLabel" })
+        {
+            AssertTextBinding(network, binding);
+        }
+        Assert.Contains(network.Descendants(), element =>
+            element.Name.LocalName == "StackPanel" && (string?)element.Attribute("IsVisible") == "{Binding HasRuntimeCarrierPlan}"
+            && element.Descendants().Any(child => (string?)child.Attribute("Text") == "{Binding RuntimeCarrierPlanText}"));
+        XDocument tools = LoadUi("Views/ToolsView.axaml");
+        foreach (string binding in new[] { "SnapshotCarrierPlanText", "SnapshotCarrierLabel", "SnapshotActiveCarrierText", "SnapshotActiveCarrierLabel", "SnapshotFallbackStateText", "SnapshotFallbackLabel" })
+        {
+            AssertTextBinding(tools, binding);
+        }
+    }
+
     private static XElement AssertProgress(XDocument document, string visibilityBinding)
     {
         XElement progress = document.Descendants().Single(element => element.Name.LocalName == "ProgressBar");

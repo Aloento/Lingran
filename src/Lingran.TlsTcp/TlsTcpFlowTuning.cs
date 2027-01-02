@@ -4,10 +4,8 @@ using Lingran.TunnelCore;
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// Opt-in A/B experiment hook for the T1 flow-mux credit-return batch. Default behavior is unchanged unless
-/// the process environment sets LINGRAN_T1_FLOW_UPDATE_THRESHOLD_BYTES (bytes consumed before a WindowUpdate
-/// is sent, clamped to the configured flow receive window). This only changes when bounded flow credit is
-/// returned; it never adds pacing, retransmission or any second reliability domain.
+/// Optional tuning for T1 flow control. LINGRAN_T1_FLOW_UPDATE_THRESHOLD_BYTES sets how many consumed bytes
+/// trigger a WindowUpdate, clamped to the flow receive window. Credit return is otherwise unchanged.
 /// </summary>
 internal static class TlsTcpFlowTuning
 {

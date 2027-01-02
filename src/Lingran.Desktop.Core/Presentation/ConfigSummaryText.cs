@@ -7,6 +7,10 @@ namespace Lingran.Desktop.Core.Presentation;
 /// <summary>Formats only fields of the non-secret configuration summary into localized text.</summary>
 public static class ConfigSummaryText
 {
+    /// <summary>Formats the configured carrier plan (profile, TLS backend, fallback and opt-in raw status).</summary>
+    public static string Carrier(AppLocalizer text, ClientConfigSummary summary) =>
+        CarrierPresentation.PlanText(text, summary.Carrier);
+
     /// <summary>Formats the node and pool counts.</summary>
     public static string Nodes(AppLocalizer text, ClientConfigSummary summary) =>
         text.Format("settings.summary.nodes", summary.NodeCount, summary.PoolCount);
@@ -70,6 +74,7 @@ public static class ConfigSummaryText
     {
         List<string> lines =
         [
+            Carrier(text, summary),
             Nodes(text, summary),
             Policy(text, summary),
             LocalProxy(text, summary),
@@ -85,6 +90,7 @@ public static class ConfigSummaryText
     /// <summary>Network cards for configured endpoints and non-runtime intent.</summary>
     public static IReadOnlyList<TextSection> NetworkSections(AppLocalizer text, ClientConfigSummary summary) =>
     [
+        new TextSection(text["network.carrier.title"], Carrier(text, summary)),
         new TextSection(text["network.localProxy.title"],
             text.Format("network.localProxy.line", summary.LocalProxyBind, summary.LocalProxyPort)),
         new TextSection(text["network.lan.title"], Lan(text, summary)),

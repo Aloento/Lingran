@@ -169,13 +169,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                             "cli.fasttcp_raw_admission_key_invalid", "$.quicStream.fastTcpRaw.admissionKeyEnv",
                             "The FastTCP raw admission key environment variable is missing or does not decode to at least 16 bytes.")]);
                     }
-                    StreamCoreTlsBackend tlsBackend = configured.TlsBackend switch
-                    {
-                        QuicStreamTlsBackend.Auto => StreamCoreTlsBackend.Auto,
-                        QuicStreamTlsBackend.Platform => StreamCoreTlsBackend.Platform,
-                        QuicStreamTlsBackend.Portable => StreamCoreTlsBackend.Portable,
-                        _ => throw new ArgumentOutOfRangeException(nameof(configured), configured.TlsBackend, "Unknown StreamCoreV1 TLS backend."),
-                    };
+                    StreamCoreTlsBackend tlsBackend = MapTlsBackend(configured.TlsBackend);
                     if (configured.FastTcpFallbackEnabled)
                     {
                         var threeTierPrimaryOptions = new StreamCoreClientOptions { TrustRoots = trustRoots, TlsBackend = tlsBackend };
@@ -201,7 +195,11 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 }
                 else if (configured.Profile == QuicStreamProfile.StreamCoreV1)
                 {
-                    var primaryOptions = new StreamCoreClientOptions { TrustRoots = trustRoots };
+                    var primaryOptions = new StreamCoreClientOptions
+                    {
+                        TrustRoots = trustRoots,
+                        TlsBackend = MapTlsBackend(configured.TlsBackend),
+                    };
                     if (configured.TcpFallbackEnabled)
                     {
                         var fallbackOptions = new TlsTcpClientOptions
@@ -300,6 +298,14 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             }
         }
     }
+
+    internal static StreamCoreTlsBackend MapTlsBackend(QuicStreamTlsBackend backend) => backend switch
+    {
+        QuicStreamTlsBackend.Auto => StreamCoreTlsBackend.Auto,
+        QuicStreamTlsBackend.Platform => StreamCoreTlsBackend.Platform,
+        QuicStreamTlsBackend.Portable => StreamCoreTlsBackend.Portable,
+        _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Unknown StreamCoreV1 TLS backend."),
+    };
 
     public async ValueTask DisposeAsync()
     {

@@ -154,6 +154,26 @@ public sealed class ToolsPageViewModel : PageViewModel
         }
     }
 
+    /// <summary>Label for the configured carrier plan attached to the snapshot.</summary>
+    public string SnapshotCarrierLabel => Text["carrier.plan.configuredLabel"];
+
+    /// <summary>All configured carrier plan lines from the loaded runtime configuration, or the no-configuration state.</summary>
+    public string SnapshotCarrierPlanText => _runtime is null
+        ? Text["tools.snapshot.notAttached"]
+        : string.IsNullOrEmpty(_runtime.CarrierPlanText) ? Text["tools.snapshot.sourceNone"] : _runtime.CarrierPlanText;
+
+    /// <summary>Label for the carrier currently reported by the runtime.</summary>
+    public string SnapshotActiveCarrierLabel => Text["dashboard.metrics.carrier"];
+
+    /// <summary>Active carrier formatted from the runtime snapshot, or a neutral dash.</summary>
+    public string SnapshotActiveCarrierText => _runtime?.CarrierText ?? "—";
+
+    /// <summary>Label for the primary-versus-fallback tier state.</summary>
+    public string SnapshotFallbackLabel => Text["carrier.fallback.stateLabel"];
+
+    /// <summary>Whether the connected carrier is the primary path, a fallback tier or unverified.</summary>
+    public string SnapshotFallbackStateText => _runtime?.FallbackStateText ?? Text["carrier.active.awaiting"];
+
     /// <summary>Heading of the runtime activity log card.</summary>
     public string RuntimeLogTitle => Text["tools.log.title"];
 

@@ -131,6 +131,8 @@ public sealed record DesktopRuntimeConfigSummary
     public required int LocalProxyPort { get; init; }
     public required bool UsesCustomDns { get; init; }
     public bool HasPolicyRules { get; init; }
+    /// <summary>The configured carrier plan derived from quicStream; never contains resolved secrets.</summary>
+    public DesktopRuntimeCarrierPlan? Carrier { get; init; }
 
     public override string ToString() => "nodes=" + NodeCount.ToString(CultureInfo.InvariantCulture)
         + " pools=" + PoolCount.ToString(CultureInfo.InvariantCulture)
@@ -138,6 +140,74 @@ public sealed record DesktopRuntimeConfigSummary
 }
 
 public sealed record DesktopRuntimeConfiguredNode(string Id, string? Name);
+
+/// <summary>The effective carrier mode selected by the validated quicStream configuration.</summary>
+public enum DesktopRuntimeCarrierMode
+{
+    StreamCoreWithT1Fallback,
+    StreamCoreOnly,
+    TlsTcpOnly,
+    Http3Exit,
+    ThreeTier,
+    FastTcpRawOnly,
+}
+
+/// <summary>
+/// The configured carrier plan reported by the runtime. It mirrors the Config semantics for opt-in
+/// FastTCP raw and three-tier fallback without changing them, and it carries only the admission-key
+/// environment variable name, never a key value.
+/// </summary>
+public sealed record DesktopRuntimeCarrierPlan
+{
+    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.StreamCoreV1;
+    public QuicStreamTlsBackend TlsBackend { get; init; } = QuicStreamTlsBackend.Auto;
+    public QuicStreamLookProfile LookProfile { get; init; } = QuicStreamLookProfile.Default;
+    public bool? TcpFallback { get; init; }
+    public bool TcpFallbackEnabled { get; init; }
+    public int TlsTcpFlowWindowBytes { get; init; }
+    public bool FastTcpRawConfigured { get; init; }
+    public bool? FastTcpFallback { get; init; }
+    public bool FastTcpFallbackEnabled { get; init; }
+    public bool FastTcpRawOnlyEnabled { get; init; }
+    public bool FastTcpRawKillSwitch { get; init; }
+    public FastTcpRawProtocolProfile? FastTcpRawProtocolProfile { get; init; }
+    public string? AdmissionKeyEnvironment { get; init; }
+    public int? FastTcpRawServerPort { get; init; }
+
+    /// <summary>The mode the composition entry point selects for a validated configuration.</summary>
+    public DesktopRuntimeCarrierMode Mode => Profile switch
+    {
+        QuicStreamProfile.TlsTcpV1 => DesktopRuntimeCarrierMode.TlsTcpOnly,
+        QuicStreamProfile.Http3Exit => DesktopRuntimeCarrierMode.Http3Exit,
+        QuicStreamProfile.StreamCoreV1 when FastTcpFallbackEnabled => DesktopRuntimeCarrierMode.ThreeTier,
+        QuicStreamProfile.StreamCoreV1 when FastTcpRawOnlyEnabled => DesktopRuntimeCarrierMode.FastTcpRawOnly,
+        QuicStreamProfile.StreamCoreV1 when TcpFallbackEnabled => DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback,
+        _ => DesktopRuntimeCarrierMode.StreamCoreOnly,
+    };
+
+    /// <summary>Builds the carrier plan from a validated client quicStream section, applying Config defaults.</summary>
+    public static DesktopRuntimeCarrierPlan From(ClientQuicStreamConfig? config)
+    {
+        config ??= new ClientQuicStreamConfig();
+        return new DesktopRuntimeCarrierPlan
+        {
+            Profile = config.Profile,
+            TlsBackend = config.TlsBackend,
+            LookProfile = config.LookProfile,
+            TcpFallback = config.TcpFallback,
+            TcpFallbackEnabled = config.TcpFallbackEnabled,
+            TlsTcpFlowWindowBytes = config.TlsTcpFlowWindowBytes,
+            FastTcpRawConfigured = config.FastTcpRaw is not null,
+            FastTcpFallback = config.FastTcpFallback,
+            FastTcpFallbackEnabled = config.FastTcpFallbackEnabled,
+            FastTcpRawOnlyEnabled = config.FastTcpRawOnlyEnabled,
+            FastTcpRawKillSwitch = config.FastTcpRaw is not null && config.FastTcpFallback == false,
+            FastTcpRawProtocolProfile = config.FastTcpRaw?.ProtocolProfile,
+            AdmissionKeyEnvironment = config.FastTcpRaw?.AdmissionKeyEnv,
+            FastTcpRawServerPort = config.FastTcpRaw?.ServerPort,
+        };
+    }
+}
 
 /// <summary>The real bound loopback entry endpoint. SOCKS5 CONNECT and HTTP CONNECT share this endpoint; UDP ASSOCIATE is unavailable in the desktop runtime.</summary>
 public sealed record DesktopRuntimeLocalProxy
@@ -153,7 +223,7 @@ public sealed record DesktopRuntimeLocalProxy
     public override string ToString() => Authority;
 }
 
-/// <summary>The carrier actually in use by a connected exit (StreamCoreV1, T1/TLS-TCP or explicit opt-in HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
+/// <summary>The carrier actually in use by a connected exit (StreamCoreV1, T1/TLS-TCP, explicit opt-in FastTCP raw or HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
 public sealed record DesktopRuntimeCarrier
 {
     public required string Name { get; init; }
@@ -200,6 +270,8 @@ public static class DesktopRuntimeCapabilities
     [
         new() { Id = "transport.streamcore-tls13", Name = "StreamCoreV1 over UDP with TLS 1.3", Available = true, Detail = "Default UDP carrier; quicStream.tcpFallback defaults to true, adding T1/TLS-TCP fallback with caller-supplied trust roots and strict hostname validation." },
         new() { Id = "transport.tls-tcp-t1", Name = "T1/TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCoreV1 UDP is unavailable, or selected directly with quicStream.profile: tlsTcpV1; TCP exits only." },
+        new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpRaw: requires profile streamCoreV1, one node, OS capture (linuxTunInterface or operator-supplied WinDivert), an admission key resolved from the environment variable named by admissionKeyEnv (the key value is never shown), and tcpFallback: false for legacy raw-only mode. Never a default; startup failures fail closed without silently falling back." },
+        new() { Id = "transport.three-tier-fallback", Name = "StreamCoreV1 -> FastTCP raw -> T1 three-tier fallback (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpFallback: true with tcpFallback enabled, a fastTcpRaw block and a distinct fastTcpRaw.serverPort; it requires a single node. fastTcpFallback: false is a kill switch that skips the raw block and keeps ordinary StreamCoreV1/T1. The default stays StreamCoreV1 UDP with T1/TLS-TCP fallback." },
         new() { Id = "entry.socks5-connect", Name = "SOCKS5 CONNECT", Available = true, Detail = "Served on the real loopback mixed entry endpoint." },
         new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = false, Detail = "Disabled in the desktop runtime; TCP exits are served through the configured carrier." },
         new() { Id = "entry.http-connect", Name = "HTTP CONNECT", Available = true, Detail = "Served on the same loopback entry endpoint as SOCKS5." },
@@ -259,7 +331,7 @@ public static class DesktopRuntimeValidationNotEvaluated
 {
     public static IReadOnlyList<string> All { get; } =
     [
-        "server-reachability: ValidateAsync does not open a connection; ConnectAsync performs the real StreamCoreV1 UDP/TLS 1.3 probe and, when unavailable, the T1/TLS-TCP fallback handshake.",
+        "server-reachability: ValidateAsync does not open a connection; ConnectAsync composes and starts the configured carrier (StreamCoreV1 UDP/TLS 1.3 with T1/TLS-TCP fallback by default, or the explicitly configured TLS-TCP, HTTP/3 exit, FastTCP raw or three-tier profile) and reports the real handshake and active exit carrier.",
         "policy-health-probes: ValidateAsync compiles the policy and enables ClientHost-derived health at runtime only; it runs no latency or reachability measurement.",
         "tun, system-proxy, fake-ip, lan-share, relay: unsupported and fail closed; no system setting is read or changed.",
         "node-snapshot-store: not part of Original configuration loading; no snapshot bundle is read or written by this runtime.",

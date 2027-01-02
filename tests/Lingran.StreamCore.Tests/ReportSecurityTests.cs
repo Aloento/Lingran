@@ -297,6 +297,77 @@ public sealed class ReportSecurityTests
     }
 
     [Fact]
+    public void HighRttHarqRepairProvenLostByWatermarkRetriesOnNextReport()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 1, extraRows: 0, repairMaxPerReport: 1, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet, adaptiveInitialLoss: 0.20);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 800);
+        sender.ProcessReport(100_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry partial = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 0x7F, ParityMask = 0, ReceivedData = 7, ReceivedParity = 0 };
+        sender.ProcessReport(130_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(131_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        uint repairSeq = batch.Single(p => p.Kind == StreamCorePacketKind.RepairData).Seq;
+        // A report 100 ms after the repair echoes its watermark while still missing the symbol, proving loss. It
+        // must be retried immediately instead of waiting the full 1.25*SRTT+margin (~190 ms).
+        sender.ProcessReport(231_000, BuildReport(cfg, receiverCtx, 3, repairSeq, repairSeq, 0, 0, 0, partial));
+        Assert.Equal(1, sender.RepairQueueCount);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        // A report behind the repair sequence cannot prove loss and must not cause a duplicate retry.
+        batch.Clear();
+        sender.CollectSendBatch(232_000, cfg.BurstPackets, batch);
+        uint retrySeq = batch.Single(p => p.Kind == StreamCorePacketKind.RepairData).Seq;
+        sender.ProcessReport(233_000, BuildReport(cfg, receiverCtx, 4, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(0, sender.RepairQueueCount);
+        // The retry's own watermark (after a full RTT) also clears the new in-flight repair when that too is lost.
+        sender.ProcessReport(332_000, BuildReport(cfg, receiverCtx, 5, retrySeq, retrySeq, 0, 0, 0, partial));
+        Assert.Equal(1, sender.RepairQueueCount);
+    }
+
+    [Fact]
+    public void LowLossHarqRetryStillWaitsForReportTimeout()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 1, extraRows: 0, repairMaxPerReport: 1, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 800);
+        sender.ProcessReport(100_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry partial = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 0x7F, ParityMask = 0, ReceivedData = 7, ReceivedParity = 0 };
+        sender.ProcessReport(130_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, partial));
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(131_000, cfg.BurstPackets, batch);
+        uint repairSeq = batch.Single(p => p.Kind == StreamCorePacketKind.RepairData).Seq;
+        // At 2% estimated loss the high-loss watermark fast retry must stay disabled: a 100 ms report covering the
+        // repair is still inside the normal full-RTT+margin retry interval, so no duplicate is queued yet.
+        sender.ProcessReport(231_000, BuildReport(cfg, receiverCtx, 3, repairSeq, repairSeq, 0, 0, 0, partial));
+        Assert.Equal(0, sender.RepairQueueCount);
+        sender.ProcessReport(331_000, BuildReport(cfg, receiverCtx, 4, repairSeq, repairSeq, 0, 0, 0, partial));
+        Assert.Equal(1, sender.RepairQueueCount);
+    }
+
+    [Fact]
+    public void QueuedHarqRepairIsNotDuplicatedByInFlightTimeout()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 1, extraRows: 0, repairMaxPerReport: 1, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 800);
+        sender.ProcessReport(100_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry partial = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 0x7F, ParityMask = 0, ReceivedData = 7, ReceivedParity = 0 };
+        sender.ProcessReport(130_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(1, sender.RepairQueueCount);
+        Assert.Equal(1, sender.RepairBytesQueued / packet);
+        // Never call CollectSendBatch: the repair is still queued when the full-RTT retry timeout elapses.
+        sender.ProcessReport(400_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(1, sender.RepairQueueCount);
+        Assert.Equal(1, sender.RepairBytesQueued / packet);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(401_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.Equal(0, sender.RepairQueueCount);
+    }
+
+    [Fact]
     public void ExtraParityRowsBatchWithinPerReportAndPerBlockBudgets()
     {
         const int packet = 140;

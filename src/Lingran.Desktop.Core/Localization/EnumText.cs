@@ -45,6 +45,40 @@ public static class EnumText
         _ => mode.ToString(),
     };
 
+    /// <summary>Localized carrier profile name.</summary>
+    public static string ForCarrierProfile(AppLocalizer text, QuicStreamProfile profile) => profile switch
+    {
+        QuicStreamProfile.StreamCoreV1 => text["enum.carrier.profile.streamCoreV1"],
+        QuicStreamProfile.TlsTcpV1 => text["enum.carrier.profile.tlsTcpV1"],
+        QuicStreamProfile.Http3Exit => text["enum.carrier.profile.http3Exit"],
+        _ => profile.ToString(),
+    };
+
+    /// <summary>Localized StreamCoreV1 TLS backend name.</summary>
+    public static string ForTlsBackend(AppLocalizer text, QuicStreamTlsBackend backend) => backend switch
+    {
+        QuicStreamTlsBackend.Auto => text["enum.carrier.tlsBackend.auto"],
+        QuicStreamTlsBackend.Platform => text["enum.carrier.tlsBackend.platform"],
+        QuicStreamTlsBackend.Portable => text["enum.carrier.tlsBackend.portable"],
+        _ => backend.ToString(),
+    };
+
+    /// <summary>Localized HTTP/3 look profile name.</summary>
+    public static string ForLookProfile(AppLocalizer text, QuicStreamLookProfile profile) => profile switch
+    {
+        QuicStreamLookProfile.Default => text["enum.carrier.lookProfile.default"],
+        QuicStreamLookProfile.U2Look => text["enum.carrier.lookProfile.u2Look"],
+        _ => profile.ToString(),
+    };
+
+    /// <summary>Localized FastTCP raw protocol profile name.</summary>
+    public static string ForFastTcpProtocolProfile(AppLocalizer text, FastTcpRawProtocolProfile profile) => profile switch
+    {
+        FastTcpRawProtocolProfile.Default => text["enum.fastTcp.protocolProfile.default"],
+        FastTcpRawProtocolProfile.LossyWan => text["enum.fastTcp.protocolProfile.lossyWan"],
+        _ => profile.ToString(),
+    };
+
     /// <summary>Joins identifiers for compact display, or returns an em dash when empty.</summary>
     public static string JoinOrDash(IEnumerable<string> values)
     {

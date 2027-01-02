@@ -146,4 +146,29 @@ public sealed class TlsTcpFlowWindowOverrideTests
         Assert.Equal(16, conflictFlows);
         Assert.Throws<ArgumentOutOfRangeException>(() => TlsTcpFlowTuning.ValidateReceiveWindowBudget(conflictWindow, conflictFlows));
     }
+
+    [Fact]
+    public void Auto_high_32MiB_window_override_caps_flows_at_eight_and_fits_the_256MiB_budget()
+    {
+        var c6 = Env(
+            (TunnelLinkTuningPolicy.AutoVariable, "1"),
+            (TunnelLinkTuningPolicy.ProbeVariable, "1000"),
+            (TunnelLinkTuningPolicy.HbWindowVariable, "33554432"));
+        int window = TlsTcpFlowTuning.FlowReceiveWindowBytes(4 * 1024 * 1024, c6, false, out bool windowOverridden);
+        int maxFlows = TlsTcpFlowTuning.MaxConcurrentFlows(64, c6, false, out bool flowsOverridden);
+        int serverMaxFlows = TlsTcpFlowTuning.ServerMaxConcurrentFlows(64, c6, false, out bool serverCapped);
+        int serverPerConnection = TlsTcpFlowTuning.ServerMaxConcurrentFlows(64, c6, false, out _);
+        Assert.True(windowOverridden && flowsOverridden && serverCapped);
+        Assert.Equal(32 * 1024 * 1024, window);
+        Assert.Equal(8, maxFlows);
+        Assert.Equal(8, serverMaxFlows);
+        Assert.Equal(8, serverPerConnection);
+        Assert.Equal(256L * 1024 * 1024, (long)window * maxFlows);
+        TlsTcpFlowTuning.ValidateReceiveWindowBudget(window, maxFlows);
+        TlsTcpFlowTuning.ValidateServerReceiveWindowBudget(window, serverMaxFlows, 4, serverPerConnection);
+
+        // One flow beyond the eight-flow cap no longer fits with a 32 MiB window.
+        Assert.Throws<ArgumentOutOfRangeException>(() => TlsTcpFlowTuning.ValidateReceiveWindowBudget(window, 9));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TlsTcpFlowTuning.ValidateServerReceiveWindowBudget(window, 16, 4, 16));
+    }
 }

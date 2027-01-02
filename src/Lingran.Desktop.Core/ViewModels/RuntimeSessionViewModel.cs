@@ -1,6 +1,7 @@
 using System.Globalization;
 using Lingran.Desktop.Core.Infrastructure;
 using Lingran.Desktop.Core.Localization;
+using Lingran.Desktop.Core.Presentation;
 using Lingran.Desktop.Core.Services;
 using Lingran.Desktop.Runtime;
 
@@ -179,9 +180,24 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     public bool HasErrorReference => !string.IsNullOrEmpty(ErrorReference);
 
     /// <summary>Active carrier label, or a neutral dash before a connection starts.</summary>
-    public string CarrierText => _snapshot.Carrier is { } carrier
-        ? FormatCarrier(carrier.Name) + " · " + FormatTls(carrier.TlsVersion)
-        : "—";
+    public string CarrierText => CarrierPresentation.FormatActive(_snapshot.Carrier);
+
+    /// <summary>Configured carrier mode and TLS/look caveat from the loaded configuration plan, or empty before a load.</summary>
+    public string ConfiguredCarrierText => _snapshot.Configuration?.Carrier is { } plan
+        ? CarrierPresentation.Compact(_text, plan)
+        : string.Empty;
+
+    /// <summary>All configured carrier plan lines for detail cards, or empty before a load.</summary>
+    public string CarrierPlanText => _snapshot.Configuration?.Carrier is { } plan
+        ? CarrierPresentation.PlanText(_text, plan)
+        : string.Empty;
+
+    /// <summary>Whether the loaded configuration carries a carrier plan projection.</summary>
+    public bool HasConfiguredCarrier => _snapshot.Configuration?.Carrier is not null;
+
+    /// <summary>Whether the connected carrier is the configured primary path, a fallback tier or unverified.</summary>
+    public string FallbackStateText =>
+        CarrierPresentation.ObservedTier(_text, _snapshot.Configuration?.Carrier, _snapshot.Carrier);
 
     /// <summary>The real loopback entry endpoint, or a neutral dash while it is not listening.</summary>
     public string LocalProxyText => _snapshot.LocalProxy?.Authority ?? "—";
@@ -387,17 +403,6 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
         DesktopRuntimeErrorKind.Unexpected => "unexpected",
         _ => "validation",
     };
-
-    private static string FormatCarrier(string name) => name switch
-    {
-        "streamcore-v1" => "StreamCoreV1",
-        "fasttcp-raw" => "FastTCP raw",
-        "tls-tcp-t1" => "T1/TLS-TCP",
-        "http3-exit" => "HTTP/3 exit (cover)",
-        _ => name,
-    };
-
-    private static string FormatTls(string version) => version.Equals("tls1.3", StringComparison.OrdinalIgnoreCase) ? "TLS 1.3" : version;
 
     /// <summary>Unsubscribes and releases the owned runtime host.</summary>
     public async ValueTask DisposeAsync()

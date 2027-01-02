@@ -202,13 +202,13 @@ public sealed class FastTcpRawServerHostTests
             finally { await flow.DisposeAsync(); }
         }
         FastTcpRawServerRuntime runtime = host.FastTcpRaw!;
-        Assert.Equal(2, runtime.AcceptedSessions);
-        Assert.Equal(2, bootstrapAuthority.RedeemedTokenCount);
-        Assert.Equal(2, runtime.Listener.Appearance.BootstrapTokensAccepted);
+        Assert.Equal(1, runtime.AcceptedSessions);
+        Assert.Equal(1, bootstrapAuthority.RedeemedTokenCount);
+        Assert.Equal(1, runtime.Listener.Appearance.BootstrapTokensAccepted);
         Assert.Equal(0, runtime.Listener.Appearance.BootstrapTokenRejections);
-        Assert.Equal(2, runtime.Listener.Appearance.AcceptedSessions);
+        Assert.Equal(1, runtime.Listener.Appearance.AcceptedSessions);
         Assert.Equal(0, runtime.Listener.Appearance.CoverBackendConnections);
-        Assert.Equal(2, handler.Requests);
+        Assert.Equal(1, handler.Requests);
         Assert.Null(host.FastTcpRaw!.LastAcceptError);
         await host.DisposeAsync();
     }
