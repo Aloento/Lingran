@@ -29,6 +29,9 @@ public static class Program
                 "weaknet-fasttcp" => await FastTcpWeakNetBench.RunAsync(rest).ConfigureAwait(false),
                 "raw-weaknet" => await RawTunWeakNetExperiment.RunRoleAsync(rest).ConfigureAwait(false),
                 "raw-tun-matrix" => await RawTunWeakNetExperiment.RunMatrixAsync(rest).ConfigureAwait(false),
+                "product-raw-tun" => await ProductRawTunExperiment.RunRoleAsync(rest).ConfigureAwait(false),
+                "product-raw-matrix" => await ProductRawTunExperiment.RunMatrixAsync(rest).ConfigureAwait(false),
+                "product-raw-selftest" => await ProductRawTunExperiment.RunSelfCheckAsync().ConfigureAwait(false),
                 "help" or "--help" or "-h" => Help(),
                 _ => Unknown(command),
             };
@@ -92,6 +95,14 @@ public static class Program
         Console.WriteLine("      raw-weaknet/raw-tun-matrix also accept the weaknet-fasttcp cc/parity/repair tuning flags; raw JSON adds");
         Console.WriteLine("      cpuMeasuredAlignedSeconds (server warmup->final + client post-warmup->CompleteWrites) alongside whole-run CPU.");
         Console.WriteLine("      --raw-transport-mode full|direct selects full-mux (default) or the product direct-wire control (TcpExit over TLS without TunnelCore mux/frames).");
+        Console.WriteLine("  product-raw-tun --role server|client --run-dir dir --interface name [--server-ip 10.77.0.2] [--client-ip 10.77.0.1]");
+        Console.WriteLine("      [--port 18443] [--cover-port 19443] [--bytes-mib 32] [--warmup-mib 8] [--flows n] [--seed n] [--timeout-seconds n]");
+        Console.WriteLine("      Linux root TUN lab running the actual StreamCoreServerHost, real Kestrel HTTPS bootstrap + bearer store,");
+        Console.WriteLine("      FastTcpRawServerRuntime/FastTcpRawExitSession, and ClientHost bootstrap with the lossyWan profile (shared mux).");
+        Console.WriteLine("  product-raw-matrix --run-dir newdir [--cells '1/20;1/120;5/20;5/120'] [--reps n] [--bytes-mib 32] [--warmup-mib 8]");
+        Console.WriteLine("      [--flows n] [--link-mbps n] [--queue-kib n] [--seed n] [--timeout-seconds n] [--out path] [--prefix text]");
+        Console.WriteLine("      Two own netns + TUN + veth/tc-netem; real product raw lab (not WAN, not WinDivert), one JSONL record per run.");
+        Console.WriteLine("  product-raw-selftest — non-root, non-Linux schema check of the generated ServerHost config and PKI fixture (no sockets opened).");
         return 0;
     }
 

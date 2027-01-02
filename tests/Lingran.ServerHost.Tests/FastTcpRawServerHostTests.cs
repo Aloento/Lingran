@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Nodes;
@@ -99,6 +101,83 @@ public sealed class FastTcpRawServerHostTests
         return document;
     }
 
+    private sealed class TrustingBootstrapHttpHandler : HttpMessageHandler
+    {
+        private readonly X509Certificate2 _root;
+        private readonly SocketsHttpHandler _handler;
+        private readonly HttpClient _client;
+        private int _requests;
+
+        public TrustingBootstrapHttpHandler(X509Certificate2 root, IPAddress? localAddress = null)
+        {
+            _root = root;
+            _handler = new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                AutomaticDecompression = DecompressionMethods.None,
+                SslOptions = new SslClientAuthenticationOptions
+                {
+                    EnabledSslProtocols = SslProtocols.Tls13,
+                    RemoteCertificateValidationCallback = Validate,
+                },
+            };
+            if (localAddress is not null)
+            {
+                _handler.ConnectCallback = async (context, cancellationToken) =>
+                {
+                    var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                    try
+                    {
+                        socket.Bind(new IPEndPoint(localAddress, 0));
+                        await socket.ConnectAsync(context.DnsEndPoint, cancellationToken).ConfigureAwait(false);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
+                };
+            }
+            _client = new HttpClient(_handler, disposeHandler: false);
+        }
+
+        public int Requests => Volatile.Read(ref _requests);
+
+        private bool Validate(object? sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
+        {
+            if (certificate is null) return false;
+            using var leaf = new X509Certificate2(certificate);
+            using var custom = new X509Chain();
+            custom.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            custom.ChainPolicy.CustomTrustStore.Add(_root);
+            custom.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            return custom.Build(leaf);
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            using var forwarded = new HttpRequestMessage(request.Method, request.RequestUri);
+            foreach (var header in request.Headers)
+                forwarded.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            return await _client.SendAsync(forwarded, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            // FakeTcpBootstrapHttpClient disposes its handler per fetch, while one raw exit uses these options for
+            // several flows. Keep the pinned-root transport alive until the fixture/test ends.
+        }
+
+        public void DisposeInner()
+        {
+            _client.Dispose();
+            _handler.Dispose();
+        }
+    }
+
     private sealed class IssueRawBootstrapHandler(FakeTcpBootstrapTokenAuthority authority, int targetPort) : HttpMessageHandler
     {
         private int _requests;
@@ -144,6 +223,7 @@ public sealed class FastTcpRawServerHostTests
             {
                 Authority = bootstrapAuthority,
                 TargetPort = rawPort,
+                BearerTokenStore = bearerStore,
             },
             FastTcpRaw = new ServerHostFastTcpRawOptions
             {
@@ -182,12 +262,12 @@ public sealed class FastTcpRawServerHostTests
         });
         await rawExit.ConfigureFastTcpAsync(context, cts.Token);
         await rawExit.StartAsync(cts.Token);
-        for (int flowIndex = 0; flowIndex < 2; flowIndex++)
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(async flowIndex =>
         {
             IEntryTcpFlow flow = await rawExit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, echo.Port), cts.Token);
             try
             {
-                byte[] payload = RandomNumberGenerator.GetBytes(64 * 1024 + 123);
+                byte[] payload = RandomNumberGenerator.GetBytes(512 * 1024 + flowIndex * 37);
                 await flow.WriteAsync(payload, cts.Token);
                 byte[] echoed = new byte[payload.Length];
                 int got = 0;
@@ -200,15 +280,19 @@ public sealed class FastTcpRawServerHostTests
                 Assert.Equal(payload, echoed);
             }
             finally { await flow.DisposeAsync(); }
-        }
+        }));
         FastTcpRawServerRuntime runtime = host.FastTcpRaw!;
-        Assert.Equal(2, runtime.AcceptedSessions);
-        Assert.Equal(2, bootstrapAuthority.RedeemedTokenCount);
-        Assert.Equal(2, runtime.Listener.Appearance.BootstrapTokensAccepted);
+        Assert.Equal(4, runtime.AcceptedSessions);
+        Assert.Equal(4, bootstrapAuthority.RedeemedTokenCount);
+        Assert.Equal(4, runtime.Listener.Appearance.BootstrapTokensAccepted);
         Assert.Equal(0, runtime.Listener.Appearance.BootstrapTokenRejections);
-        Assert.Equal(2, runtime.Listener.Appearance.AcceptedSessions);
+        Assert.Equal(4, runtime.Listener.Appearance.AcceptedSessions);
         Assert.Equal(0, runtime.Listener.Appearance.CoverBackendConnections);
-        Assert.Equal(2, handler.Requests);
+        Assert.Equal(4, handler.Requests);
+        var tunnelStats = runtime.MuxServer!.GetStats();
+        Assert.Equal(4, tunnelStats.FlowsOpened);
+        Assert.Equal(0, tunnelStats.FlowsRefused);
+        Assert.Equal(0, tunnelStats.ProtocolViolations);
         Assert.Null(host.FastTcpRaw!.LastAcceptError);
         await host.DisposeAsync();
     }
@@ -343,6 +427,101 @@ public sealed class FastTcpRawServerHostTests
         Assert.Null(host.FastTcpRaw!.LastAcceptError);
         await host.DisposeAsync();
         Assert.True(network.DroppedPackets >= 0);
+    }
+
+    [Tls13PlatformFact]
+    public async Task RawServerHost_LossyWanProfile_UsesRealKestrelHttpsBootstrap_AndIssuesFreshTokenPerFlow()
+    {
+        using var workspace = new TestDirectory();
+        await using var echo = new LoopbackEchoServer();
+        string store = workspace.PathOf("tokens");
+        var bearerStore = new JsonFileBearerTokenStore(store);
+        var tokens = new BearerTokenService(bearerStore);
+        using IssuedBearerToken issued = await tokens.IssueAsync("fasttcp-raw-real-bootstrap", TimeSpan.FromMinutes(10));
+        string bearer = issued.RevealSecret();
+        using var authority = TestCertificateAuthority.CreateRoot();
+        using IssuedTestCertificate leaf = authority.IssueLeaf([HostConfigJson.Domain]);
+        TestPkiFiles pki = TestPkiFilesFactory.Write(workspace, authority, leaf);
+        int coverPort = ReserveLoopbackPort(SocketType.Stream, ProtocolType.Tcp);
+        int rawPort = ReserveLoopbackPort(SocketType.Dgram, ProtocolType.Udp);
+        ServerConfig config = HostConfigJson.Parse(RawDocument(store, echo.Port, pki, coverPort, rawPort));
+        byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+        var bootstrapAuthority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        (InMemoryFastTcpPacketNetwork network, InMemoryFastTcpPacketDevice clientDevice, InMemoryFastTcpPacketDevice serverDevice) = await CreateDevices();
+        var options = new ServerHostOptions
+        {
+            AllowExternalCertificateFiles = true,
+            FastTcpBootstrap = new ServerHostFastTcpBootstrapOptions
+            {
+                Authority = bootstrapAuthority,
+                TargetPort = rawPort,
+                BearerTokenStore = bearerStore,
+            },
+            FastTcpRaw = new ServerHostFastTcpRawOptions
+            {
+                Device = new FastTcpRawDeviceOptions { PacketDeviceFactory = () => serverDevice },
+                AdmissionKey = admissionKey,
+                Authority = bootstrapAuthority,
+                ProtocolProfile = FastTcpRawProtocolProfile.LossyWan,
+            },
+        };
+        await using StreamCoreServerHost host = await StreamCoreServerHost.StartAsync(config, options);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        // The bootstrap token is bound to the HTTPS connection's source address, so make the HTTP transport use
+        // the same loopback source as the raw appearance packet (LocalAddress=127.0.0.2).
+        using var handler = new TrustingBootstrapHttpHandler(authority.Certificate, IPAddress.Parse("127.0.0.2"));
+        var bootstrap = new ClientHostFastTcpBootstrapOptions
+        {
+            CoverBaseUri = new Uri($"https://127.0.0.1:{coverPort}/"),
+            BearerToken = bearer,
+            TargetPort = rawPort,
+            HttpHandler = handler,
+            LocalAddress = IPAddress.Parse("127.0.0.2"),
+            ServerEndPoint = new IPEndPoint(IPAddress.Loopback, rawPort),
+            AdmissionKey = admissionKey,
+        };
+        ClientHostFastTcpBootstrapContext context = await ClientHostFastTcpBootstrap.AcquireAsync(bootstrap, cts.Token);
+        await using var rawExit = new FastTcpRawExitSession("node-raw-real-bootstrap", new FastTcpRawExitOptions
+        {
+            NodeId = "node-raw-real-bootstrap",
+            ServerName = HostConfigJson.Domain,
+            TrustRoots = [authority.Certificate],
+            Device = new FastTcpRawDeviceOptions { PacketDeviceFactory = () => clientDevice },
+            TlsBackend = StreamCoreTlsBackend.Portable,
+            HandshakeTimeout = TimeSpan.FromSeconds(15),
+            AdmissionTimeout = TimeSpan.FromSeconds(15),
+            ProtocolProfile = FastTcpRawProtocolProfile.LossyWan,
+        });
+        await rawExit.ConfigureFastTcpAsync(context, cts.Token);
+        await rawExit.StartAsync(cts.Token);
+        await Task.WhenAll(Enumerable.Range(0, 2).Select(async flowIndex =>
+        {
+            IEntryTcpFlow flow = await rawExit.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, echo.Port), cts.Token);
+            try
+            {
+                byte[] payload = RandomNumberGenerator.GetBytes(512 * 1024 + flowIndex);
+                await flow.WriteAsync(payload, cts.Token);
+                byte[] echoed = new byte[payload.Length];
+                int got = 0;
+                while (got < echoed.Length)
+                {
+                    int read = await flow.ReadAsync(echoed.AsMemory(got), cts.Token);
+                    if (read <= 0) throw new IOException("flow ended before echo completed");
+                    got += read;
+                }
+                Assert.Equal(payload, echoed);
+            }
+            finally { await flow.DisposeAsync(); }
+        }));
+        FastTcpRawServerRuntime runtime = host.FastTcpRaw!;
+        Assert.Equal(2, handler.Requests);
+        Assert.Equal(2, bootstrapAuthority.RedeemedTokenCount);
+        Assert.Equal(2, runtime.Listener.Appearance.BootstrapTokensAccepted);
+        Assert.Equal(0, runtime.Listener.Appearance.BootstrapTokenRejections);
+        Assert.Equal(2, runtime.Listener.Appearance.AcceptedSessions);
+        Assert.Equal(0, runtime.Listener.Appearance.CoverBackendConnections);
+        handler.DisposeInner();
+        await host.DisposeAsync();
     }
 
     [Fact]

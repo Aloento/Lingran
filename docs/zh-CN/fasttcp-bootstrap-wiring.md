@@ -161,7 +161,9 @@ lingran run --config client.json --trust-root root.pem
 
 稳定错误码：`fasttcp.raw.client.single_node_required`、`fasttcp.raw.client.admission_key_invalid`、`fasttcp.raw.client.device_invalid`（当前平台缺少 TUN 接口名 / 缺 WinDivert 路径或 filter / 批参数非法；不会打开设备）、`fasttcp.raw.client.bootstrap_invalid`（cover URI/地址/key/端口非法）；CLI 入口对缺失/短 key 另给 `cli.fasttcp_raw_admission_key_invalid`。`CarrierKind` 为 `ClientCarrierKind.FastTcpRaw`，Desktop/CLI 状态显示为 `fasttcp-raw` / `FastTCP raw`；配置诊断与普通输出不显示 key、token 或 WinDivert 路径。
 
-- 当前缺口：真实 Linux TUN/WinDivert 包路径与 netns/tc-netem 实测统一由 t2-perf A1 窗口验证（本任务未占 A1）；cover 并发/模糊/超时已在 FastTcpAppearance 测试覆盖，但真实生产流量长期统计仍待采。
+- **真实产品 raw TUN 实验夹具**：`Lingran.FastTcp.Experiment` 新增 `product-raw-selftest`、`product-raw-tun`、`product-raw-matrix`。该夹具不绕过产品入口：服务端启动真实 `StreamCoreServerHost`、Kestrel cover/bootstrap HTTPS、Bearer token store 与 `FastTcpRawServerRuntime`；客户端使用 `ClientHostFastTcpBootstrap.AcquireAsync`、`FastTcpRawExitSession` 与 `ClientHostFastTcpBootstrapOptions` 逐 flow 重新签发一次性 token，两端显式选择 `lossyWan`（共享 TunnelCore mux/AdaptiveFlowWindow），数据面经 Linux TUN 与自有 netns/veth/tc-netem。它是实验网测量，不是 WAN/WinDivert 证据。
+- **`product-raw-matrix` 的 netns 内前提**：夹具在两个自建网络命名空间中设置 `net.ipv4.ip_nonlocal_bind=1`（虚拟 raw 端点不赋在接口上而由 TUN 应用接管），并在 client netns 添加仅匹配 cover 目标端口 19443 的 SNAT（把 HTTPS bootstrap 的源地址映射为虚拟 raw 源 IP 10.77.0.1），使一次性 token 的源 IP/目标端口绑定与随后 appearance 包一致；不修改全局 sysctl 或宿主 netfilter。任何规则随自建 netns 删除。
+- 当前缺口：真实产品 raw TUN 夹具已就绪（默认/Config 仍为 `default`，不启用 `lossyWan`）；真实 Linux netns/tc-netem 数据与 cover 并发/模糊/超时仍待 A1 窗口采集，WinDivert 真实数据包路径尚未实测，不能以 direct harness 对照或本实验网结果冒充 WAN。
 
 ## 权限与多实例边界
 

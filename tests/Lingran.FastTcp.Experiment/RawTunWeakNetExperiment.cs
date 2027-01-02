@@ -28,6 +28,8 @@ internal static class RawTunWeakNetExperiment
 
     [DllImport("libc")]
     private static extern uint geteuid();
+    internal static uint GetEffectiveUid() => geteuid();
+    internal static Task<string> RunCaptureInternalAsync(string file, string[] args) => RunCaptureAsync(file, args);
 
     public static async Task<int> RunRoleAsync(string[] args)
     {
@@ -606,7 +608,7 @@ internal static class RawTunWeakNetExperiment
         return anyInvalid ? 1 : 0;
     }
 
-    private static async Task DumpTopologyAsync(string cellDir, string nsClient, string nsServer, string vethClient, string vethServer)
+    internal static async Task DumpTopologyAsync(string cellDir, string nsClient, string nsServer, string vethClient, string vethServer)
     {
         try
         {
@@ -633,7 +635,7 @@ internal static class RawTunWeakNetExperiment
         return ((await stdout.ConfigureAwait(false)) + (await stderr.ConfigureAwait(false))).Trim();
     }
 
-    private static async Task DumpRoleLogAsync(string cellDir, string fileName, Task<string>? content)
+    internal static async Task DumpRoleLogAsync(string cellDir, string fileName, Task<string>? content)
     {
         if (content is null) return;
         try
@@ -647,7 +649,7 @@ internal static class RawTunWeakNetExperiment
         }
     }
 
-    private static async Task SetupTopologyAsync(string nsClient, string nsServer, string vethClient, string vethServer,
+    internal static async Task SetupTopologyAsync(string nsClient, string nsServer, string vethClient, string vethServer,
         double rttMs, double lossPct, double reverseLossPct, double linkMbps, int queueKib)
     {
         await RunCheckedAsync("ip", new[] { "netns", "add", nsClient }).ConfigureAwait(false);
@@ -669,7 +671,7 @@ internal static class RawTunWeakNetExperiment
         await NsRunAsync(nsServer, "ip", new[] { "link", "set", vethServer, "up", "mtu", "1500" }).ConfigureAwait(false);
         foreach (string ns in new[] { nsClient, nsServer })
         {
-            await NsRunAsync(ns, "sysctl", new[] { "-qw", "net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0", "net.ipv4.conf.all.accept_local=1", "net.ipv4.conf." + TunName + ".rp_filter=0" }).ConfigureAwait(false);
+            await NsRunAsync(ns, "sysctl", new[] { "-qw", "net.ipv4.ip_forward=1", "net.ipv4.ip_nonlocal_bind=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0", "net.ipv4.conf.all.accept_local=1", "net.ipv4.conf." + TunName + ".rp_filter=0" }).ConfigureAwait(false);
         }
         // Raw virtual endpoint IPs are not assigned to any local interface. Kernel traffic to our own endpoint must
         // be delivered to our TUN (carrier/listener read); traffic to the peer endpoint must leave the Ethernet veth
@@ -702,7 +704,7 @@ internal static class RawTunWeakNetExperiment
         await RunCheckedAsync("ip", args.ToArray()).ConfigureAwait(false);
     }
 
-    private static async Task RunCheckedAsync(string file, string[] args, bool ignoreFailure = false)
+    internal static async Task RunCheckedAsync(string file, string[] args, bool ignoreFailure = false)
     {
         var startInfo = new ProcessStartInfo(file) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (string a in args) startInfo.ArgumentList.Add(a);
@@ -715,13 +717,13 @@ internal static class RawTunWeakNetExperiment
             throw new InvalidOperationException(file + " " + string.Join(" ", args) + " failed (exit " + process.ExitCode + "): " + output);
     }
 
-    private static (Process Process, Task<string> StdOut, Task<string> StdErr) StartRole(string host, bool hostIsDotnet, string assembly, string ns, string runDir, string role, List<string> baseArgs)
+    internal static (Process Process, Task<string> StdOut, Task<string> StdErr) StartRole(string host, bool hostIsDotnet, string assembly, string ns, string runDir, string role, List<string> baseArgs, string roleCommand = "raw-weaknet")
     {
         var startInfo = new ProcessStartInfo("ip") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         startInfo.ArgumentList.Add("netns"); startInfo.ArgumentList.Add("exec"); startInfo.ArgumentList.Add(ns);
         startInfo.ArgumentList.Add(host);
         if (hostIsDotnet) startInfo.ArgumentList.Add(assembly);
-        startInfo.ArgumentList.Add("raw-weaknet");
+        startInfo.ArgumentList.Add(roleCommand);
         startInfo.ArgumentList.Add("--role"); startInfo.ArgumentList.Add(role);
         startInfo.ArgumentList.Add("--run-dir"); startInfo.ArgumentList.Add(runDir);
         foreach (string a in baseArgs) startInfo.ArgumentList.Add(a);
@@ -731,7 +733,7 @@ internal static class RawTunWeakNetExperiment
         return (process, stdout, stderr);
     }
 
-    private static async Task WaitReadyOrExitAsync(string readyPath, Process process, int timeoutSeconds, Task<string> stdout, Task<string> stderr)
+    internal static async Task WaitReadyOrExitAsync(string readyPath, Process process, int timeoutSeconds, Task<string> stdout, Task<string> stderr)
     {
         long deadline = Stopwatch.GetTimestamp() + (long)(timeoutSeconds * Stopwatch.Frequency);
         while (!File.Exists(readyPath))
@@ -746,7 +748,7 @@ internal static class RawTunWeakNetExperiment
         }
     }
 
-    private static async Task<bool> WaitExitAsync(Process process, int timeoutSeconds)
+    internal static async Task<bool> WaitExitAsync(Process process, int timeoutSeconds)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
         try

@@ -27,5 +27,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.ServerHost.Tests" />
     <InternalsVisibleTo Include="Lingran.Cli.Tests" />
+    <InternalsVisibleTo Include="Lingran.FastTcp.Experiment" />
   </ItemGroup>
 </Project>

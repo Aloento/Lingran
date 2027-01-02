@@ -67,6 +67,7 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
     }
 
     internal FastTcpRawListener Listener => _listener;
+    internal TunnelSessionServer? MuxServer => _muxServer;
     internal int ActiveSessions => Volatile.Read(ref _activeSessions);
     internal long AcceptedSessions => Interlocked.Read(ref _acceptedSessions);
     internal long RejectedSessions => Interlocked.Read(ref _rejectedSessions);

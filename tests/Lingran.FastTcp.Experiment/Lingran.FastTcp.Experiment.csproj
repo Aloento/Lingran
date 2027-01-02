@@ -9,9 +9,15 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../src/Lingran.FastTcp/Lingran.FastTcp.csproj" />
     <ProjectReference Include="../../src/Lingran.Auth/Lingran.Auth.csproj" />
+    <ProjectReference Include="../../src/Lingran.ClientHost/Lingran.ClientHost.csproj" />
+    <ProjectReference Include="../../src/Lingran.Config/Lingran.Config.csproj" />
+    <ProjectReference Include="../../src/Lingran.Entry/Lingran.Entry.csproj" />
     <ProjectReference Include="../../src/Lingran.Exit/Lingran.Exit.csproj" />
+    <ProjectReference Include="../../src/Lingran.ServerHost/Lingran.ServerHost.csproj" />
+    <ProjectReference Include="../../src/Lingran.StreamCore.Client/Lingran.StreamCore.Client.csproj" />
     <ProjectReference Include="../../src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
     <ProjectReference Include="../../src/Lingran.TunnelCore/Lingran.TunnelCore.csproj" />
   </ItemGroup>
