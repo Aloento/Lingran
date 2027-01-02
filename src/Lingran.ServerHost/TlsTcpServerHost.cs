@@ -200,6 +200,10 @@ public sealed class TlsTcpServerHost : IAsyncDisposable
                 RelayBufferSize = settings.RelayBufferSize,
                 CertificateProvider = async token => (await certificateSource.GetCurrentAsync(token).ConfigureAwait(false)).Material,
                 StreamFactory = hostOptions.TlsTcpStreamFactory ?? PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                UdpAuthorizer = settings.UdpAuthorizer,
+                UdpConnector = settings.UdpConnector,
+                IcmpAuthorizer = settings.IcmpAuthorizer,
+                IcmpConnector = settings.IcmpConnector,
             };
             server = new TlsTcpServer(serverOptions, settings.Authenticator, settings.Authorizer, settings.Connector);
             await server.StartAsync(cancellationToken).ConfigureAwait(false);

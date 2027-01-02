@@ -18,6 +18,10 @@ internal sealed class TlsTcpServerSettings
     internal required BearerTokenService Authenticator { get; init; }
     internal required ITcpExitAuthorizer Authorizer { get; init; }
     internal required ITcpExitConnector Connector { get; init; }
+    internal IUdpExitAuthorizer UdpAuthorizer { get; init; } = DenyAllUdpExitAuthorizer.Instance;
+    internal IUdpExitConnector? UdpConnector { get; init; }
+    internal IIcmpExitAuthorizer IcmpAuthorizer { get; init; } = DenyAllIcmpExitAuthorizer.Instance;
+    internal IIcmpExitConnector? IcmpConnector { get; init; }
     internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal TimeSpan AdmissionTimeout { get; init; } = TimeSpan.FromSeconds(10);
@@ -90,6 +94,7 @@ internal static class TlsTcpServerConfiguration
             return TlsTcpConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.bind", "The TLS-TCP listener address must be IPv4 or IPv6.");
         try
         {
+            var exitAllowlist = new UdpExitAllowlistAuthorizer(configured.Allow);
             var settings = new TlsTcpServerSettings
             {
                 BindAddress = address,
@@ -102,6 +107,10 @@ internal static class TlsTcpServerConfiguration
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),
+                UdpAuthorizer = exitAllowlist,
+                UdpConnector = new SocketUdpExitConnector(),
+                IcmpAuthorizer = exitAllowlist,
+                IcmpConnector = new SystemIcmpExitConnector(),
             };
             return new TlsTcpConfiguredSettings(settings, []);
         }
