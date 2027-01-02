@@ -148,13 +148,14 @@
     "owner": "runner",
     "kind": "tc-netem",
     "shaped": true,
-    "topology": "Two dedicated network namespaces lfrawc/lfraws, each with a TUN device t2tun and a raw veth pair frvc/frvs. Both raw egresses carry root netem with delay RTT/2, rate mbps and packet limit derived from queueKiB; forward loss is applied on lfrawc egress and reverse loss only when --reverse-loss-pct is non-zero (FairBench's default 0). Unshaped host veth pairs frc-h/frc-c (SOCKS entry 10.99.0.1<->10.99.0.2) and frs-h/frs-s (TcpExit target 10.98.0.1<->10.98.0.2) connect FairBench in the host namespace to the product processes.",
+    "topology": "Two dedicated network namespaces lfrawc/lfraws, each with a TUN device t2tun and a raw veth pair frvc/frvs. Both raw egresses carry root netem with delay RTT/2, rate mbps and packet limit derived from queueKiB; forward loss is applied on lfrawc egress and reverse loss only when --reverse-loss-pct is non-zero (FairBench's default 0). Unshaped host veth pairs frc-h/frc-c (SOCKS entry 10.99.0.1<->10.99.0.2) and frs-h/frs-s (TcpExit target 10.98.0.1<->10.98.0.2) connect FairBench in the host namespace to the product processes. The host firewall may default-DROP INPUT, so setup inserts at INPUT top a scoped ACCEPT only for frs-h TCP from 10.98.0.2/32 to 10.98.0.1:<targetPort> (comment lingran-raw-fairbench-input); rollout/cleanup remove and verify that single rule without changing host policy.",
     "description": "Runner-owned tc-netem shaping on isolated netns/TUN/veth topology. Run FairBench with --transport-shape none; FairBench's own shaper/netem must be inactive. Setup/cleanup commands are executed by Lingran.FastTcp.Experiment raw-fairbench-net and their logs/topology dump are recorded as runnerAux/evidenceFiles. Setup fails closed if lfrawc/lfraws, the two host links or /etc/netns/lfrawc already exist; cleanup touches only this runner's fixed owned objects.",
     "commands": [
       "ip netns exec lfrawc tc qdisc add dev frvc root netem delay {halfRttMs}ms rate {mbps}mbit limit {netemQueuePackets} loss {lossPct}%",
       "ip netns exec lfraws tc qdisc add dev frvs root netem delay {halfRttMs}ms rate {mbps}mbit limit {netemQueuePackets}",
       "ip netns exec lfrawc iptables -t nat -A POSTROUTING -o frvc -p tcp --dport {coverPort} -j SNAT --to-source 10.77.0.1",
-      "ip netns exec lfrawc iptables -t nat -A PREROUTING -i frc-c -p tcp --dport {socksPort} -j DNAT --to-destination 127.0.0.1:{socksPort}"
+      "ip netns exec lfrawc iptables -t nat -A PREROUTING -i frc-c -p tcp --dport {socksPort} -j DNAT --to-destination 127.0.0.1:{socksPort}",
+      "iptables -I INPUT 1 -i frs-h -p tcp -s 10.98.0.2/32 -d 10.98.0.1 --dport {targetPort} -m comment --comment lingran-raw-fairbench-input -j ACCEPT (on the host; removed by cleanup)"
     ],
     "limitations": [
       "Kernel tc/netem and veth processing run in softirq context; their CPU is not attributed to any process in FairBench's process counters and is excluded from the CPU totals.",
@@ -162,7 +163,8 @@
       "tc netem limit is a packet count derived from queueKiB at 1500 bytes/packet, matching FairBench's tcp-netem and product-raw-matrix convention.",
       "Unlike FairBench's single-netns tcp-netem loopback filters, the runner shapes the whole raw veth egress, so cover HTTPS bootstrap traffic also crosses the shaped link; bootstrap happens before the measured warmup transfer and per-flow bootstrap is complete before data flows.",
       "Entry/exit topology differs from in-process fakeTCP/T1/Xray runners: FairBench talks SOCKS5 and TcpExit across two extra unshaped host veth pairs to separate product CLI and ServerHost processes; the measured byte stream, 64KiB chunking, 32MiB payload/8MiB warmup and SOCKS entry are still driven by the same FairBench code.",
-      "FairBench upstream.serverExe/clientExe hashes refer to /usr/sbin/ip (the namespace launcher); the executed product binaries are {upstreamDir}/product/cli/lingran and {upstreamDir}/product/server/Lingran.ServerHost, whose hashes are recorded in the package manifest/window script."
+      "FairBench upstream.serverExe/clientExe hashes refer to /usr/sbin/ip (the namespace launcher); the executed product binaries are {upstreamDir}/product/cli/lingran and {upstreamDir}/product/server/Lingran.ServerHost, whose hashes are recorded in the package manifest/window script.",
+      "The runner-owned host INPUT allow rule is narrowly scoped to the synthetic frs-h target port and is removed by cleanup; it does not modify host firewall policy or open any external interface."
     ],
     "kernelSoftirqCpuExcluded": true,
     "cpuAccounting": "FairBench process CPU delta of the launched product CLI and ServerHost processes (ip netns exec execs the product binary in place) from the warmup-boundary completion snapshot to the final chunk; runner setup/cleanup/tc/iptables commands and kernel softirq/qdisc CPU are excluded. The FairBench host benchmark process is accounted separately as the endpoint."

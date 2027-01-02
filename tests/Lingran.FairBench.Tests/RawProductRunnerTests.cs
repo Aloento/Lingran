@@ -42,6 +42,9 @@ public sealed class RawProductRunnerTests
         Assert.Equal("10.99.0.2:{socksPort}", spec.Client.ReadyTcp);
         Assert.True(spec.Client.Env.ContainsKey("SSL_CERT_FILE"));
         Assert.True(spec.Client.Env.ContainsKey("LINGRAN_FAIR_EDGE_TOKEN"));
+        Assert.Equal("1", spec.Client.Env["LINGRAN_FASTTCP_RAW_DIAG"]);
+        Assert.Equal("1", spec.Server.Env["LINGRAN_FASTTCP_RAW_DIAG"]);
+        Assert.Contains(spec.Shaping.Commands, command => command.Contains("INPUT", StringComparison.Ordinal) && command.Contains("lingran-raw-fairbench-input", StringComparison.Ordinal) && command.Contains("frs-h", StringComparison.Ordinal));
 
         RunnerSetup setup = Assert.Single(spec.Setup);
         Assert.Equal("{upstreamDir}/Lingran.FastTcp.Experiment", setup.Exe);

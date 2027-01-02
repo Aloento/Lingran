@@ -38,6 +38,7 @@ internal static class RawFairBenchRunner
     private const string OwnedMarkerName = "raw-fairbench-owned.json";
     private const string MarkerOwner = "lingran-raw-fairbench-runner-v1";
     private const string RunnerIpExe = "/usr/sbin/ip";
+    private const string HostInputRuleComment = "lingran-raw-fairbench-input";
 
     public static async Task<int> RunNetAsync(string[] args)
     {
@@ -187,7 +188,7 @@ internal static class RawFairBenchRunner
             throw new InvalidOperationException("Runner spec expects " + RunnerIpExe + " (iproute2 'ip'); install iproute2 or update the runner exe path.");
         string markerPath = Path.Combine(runDir, OwnedMarkerName);
         if (File.Exists(markerPath)) File.Delete(markerPath);
-        bool clientNs = false, serverNs = false, socksLink = false, targetLink = false, etcNetnsDirCreated = false;
+        bool clientNs = false, serverNs = false, socksLink = false, targetLink = false, etcNetnsDirCreated = false, hostInputRuleAdded = false;
         bool etcNetnsRootExisted = Directory.Exists(EtcNetnsRoot);
         try
         {
@@ -254,6 +255,12 @@ internal static class RawFairBenchRunner
 
             string iptables = await AddCoverSourceNatAsync(coverPort).ConfigureAwait(false);
             await AddSocksDestinationNatAsync(iptables, socksPort).ConfigureAwait(false);
+            // The host firewall on the benchmark machine may default-DROP INPUT. FairBench's exit target
+            // listener runs in the host namespace at 10.98.0.1:<targetPort>; allow only the ServerHost namespace
+            // veth peer to reach that single synthetic target port, at the top of INPUT (before any policy/drop
+            // rules), and remove exactly this rule on rollback/cleanup.
+            await AddHostTargetInputRuleAsync(targetPort).ConfigureAwait(false);
+            hostInputRuleAdded = true;
 
             Directory.CreateDirectory(EtcNetnsDir);
             etcNetnsDirCreated = true;
@@ -270,13 +277,15 @@ internal static class RawFairBenchRunner
         }
         catch
         {
-            await RollbackAsync(clientNs, serverNs, socksLink, targetLink, etcNetnsDirCreated, markerPath, runDir).ConfigureAwait(false);
+            await RollbackAsync(clientNs, serverNs, socksLink, targetLink, etcNetnsDirCreated, hostInputRuleAdded, targetPort, markerPath, runDir).ConfigureAwait(false);
             throw;
         }
     }
 
-    private static async Task RollbackAsync(bool clientNs, bool serverNs, bool socksLink, bool targetLink, bool etcNetnsDirCreated, string markerPath, string runDir)
+    private static async Task RollbackAsync(bool clientNs, bool serverNs, bool socksLink, bool targetLink, bool etcNetnsDirCreated,
+        bool hostInputRuleAdded, int targetPort, string markerPath, string runDir)
     {
+        if (hostInputRuleAdded) await DeleteHostTargetInputRuleAsync(targetPort, ignoreFailure: true).ConfigureAwait(false);
         if (serverNs) await RunCheckedAsync("ip", new[] { "netns", "del", NsServer }, ignoreFailure: true).ConfigureAwait(false);
         if (clientNs) await RunCheckedAsync("ip", new[] { "netns", "del", NsClient }, ignoreFailure: true).ConfigureAwait(false);
         if (socksLink) await RunCheckedAsync("ip", new[] { "link", "del", HostSocksLink }, ignoreFailure: true).ConfigureAwait(false);
@@ -343,6 +352,54 @@ internal static class RawFairBenchRunner
         }).ConfigureAwait(false);
     }
 
+    private static string[] HostTargetInputRuleArgs(string action, bool insertAtTop, int targetPort)
+    {
+        var args = new List<string> { action, "INPUT" };
+        if (insertAtTop) { args.Add("1"); }
+        args.AddRange(new[]
+        {
+            "-i", HostTargetLink, "-p", "tcp", "-s", NsTargetIp + "/32", "-d", HostTargetIp,
+            "--dport", targetPort.ToString(CultureInfo.InvariantCulture), "-m", "comment", "--comment", HostInputRuleComment, "-j", "ACCEPT",
+        });
+        return args.ToArray();
+    }
+
+    private static async Task AddHostTargetInputRuleAsync(int targetPort)
+    {
+        (int existingExit, _) = await RunCaptureAsync("iptables", HostTargetInputRuleArgs("-C", false, targetPort)).ConfigureAwait(false);
+        if (existingExit == 0)
+            throw new InvalidOperationException("Refusing to add a duplicate host INPUT allow rule for " + HostTargetIp + ":" + targetPort.ToString(CultureInfo.InvariantCulture) + "; inspect iptables -S INPUT manually.");
+        await RunCheckedAsync("iptables", HostTargetInputRuleArgs("-I", true, targetPort)).ConfigureAwait(false);
+        (int verifyExit, string verifyOutput) = await RunCaptureAsync("iptables", HostTargetInputRuleArgs("-C", false, targetPort)).ConfigureAwait(false);
+        if (verifyExit != 0)
+            throw new InvalidOperationException("Failed to verify the host INPUT allow rule for " + HostTargetIp + ":" + targetPort.ToString(CultureInfo.InvariantCulture) + ": " + verifyOutput);
+    }
+
+    private static async Task<bool> HostTargetInputRuleExistsAsync(int targetPort)
+    {
+        (int exitCode, _) = await RunCaptureAsync("iptables", HostTargetInputRuleArgs("-C", false, targetPort)).ConfigureAwait(false);
+        return exitCode == 0;
+    }
+
+    private static async Task DeleteHostTargetInputRuleAsync(int targetPort, bool ignoreFailure)
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            if (!await HostTargetInputRuleExistsAsync(targetPort).ConfigureAwait(false)) return;
+            (int deleteExit, string output) = await RunCaptureAsync("iptables", HostTargetInputRuleArgs("-D", false, targetPort)).ConfigureAwait(false);
+            if (deleteExit != 0)
+            {
+                if (ignoreFailure) return;
+                throw new InvalidOperationException("Failed to delete the host INPUT allow rule for " + HostTargetIp + ":" + targetPort.ToString(CultureInfo.InvariantCulture) + ": " + output);
+            }
+        }
+        if (await HostTargetInputRuleExistsAsync(targetPort).ConfigureAwait(false))
+        {
+            if (ignoreFailure) return;
+            throw new InvalidOperationException("Host INPUT allow rule for " + HostTargetIp + ":" + targetPort.ToString(CultureInfo.InvariantCulture) + " is still present after deletion attempts.");
+        }
+    }
+
     private static async Task WriteMarkerAsync(string path, string runDir, int coverPort, int rawPort, int socksPort, int targetPort,
         double rttMs, double lossPct, double reverseLossPct, double linkMbps, int queueKib, bool createdEtcNetnsRoot)
     {
@@ -354,6 +411,7 @@ internal static class RawFairBenchRunner
             ["nsClient"] = NsClient,
             ["nsServer"] = NsServer,
             ["hostLinks"] = new[] { HostSocksLink, HostTargetLink },
+            ["hostInputRuleComment"] = HostInputRuleComment,
             ["etcNetnsDir"] = EtcNetnsDir,
             ["createdEtcNetnsRoot"] = createdEtcNetnsRoot,
             ["coverPort"] = coverPort, ["rawPort"] = rawPort, ["socksPort"] = socksPort, ["targetPort"] = targetPort,
@@ -375,6 +433,7 @@ internal static class RawFairBenchRunner
         text.AppendLine("socks DSNAT (inside " + NsClient + "): " + iptables + " -t nat -A PREROUTING -i " + HostSocksPeer + " -p tcp --dport " + socksPort.ToString(CultureInfo.InvariantCulture) + " -j DNAT --to-destination 127.0.0.1:" + socksPort.ToString(CultureInfo.InvariantCulture));
         text.AppendLine("host socks link: " + HostSocksLink + "=" + HostSocksIp + "/30 <-> " + NsClient + ":" + HostSocksPeer + "=" + NsSocksIp + "/30");
         text.AppendLine("host target link: " + HostTargetLink + "=" + HostTargetIp + "/30 <-> " + NsServer + ":" + HostTargetPeer + "=" + NsTargetIp + "/30 (FairBench TCP target listens on " + HostTargetIp + ":" + targetPort.ToString(CultureInfo.InvariantCulture) + ")");
+        text.AppendLine("host target INPUT allow (only this runner-owned frs-h veth and target port, inserted at INPUT top): iptables -I " + string.Join(" ", HostTargetInputRuleArgs("-I", true, targetPort).Skip(1)));
         text.AppendLine();
         text.AppendLine("$ ip netns list");
         text.AppendLine(await RunCheckedAsync("ip", new[] { "netns", "list" }).ConfigureAwait(false));
@@ -408,6 +467,10 @@ internal static class RawFairBenchRunner
         if (!string.Equals(owner, MarkerOwner, StringComparison.Ordinal))
             throw new InvalidOperationException("Refusing cleanup: marker file " + markerPath + " was not written by this runner.");
         bool createdEtcNetnsRoot = root.TryGetProperty("createdEtcNetnsRoot", out JsonElement parentElement) && parentElement.ValueKind == JsonValueKind.True;
+        int targetPort = root.TryGetProperty("targetPort", out JsonElement targetPortElement) && targetPortElement.TryGetInt32(out int markerTargetPort) ? markerTargetPort : 0;
+
+        if (targetPort is >= 1 and <= 65535)
+            await DeleteHostTargetInputRuleAsync(targetPort, ignoreFailure: false).ConfigureAwait(false);
 
         // Only fixed self-owned names are touched; existing namespaces/links outside this list are never inspected for deletion.
         await RunCheckedAsync("ip", new[] { "netns", "del", NsServer }, ignoreFailure: true).ConfigureAwait(false);
@@ -423,7 +486,8 @@ internal static class RawFairBenchRunner
             || await NamespaceExistsAsync(NsServer).ConfigureAwait(false)
             || await LinkExistsAsync(HostSocksLink).ConfigureAwait(false)
             || await LinkExistsAsync(HostTargetLink).ConfigureAwait(false)
-            || Directory.Exists(EtcNetnsDir);
+            || Directory.Exists(EtcNetnsDir)
+            || (targetPort is >= 1 and <= 65535 && await HostTargetInputRuleExistsAsync(targetPort).ConfigureAwait(false));
         if (leftovers)
             throw new InvalidOperationException("raw FairBench runner cleanup left owned objects behind; inspect ip netns/link state manually.");
         File.Delete(markerPath);
@@ -437,7 +501,20 @@ internal static class RawFairBenchRunner
         bool ns = await NamespaceExistsAsync(NsServer).ConfigureAwait(false);
         bool l1 = await LinkExistsAsync(HostSocksLink).ConfigureAwait(false);
         bool l2 = await LinkExistsAsync(HostTargetLink).ConfigureAwait(false);
+        int statusTargetPort = 0;
+        string markerPath = Path.Combine(runDir, OwnedMarkerName);
+        if (File.Exists(markerPath))
+        {
+            try
+            {
+                using JsonDocument marker = JsonDocument.Parse(await File.ReadAllTextAsync(markerPath).ConfigureAwait(false));
+                if (marker.RootElement.TryGetProperty("targetPort", out JsonElement tp) && tp.TryGetInt32(out int parsed)) statusTargetPort = parsed;
+            }
+            catch (JsonException) { }
+        }
+        bool hostInputRule = statusTargetPort is >= 1 and <= 65535 && await HostTargetInputRuleExistsAsync(statusTargetPort).ConfigureAwait(false);
         Console.WriteLine("raw-fairbench-net status nsClient=" + nc + " nsServer=" + ns + " hostSocksLink=" + l1 + " hostTargetLink=" + l2 +
+            " hostInputRule=" + hostInputRule +
             " etcNetns=" + Directory.Exists(EtcNetnsDir) + " marker=" + File.Exists(Path.Combine(runDir, OwnedMarkerName)));
     }
 }
