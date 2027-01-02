@@ -956,18 +956,50 @@ public sealed class SettingsPageViewModel : PageViewModel
         get
         {
             DesktopRuntimeTun? live = _runtime?.Snapshot.Tun is { Enabled: true } value ? value : null;
+            DesktopRuntimeConfigSummary? configured = _runtime?.Snapshot.Configuration;
             TunMode mode = live is not null
                 ? live.Mode == "full" ? TunMode.Full : TunMode.Split
-                : _tunState?.Mode ?? TunMode.Disabled;
+                : _tunState?.Mode ?? configured?.TunMode ?? TunMode.Disabled;
             if (mode == TunMode.Disabled)
             {
                 return Text.Format("settings.tun.status.modeDisabled", EnumText.ForTunMode(Text, TunMode.Disabled));
             }
-            bool ipv6 = live?.IncludeIpv6 ?? _tunState?.IncludeIpv6 ?? false;
+            bool ipv6 = live?.IncludeIpv6 ?? _tunState?.IncludeIpv6 ?? configured?.TunIncludeIpv6 ?? false;
             string families = ipv6 ? "IPv4 + IPv6" : "IPv4";
             return Text.Format("settings.tun.status.mode", EnumText.ForTunMode(Text, mode), families, "TCP + UDP + ICMP");
         }
     }
+
+    /// <summary>Runtime-reported MTU, LAN bypass and route plan, or the loaded configuration plan when not connected.</summary>
+    public string TunLivePlanText
+    {
+        get
+        {
+            if (_runtime?.Snapshot.Tun is { Enabled: true } tun)
+            {
+                string bypass = tun.BypassLan ? Text["common.enabled"] : Text["common.disabled"];
+                string routes = tun.CaptureRoutes.Count == 0
+                    ? Text["settings.tun.status.routesDefault"]
+                    : string.Join(", ", tun.CaptureRoutes);
+                string bypassRoutes = tun.BypassRoutes.Count == 0
+                    ? Text["settings.tun.status.bypassRoutesNone"]
+                    : Text.Format("settings.tun.status.bypassRoutes", tun.BypassRoutes.Count);
+                return Text.Format("settings.tun.status.planLive", tun.Mtu, bypass, routes, bypassRoutes);
+            }
+            if (_runtime?.Snapshot.Configuration is { TunMode: not TunMode.Disabled } configuration)
+            {
+                string bypass = configuration.TunBypassLan ? Text["common.enabled"] : Text["common.disabled"];
+                string routes = configuration.TunRoutes.Count == 0
+                    ? Text["settings.tun.status.routesDefault"]
+                    : string.Join(", ", configuration.TunRoutes);
+                return Text.Format("settings.tun.status.planConfigured", configuration.TunMtu, bypass, routes);
+            }
+            return string.Empty;
+        }
+    }
+
+    /// <summary>Whether a runtime or loaded-configuration TUN plan line is available.</summary>
+    public bool HasTunLivePlan => TunLivePlanText.Length > 0;
 
     /// <summary>Runtime-reported TUN error or stop reason, localized when a catalog entry exists; empty when none is reported.</summary>
     public string TunRuntimeDetailText

@@ -557,6 +557,9 @@
                                    AutomationProperties.AutomationId="settings.tun.status" />
                         <TextBlock Classes="small" Text="{Binding TunStatusModeText}" TextWrapping="Wrap"
                                    AutomationProperties.AutomationId="settings.tun.status.mode" />
+                        <TextBlock Classes="small" Text="{Binding TunLivePlanText}" TextWrapping="Wrap"
+                                   IsVisible="{Binding HasTunLivePlan}"
+                                   AutomationProperties.AutomationId="settings.tun.status.plan" />
                         <Border Classes="noticeError" IsVisible="{Binding HasTunRuntimeDetail}">
                             <TextBlock Classes="small" Text="{Binding TunRuntimeDetailText}" TextWrapping="Wrap"
                                        AutomationProperties.AutomationId="settings.tun.status.detail" />

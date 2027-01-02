@@ -55,6 +55,9 @@ public sealed class TunDnsFeatureTests
         settings.TunMtuValue = 1460m;
         Assert.Equal(1460, JsonNode.Parse(settings.EditorText)!["tun"]!["mtu"]!.GetValue<int>());
         Assert.Equal(1460m, settings.TunMtuValue);
+        settings.ValidateCommand.Execute(null);
+        Assert.True(settings.IsValidResult);
+        Assert.Empty(settings.DiagnosticRows);
 
         // Out-of-range values never reach the document and the bound field snaps back.
         settings.TunMtuValue = 1600m;
@@ -249,6 +252,53 @@ public sealed class TunDnsFeatureTests
             Assert.Equal(text["settings.dns.takeover.failed"], settings.DnsTakeoverStatusText);
             Assert.Equal("Access denied.", settings.DnsTakeoverDetailText);
             Assert.Contains(text["enum.dns.system"], settings.DnsStatusText);
+        }
+        finally
+        {
+            await shell.Runtime.DisposeAsync();
+        }
+    }
+
+[Fact]
+    public async Task Tun_live_plan_reports_runtime_mtu_bypass_and_routes()
+    {
+        using TempDirectory temp = new();
+        VisibilityRuntimeService service = new();
+        AppLocalizer text = new(AppLanguage.English);
+        DesktopShellServices services = DesktopShellServices.CreateLocal(text, temp.Combine("absent"), runtime: service);
+        MainWindowViewModel shell = new(services);
+        try
+        {
+            shell.Settings.EditorText = WithTun("{\"mode\":\"split\",\"includeIpv6\":true,\"routes\":[\"203.0.113.0/24\"],\"bypassLan\":false,\"mtu\":1460}");
+            shell.Settings.ValidateCommand.Execute(null);
+            Assert.True(shell.Settings.IsValidResult);
+
+            service.Publish(new DesktopRuntimeSnapshot
+            {
+                State = DesktopRuntimeState.Connected,
+                Configuration = new DesktopRuntimeConfigSummary
+                {
+                    NodeCount = 2, PoolCount = 1, LocalProxyPort = 1080, UsesCustomDns = false,
+                    TunMode = Lingran.Config.TunMode.Split, TunIncludeIpv6 = true,
+                    TunRoutes = ["203.0.113.0/24"], TunBypassLan = false, TunMtu = 1460,
+                },
+                Tun = new DesktopRuntimeTun
+                {
+                    Enabled = true, Active = true, Mode = "split", IncludeIpv6 = true,
+                    Tcp = true, Udp = true, Icmp = true, InterfaceName = "Lingran",
+                    State = "running", Mtu = 1460, BypassLan = false,
+                    CaptureRoutes = ["203.0.113.0/24"], BypassRoutes = ["192.168.0.0/16"], DnsInterceptActive = true,
+                },
+            });
+            Assert.True(shell.Settings.IsTunRuntimeActive);
+            Assert.Contains("IPv4 + IPv6", shell.Settings.TunStatusModeText);
+            Assert.Contains("1460", shell.Settings.TunLivePlanText);
+            Assert.Contains(text["common.disabled"], shell.Settings.TunLivePlanText);
+            Assert.Contains("203.0.113.0/24", shell.Settings.TunLivePlanText);
+            Assert.Contains("1", shell.Settings.TunLivePlanText);
+            Assert.True(shell.Settings.HasTunLivePlan);
+            Assert.Contains("split", shell.TunSignalText, StringComparison.OrdinalIgnoreCase);
+            Assert.True(shell.IsTunSignalActive);
         }
         finally
         {
