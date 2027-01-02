@@ -81,20 +81,11 @@
 
 共 4 cells × 3 reps × 4 arms = **48 runs**。预计含上传/解压/校验/清理 **6–9 分钟**（上传约 1.5–2 分钟；运行时间按上轮 24 runs 4m37s 外推，高丢包/失败会变慢）；这不是实测窗口，建议 GO 后设置 `CUTOFF_EPOCH=GO+480s` 闸门，到点不再启动新 run。门槛判断使用 `candidate42` vs `hy_multi` 的 D/E/F 3-rep 中位数与离散度，且必须全部 `valid=true`、精确字节/SHA；`hy_single` 仅检验拓扑标志敏感性，`cab62` 是同窗基线。
 
-### W2/W3：高丢包正式 3-rep 矩阵（每窗 36 runs）
+### W2/W3：高丢包正式 3-rep 矩阵（已升级为三分窗方案，见新 runbook）
 
-| 窗口 | RTT ms | cell | 前向丢包 | GE burst |
-| --- | ---: | --- | ---: | ---: |
-| W2-highloss-20ms | 20 | L10-20 | 10% | iid |
-| W2-highloss-20ms | 20 | L15-20 | 15% | iid |
-| W2-highloss-20ms | 20 | L20-20 | 20% | iid |
-| W2-highloss-20ms | 20 | GE5-b4-20 | 5% | 4（GE） |
-| W3-highloss-120ms | 120 | L10-120 | 10% | iid |
-| W3-highloss-120ms | 120 | L15-120 | 15% | iid |
-| W3-highloss-120ms | 120 | L20-120 | 20% | iid |
-| W3-highloss-120ms | 120 | GE5-b4-120 | 5% | 4（GE） |
+W2/W3 的正式设计已迁移到 `docs/zh-CN/streamcore-gate-highloss-runbook-2027-01-02.md`，执行清单为 `tests/Lingran.FairBench/examples/streamcore-gate-highloss.matrix-recipe.json`。每个 RTT 现在拆为 3 个子窗：UDP shaper（candidate42/cab62/hy_multi × 10/15/20% iid + GE5-burst4，36 runs）、T1/Tsubasa 隔离 tcp-netem（iid 10/15/20%，27 runs）、官方 Xray v26.12.31 路由 veth+NAT（iid 10/15/20%，9 runs + smoke）；每个 RTT 72 runs，W2+W3 合计 144 runs + 2 个 Xray smoke。旧版“每窗 36 runs”的草案被此方案取代，不再执行。
 
-臂：`candidate42`（Fate）、`cab62`（Fate）、`hy_multi`（HY fair-BBR multi）；3 臂轮换顺序：rep1 `candidate42→cab62→hy_multi`，rep2 `cab62→hy_multi→candidate42`，rep3 `hy_multi→candidate42→cab62`。GE 行额外传 `--loss-pct 5 --loss-ge-burst-mean 4`（仅前向有丢包；reverse 默认 0，shaper 只对启用正丢包的方向配置 GE）。每窗 4 cells × 3 reps × 3 arms = **36 runs**；W2 预计含暂存/清理 **7–10 分钟**，W3 **8–12 分钟**（高丢包+高 RTT 更慢，均非实测 A1 时长）。正式窗口建议先做 W1；W2/W3 独立窗口由 lead 按 A1 队列安排，不能把高丢包探索结果冒充 1%/5% 晋级门槛，也不以 15% 新数据替换原硬门。
+**Xray 只允许 lead 提供的官方 v26.12.31 文件**（SHA-256 `baa3c108...`，单独上传并在 A1 校验；不得提交/打包，不得读取或使用旧 pinned cache 的 v26.12.22）。W2/W3 仍是待 lead GO 的本地准备，未执行任何 A1 新矩阵；包哈希、命令、清理与估计窗口见新 runbook。
 
 ### 运行命令模板（等 GO 后在 A1 自己的 root 下执行）
 
@@ -237,3 +228,10 @@ $DOT <ROOT>/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape ud
 - 时间线：GO 11:31:58Z；脚本 nohup 启动 11:33:37Z；smoke 11:33:45Z；F r3 运行 11:33:45–11:34:08Z；脚本自身归档 11:34:08Z（因 smoke 产生 root 所有文件，非 sudo 的 rm -rf 失败，root 仍存在）；手工 sudo rm -rf 自有 root 并最终核验 11:34:58Z（3m00s，≤6min）：NO_OWN_REMOTE_FILES、ROOT_GONE、ip_forward=1、netns/veth/NAT 全空、无自有进程、根盘68GB。**CLEANUP_OK**；工具未超时打断。
 - 下一窗仍需：确认/获取官方 v26.12.31 Xray 二进制后再跑 Xray（当前 blocked）；W2/W3 长窗需 lead GO；本轮未改代码/评分逻辑，只补结果与记录。
 
+## 9. W2/W3 准备更新（2027-01-02，仅本地准备，未登录 A1）
+
+- lead 已提供官方 Xray v26.12.31：`C:/Codes/Lingran/tmp/xray-official-v26.12.31/extract/xray`（34,406,524 bytes，SHA-256 `baa3c10832fd2c53b7a0c113c7130c3db373b7b1b9804bef9f82159cd9e76673`），本轮再次本地核对通过。旧 pinned cache 的 v26.12.22 仍为 BLOCKED，不得读取/复制/使用；官方 Xray 不提交、不打包，仅在 GO 后单独上传到 A1 自有 root 并远端校验后运行。
+- 新增 W2/W3 高丢包运行手册：`docs/zh-CN/streamcore-gate-highloss-runbook-2027-01-02.md`；执行清单：`tests/Lingran.FairBench/examples/streamcore-gate-highloss.matrix-recipe.json`。每个 RTT 分 3 个子窗：W2a/W3a UDP shaper 36 runs（candidate42/cab62/hy_multi × 10/15/20% iid + GE5/burst4）、W2b/W3b 隔离 tcp-netem 27 runs（t1 用 cab62 product、tsubasa_udp、tsubasa_faketcp × iid 10/15/20%）、W2c/W3c routed Xray 9 runs + 1 routed smoke；每 RTT 72 formal runs，合计 144 formal runs + 2 smoke。
+- 共享包（仅 Linux arm64 运行资产，不含 Xray/HY 二进制）：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-20270102-linux-arm64.tar.gz`，**232880552 bytes**，SHA-256 **891d2c0da052144b67cd6b0736b8da81582d9cc3fd2e3ea34487d8d49af67c87**；`MANIFEST.sha256` 1708 条目已逐文件复核，归档内 xray/hysteria 二进制计数 0。
+- 窗口估计（非实测）：W2a 6–9、W2b 7–10、W2c 5–10（+1 smoke）；W3a 6–9、W3b 7–10、W3c 5–12（+1 smoke）；每 RTT 含 1 smoke 合计 W2 19–30 min、W3 19–32 min，另加首次上传/解压/校验与最终归档清理约 3–5 min。建议拆成六个子窗并由 lead 分别给 GO/cutoff；若窗口硬限制 ≤9 min，Xray 上界需拆 smoke/formal 或按 rep 再拆。
+- W2/W3 本轮**未执行**、未新增 A1 数值；等待 lead GO。runbook 中 9 个 bash 代码块已通过 `bash -n` 语法检查；recipe JSON 已解析验证；包已解包逐文件校验通过。

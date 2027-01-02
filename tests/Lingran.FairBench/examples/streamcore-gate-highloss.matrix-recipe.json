@@ -1,0 +1,361 @@
+{
+  "kind": "lingran-fair-matrix-recipe",
+  "version": 1,
+  "status": "documentation manifest only; FairBench does not execute this file. A1 execution awaits lead GO; no A1 login during preparation.",
+  "updatedUtc": "2027-01-02T11:59:00Z",
+  "scope": "W2 (20 ms RTT) and W3 (120 ms RTT) formal high-loss 3-rep matrices: UDP-shaper StreamCore candidate42/cab62/HY fair-BBR over iid 10/15/20% and GE 5%/burst4; kernel tc-netem controls T1, Tsubasa full-stack UDP/fakeTCP over iid 10/15/20%; Xray VLESS/REALITY routed-veth-nat over iid 10/15/20% using only lead's official v26.12.31 binary.",
+  "runbook": "docs/zh-CN/streamcore-gate-highloss-runbook-2027-01-02.md",
+  "package": {
+    "filename": "streamcore-gate-w23-20270102-linux-arm64.tar.gz",
+    "tarBytes": 232880552,
+    "tarSha256": "891d2c0da052144b67cd6b0736b8da81582d9cc3fd2e3ea34487d8d49af67c87",
+    "manifestEntries": 1708,
+    "archiveEntries": 1729,
+    "excludedBinaries": [
+      "xray (upload official file separately at GO after SHA verify)",
+      "hysteria-linux-arm64 (copy pinned A1 cache at GO after SHA verify)"
+    ],
+    "stagingNote": "Archive was created on Windows; stored modes are 0666. A1 staging must chmod +x the product cli/server binaries, fairbench/Lingran.FairBench, tsubasa-tun and yamabiko before execution (see runbook).",
+    "layout": {
+      "candidate42Product": "candidate42/product",
+      "cab62Product": "cab62/product",
+      "fairbench": "fairbench/",
+      "runners": "runners/",
+      "tsubasaUpstream": "upstream/tsubasa-v314.72/linux-arm64/tsubasa-314.72-linux-arm64/tsubasa-tun",
+      "yamabikoUpstream": "upstream/yamabiko-v314.72/linux-arm64/yamabiko-314.72-linux-arm64/yamabiko"
+    }
+  },
+  "officialXray": {
+    "rule": "ONLY use lead's official v26.12.31 file; never read/copy old pinned caches; not committed, not included in package tar; upload separately at GO and verify remote SHA-256 before any Xray run.",
+    "localFile": "C:/Codes/Lingran/tmp/xray-official-v26.12.31/extract/xray",
+    "remoteTarget": "$ROOT/tmp/xray-official/linux-arm64/xray",
+    "bytes": 34406524,
+    "sha256": "baa3c10832fd2c53b7a0c113c7130c3db373b7b1b9804bef9f82159cd9e76673",
+    "zipSha256": "4ec39fc76592cc756f213157852600e2b973721367f84cae63015ddffa8b3b03",
+    "supportingFiles": [
+      "geoip.dat",
+      "geosite.dat",
+      "LICENSE",
+      "README.md"
+    ],
+    "blockedOldCacheSha256": "8c93d7893cbd54510232fa30c3e0a53282b1b531bc949f077976f86ee473bd42",
+    "oldCacheRule": "v26.12.22 old cache is BLOCKED and must not be used for Xray measurements"
+  },
+  "upstreamStaging": {
+    "hysteria": {
+      "sourceOnA1": "/tmp/perf-fair-r5-final-20270101/benchroot/vendor/hysteria/hysteria-linux-arm64",
+      "dst": "$ROOT/tmp/fair/upstream/hysteria-linux-arm64 and $ROOT/runners/hysteria-linux-arm64",
+      "sha256": "01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18",
+      "version": "v2.14.1"
+    },
+    "tsubasa": {
+      "includedInPackage": true,
+      "tsubasaTunSha256": "d152a1ef6a03a7a13586abdb8585fde0bfbbb346cb9e46aecf2c2a31abfc0543",
+      "yamabikoSha256": "14b10627dd8cdd8913a6aac0c664cff4047ec507a9db9785189a60ed152625c7",
+      "source": "shared local ignored fasttcp-a1-assets-v2.tar.gz (extracted only tsubasa-v314.72/yamabiko-v314.72; no xray copied)"
+    }
+  },
+  "runners": {
+    "platform": {
+      "path": "runners/platform.runner.json",
+      "sha256": "9a2c07a9f9a7c007ae5b203d91527596aae36ab949b796cf9f4a0763cc970f70",
+      "multiEndpoint": true
+    },
+    "hy_multi": {
+      "path": "runners/hysteria2-v2.14.1-bbr.linux-arm64.runner.json",
+      "sha256": "f631af31ef8f08a11de7d121d9e4938a854e81707463a5947ba85bf562f781a4",
+      "multiEndpoint": true,
+      "bandwidth": "none/fair BBR"
+    },
+    "hy_single": {
+      "path": "runners/hysteria2-v2.14.1-bbr-single.linux-arm64.runner.json",
+      "sha256": "244a26b3f15dce30e0b8dacfd43ccd455f6966a07e22ab16787e37d99cf802e0",
+      "multiEndpoint": false,
+      "note": "optional topology control; W2/W3 primary HY arm is hy_multi"
+    },
+    "t1": {
+      "path": "runners/t1.product.linux-arm64.runner.json",
+      "sha256": "2e1448d4e75d673b040e94abc44fd27762aa71443ab25010f561a062ca03f556",
+      "upstreamDir": "cab62/product",
+      "productCommit": "cab62dd791a598b4128017c6e07108576e99c2e6",
+      "note": "TLS-TCP baseline uses cab62 product to avoid candidate 32KiB StreamCore tuning confound; record binary hashes"
+    },
+    "tsubasa_udp": {
+      "path": "runners/tsubasa-yamabiko-full-stack.linux-arm64.udp.runner.json",
+      "sha256": "5a1f366dc0a6495bedf87f3bbfe8d8f2428b451349fd048cc8711a57e7cdcbfe",
+      "upstreamDir": "upstream"
+    },
+    "tsubasa_faketcp": {
+      "path": "runners/tsubasa-yamabiko-full-stack.linux-arm64.faketcp.runner.json",
+      "sha256": "245b80e152971eb68a51d80ba39ef827ce3b5a3e8d8260d2025aefbba1dcb7c9",
+      "upstreamDir": "upstream"
+    },
+    "xray": {
+      "path": "runners/xray-vless-reality.linux-arm64.runner.json",
+      "sha256": "078287ab8bbecb3ae4cbebe5fb930d7319359d54da38fa62d8e171a4b15db95e",
+      "upstreamDir": "tmp/xray-official",
+      "topology": "routed-veth-nat",
+      "note": "exe path linux-arm64/xray; official v26.12.31 only"
+    }
+  },
+  "common": {
+    "arm": "proxy",
+    "bytesMiB": 32,
+    "warmupMiB": 8,
+    "chunkKiB": 64,
+    "mbps": 100,
+    "queueKiB": 1024,
+    "timeoutSeconds": 180,
+    "steadyStateArgs": [
+      "--steady-state",
+      "--steady-state-skip-percent",
+      "10"
+    ],
+    "seeds": "seed=rep (1,2,3)",
+    "lossDirection": "forward only; reverse-loss-pct omitted (=0)",
+    "udpArms": [
+      "candidate42",
+      "cab62",
+      "hy_multi"
+    ],
+    "kernelArms": [
+      "t1",
+      "tsubasa_udp",
+      "tsubasa_faketcp"
+    ],
+    "xrayArm": "xray",
+    "geSupportedOnlyBy": "UDP shaper arms (candidate42,cab62,hy_multi); tc-netem rejects --loss-ge-burst-mean"
+  },
+  "profiles": {
+    "iid": [
+      {
+        "id": "L10-{rtt}",
+        "lossPct": 10,
+        "lossModel": "iid"
+      },
+      {
+        "id": "L15-{rtt}",
+        "lossPct": 15,
+        "lossModel": "iid"
+      },
+      {
+        "id": "L20-{rtt}",
+        "lossPct": 20,
+        "lossModel": "iid"
+      }
+    ],
+    "ge": [
+      {
+        "id": "GE5-b4-{rtt}",
+        "lossPct": 5,
+        "lossModel": "gilbert-elliott",
+        "lossGeBurstMeanPackets": 4,
+        "allowedArms": [
+          "candidate42",
+          "cab62",
+          "hy_multi"
+        ]
+      }
+    ]
+  },
+  "subwindows": [
+    {
+      "id": "W2a-udp-20ms",
+      "rttMs": 20,
+      "arms": [
+        "candidate42",
+        "cab62",
+        "hy_multi"
+      ],
+      "cells": [
+        "L10-20 iid",
+        "L15-20 iid",
+        "L20-20 iid",
+        "GE5-b4-20 GE burst=4"
+      ],
+      "reps": 3,
+      "runs": 36,
+      "transportShape": "udp",
+      "estimatedMinutes": "6-9",
+      "orderByRep": {
+        "1": [
+          "candidate42",
+          "cab62",
+          "hy_multi"
+        ],
+        "2": [
+          "cab62",
+          "hy_multi",
+          "candidate42"
+        ],
+        "3": [
+          "hy_multi",
+          "candidate42",
+          "cab62"
+        ]
+      }
+    },
+    {
+      "id": "W2b-t1-tsubasa-20ms",
+      "rttMs": 20,
+      "arms": [
+        "t1",
+        "tsubasa_udp",
+        "tsubasa_faketcp"
+      ],
+      "cells": [
+        "L10-20 iid",
+        "L15-20 iid",
+        "L20-20 iid"
+      ],
+      "reps": 3,
+      "runs": 27,
+      "transportShape": "tcp-netem",
+      "netemMode": "--netem-address 198.51.100.1 (isolated-loopback)",
+      "estimatedMinutes": "7-10",
+      "orderByRep": {
+        "1": [
+          "t1",
+          "tsubasa_udp",
+          "tsubasa_faketcp"
+        ],
+        "2": [
+          "tsubasa_udp",
+          "tsubasa_faketcp",
+          "t1"
+        ],
+        "3": [
+          "tsubasa_faketcp",
+          "t1",
+          "tsubasa_udp"
+        ]
+      }
+    },
+    {
+      "id": "W2c-xray-routed-20ms",
+      "rttMs": 20,
+      "arms": [
+        "xray"
+      ],
+      "cells": [
+        "L10-20 iid",
+        "L15-20 iid",
+        "L20-20 iid"
+      ],
+      "reps": 3,
+      "runs": 9,
+      "transportShape": "tcp-netem",
+      "netemMode": "--netem-routed --netem-resolve-host www.microsoft.com",
+      "precondition": "routed Xray 4/1MiB 0% smoke + official SHA verify must pass; else skip/blocked",
+      "estimatedMinutes": "5-10 (+1 smoke)"
+    },
+    {
+      "id": "W3a-udp-120ms",
+      "rttMs": 120,
+      "arms": [
+        "candidate42",
+        "cab62",
+        "hy_multi"
+      ],
+      "cells": [
+        "L10-120 iid",
+        "L15-120 iid",
+        "L20-120 iid",
+        "GE5-b4-120 GE burst=4"
+      ],
+      "reps": 3,
+      "runs": 36,
+      "transportShape": "udp",
+      "estimatedMinutes": "6-9",
+      "orderByRep": {
+        "1": [
+          "candidate42",
+          "cab62",
+          "hy_multi"
+        ],
+        "2": [
+          "cab62",
+          "hy_multi",
+          "candidate42"
+        ],
+        "3": [
+          "hy_multi",
+          "candidate42",
+          "cab62"
+        ]
+      }
+    },
+    {
+      "id": "W3b-t1-tsubasa-120ms",
+      "rttMs": 120,
+      "arms": [
+        "t1",
+        "tsubasa_udp",
+        "tsubasa_faketcp"
+      ],
+      "cells": [
+        "L10-120 iid",
+        "L15-120 iid",
+        "L20-120 iid"
+      ],
+      "reps": 3,
+      "runs": 27,
+      "transportShape": "tcp-netem",
+      "netemMode": "--netem-address 198.51.100.1 (isolated-loopback)",
+      "estimatedMinutes": "7-10",
+      "orderByRep": {
+        "1": [
+          "t1",
+          "tsubasa_udp",
+          "tsubasa_faketcp"
+        ],
+        "2": [
+          "tsubasa_udp",
+          "tsubasa_faketcp",
+          "t1"
+        ],
+        "3": [
+          "tsubasa_faketcp",
+          "t1",
+          "tsubasa_udp"
+        ]
+      }
+    },
+    {
+      "id": "W3c-xray-routed-120ms",
+      "rttMs": 120,
+      "arms": [
+        "xray"
+      ],
+      "cells": [
+        "L10-120 iid",
+        "L15-120 iid",
+        "L20-120 iid"
+      ],
+      "reps": 3,
+      "runs": 9,
+      "transportShape": "tcp-netem",
+      "netemMode": "--netem-routed --netem-resolve-host www.microsoft.com",
+      "precondition": "routed Xray 4/1MiB 0% smoke + official SHA verify must pass; else skip/blocked",
+      "estimatedMinutes": "5-12 (+1 smoke)"
+    }
+  ],
+  "totals": {
+    "formalRuns": 144,
+    "plusSmoke": 2,
+    "perRttFormalRuns": 72,
+    "estimatedMinutesIncludingOneSmoke": {
+      "W2": "19-30",
+      "W3": "19-32"
+    },
+    "recommendedSchedule": "six subwindows; W2 total ~19-30 min, W3 total ~19-32 min including one Xray smoke per RTT, excluding initial upload/staging and final archive (add ~3-5 min per session); these are estimates, not measured. Not recommended as one hard <=9min window. Xray subwindows W2c/W3c may exceed 9 min at the upper bound; split smoke and formal (or per-rep) if lead enforces a <=9 min window."
+  },
+  "cleanup": {
+    "rules": [
+      "own root only",
+      "pre-state/post-state ip_forward/ip netns/veth/NAT/qdisc/procs/disk",
+      "remove own root/results tar/uploaded xray copy/script; never touch shared pinned cache or other agents' directories",
+      "record CLEANUP_OK with timestamps"
+    ]
+  }
+}
