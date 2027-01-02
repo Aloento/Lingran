@@ -208,3 +208,14 @@ dotnet test tests/Lingran.ClientHost.Tests/Lingran.ClientHost.Tests.csproj --fil
 ```
 
 审计报告与原始发现见仓库外的 `tmp/v1.0.0-run/anti-detect-audit-report.md`。
+
+## 冻结前验证记录（2027-01-02）
+
+- **冻结候选：** `v1/agent/anti-detect-p0@bb97e508`（仅测试同步提交 `c47cdc64`、`d9c1beab`、`bb97e508`；产品代码未变）。现有最终 min3 包仍为 `anti-detect-p0-a1-min3-package.tar.gz`（18,680,648 字节，SHA-256 `985ccf3164075d088e249fe3b14e8c967946d5d54d6e6610eb383204b9d374a7`；`Lingran.FastTcp.Tests.dll` SHA-256 `31912c77436f7698cb3a2540e3d9e8b900657ff29023bea86637ca8c558cb7c1`；169 项测试）。未重新构建。
+- **已记录的 A1 最终运行：** 2027-01-02 04:52:09–04:54:03 UTC，GO→`CLEANUP_OK` 约 2 分 18 秒（≤3 分钟上限）：FastTcp 全量 169/169，三个此前完成同步修复的目标压力迭代 20/20；`run-summary.txt` 记录 `STRESS_PASS=20 STRESS_FAIL=0`/`FULL_RC=0`；结果归档 SHA-256 `cbdfe8ef3df88fb8aced1675cad012a613cb68e1694dd3c85c02e200a5fa8a05`，解压日志与 `SHA256SUMS` 全部匹配。日志记录前态 `OWN_PRE_ABSENT`、无残留进程/netns 变更，清理仅限自有 `anti-detect-p0-min3-20270102*` 路径。这些是已记录日志，不是 anti-final 审计重新执行的运行。
+- **本地冻结前回归（Windows，`v1/agent/anti-final@e5dfbe80`，未接触 A1）：** FastTcp 169/169，同一三目标过滤本地额外 20/20 次迭代；Cover 248 通过/6 跳过；TlsTcp 84/84；StreamCore.Security 90/90；Auth 82/82；StreamCore 177/177；StreamCore.Carrier 60/60；ClientHost FastTcp/bootstrap 过滤 11/11；CLI FastTcpRaw/CliHttp3 过滤 4 通过/3 跳过。ServerHost 选定过滤：19 通过/2 跳过/1 失败；失败是既有 Windows 10 便携 TLS 1.3 基线（`StreamCore_udp_malformed_probes...`，`handshake_failure (40)`），已在未修改 main `92bc6f96` 复现。ServerHostHttp3Native：0 通过/18 跳过。此前 min1/min2 红测（各 168/169）均为测试同步失败，未改产品即修复并保留为历史。
+- **仍未确立：** 公网/长采统计优势、路由化红队矩阵、真实 WinDivert/TUN 特权抓包、ARM64 对等性、受控同场 Tsubasa 对比、负责人批准的冻结门禁 manifest、人类保管人、独立 R1/R2 协议与密封盲测留出集。不存在原始 C1 门禁运行或 ci-small 运行；不声明门禁或优势通过。
+
+## 与 C1 manifest 示例的兼容性（2027-01-02）
+
+- `eng/anti-detect-c1/campaign-manifest.example.json` 已采用当前 `cli/lingran run --config ... --trust-root ...` 启动形态，标明 `StreamCoreV1/T1` S2 配置，指向成对 ci-small 文档，并保持显式 `non_gate` / `NOT_A_GATE`、不含门禁/审批字段。聚焦的 NON-GATE 规划回归通过；本次审计无需改动 manifest 示例。没有编辑任何冻结历史证据或审批。
