@@ -272,3 +272,12 @@ $DOT <ROOT>/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape ud
 - CPU total：T1 21.42–23.10 s/GiB，Tsubasa 48.87–64.67 s/GiB（均为用户态 endpoint+bench，不含内核 softirq/tc-netem）；wire/app 与 qDrop N/A。
 - 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W3b-20270102-results.tar.gz`，197590 bytes，SHA-256 `662e79991ad442ea1c01b4fd27e5e6852183e18a65f671e1c53e7679e45fafec`。
 - 清理：13:28:59Z 终验 `root_gone=yes`、`res_gone=yes`、`ip_forward=1`、netns/NAT/veth 空、无自有进程/临时文件；GO+5m58s 完成，早于 9min 硬窗口（余 3m02s）；**CLEANUP_OK**。W3c（Xray routed 120ms）未执行。
+
+## 15. W3c A1 实测结果（2027-01-02，GO 13:35:36Z）
+
+- lead GO 后仅执行 W3c：官方 Xray v26.12.31（A1 核验 bytes 34406524 / SHA-256 `baa3c108...` / version 26.12.31 b1ed35b）routed-veth-nat tc-netem 120ms 冒烟 + iid 10/15/20% × 3 reps；**9/9 已完成 JSON valid、bytesExact、SHA-256 匹配**（1 smoke + 8 formal），`Topology=routed-veth-nat`、`TeardownError=null`。计划 9 个 formal 中第 9 个 `W3c_L20_xray_r3` 在 13:43:37Z watchdog 截止时仍在运行被终止、未生成 JSON，故 L10/L15 各 n=3、**L20 仅 n=2**；无已完成 Xray 失败，0 SKIP_CUTOFF。
+- Smoke：4/1MiB、0%、120ms official 24.394 Mbps，p95 917.8ms，SMOKE_OK 13:37:32Z。
+- 已完成样本 official：L10 48.345/50.918/16.406（中位数 48.345），post 63.308，p95 1265.2ms，CPU total 10.86 s/GiB；L15 44.778/19.813/4.686（中位数 19.813），post 27.646，p95 3011.2ms，CPU 11.38；L20 r1/r2 21.536/17.569（中位数 19.553），post 23.846，p95 2603.3ms，CPU 12.25。CPU 只计用户态 endpoint+bench，不含内核 softirq/tc-netem/netfilter；wire/app 与 qDrop N/A。
+- 本窗只跑 Xray routed，没有同窗 T1/Tsubasa 对照；T1/Tsubasa 的 120ms 对照见 W3b 独立窗口，不得与本窗混作同窗结果。逐行数据见 `docs/zh-CN/streamcore-gate-w3c-2027-01-02.md`。
+- 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W3c-20270102-results.tar.gz`，62629 bytes，SHA-256 `5db66a282c080b834c392d17dee58bfbe8d334d0f16fd001ef66427fdabcf5e6`。
+- 清理：watchdog 13:43:37Z 触发，13:43:39Z 归档并删除自有 root；控制端 13:44:01Z 下载并复核归档 SHA、删除远端结果 tar/watchdog 标记，终验 `root_gone=yes`、`res_gone=yes`、`mark_gone=yes`、`ip_forward=1`、netns 空、无 lfair/lfh/lfn、无自有 NAT/进程/临时文件；GO+8m25s 完成，硬窗口 13:44:36Z 前 35s；**CLEANUP_OK**。
