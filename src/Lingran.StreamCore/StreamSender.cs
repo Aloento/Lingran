@@ -782,10 +782,15 @@ internal sealed class StreamSender
             _lastRepairRateRefillUs = nowUs;
         }
         int repairs = 0;
-        // A RepairData symbol needs one full RTT plus report-timer slack to be reflected in a receiver report.
-        // 0.75*SRTT declared in-flight repairs lost before their receipt could be reported, re-clearing
-        // HarqInFlightMask and re-sending whole missing sets (observed as hundreds of redundant HARQ copies).
-        long repairIntervalUs = Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 1250.0) + 2L * _cfg.ReportIntervalMs * 1000L + 30_000L);
+        // A RepairData symbol needs a full RTT plus report-timer slack to be reflected in a receiver report.
+        // On high-RTT paths the old 0.75*SRTT timeout cleared HarqInFlightMask before feedback could arrive and
+        // re-sent whole missing sets (redundant HARQ). SRTT + one report interval + 5 ms covers the feedback
+        // round trip with margin. On low-RTT paths that wait is far longer than the round trip and slowed loss
+        // recovery (20 ms RTT / 20% loss), so keep the short reorder retry there; observed 20 ms-RTT cells stay
+        // at SRTT 25-53 ms while 120 ms-RTT cells sit at 127-180 ms, so 80 ms separates them cleanly.
+        long repairIntervalUs = _controller.SrttMs >= 80.0
+            ? Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 1000.0) + _cfg.ReportIntervalMs * 1000L + 5_000L)
+            : Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 750.0));
         if (entries > 0)
         {
             if (DiagnosticRepairTrace && nowUs - _lastRepairTraceUs >= 100_000)
