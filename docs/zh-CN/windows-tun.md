@@ -17,7 +17,7 @@ IPv4 TCP packet in Wintun
   → selected ClientHost exit (StreamCoreV1 over UDP, or same-port T1 fallback)
 ```
 
-TUN 数据路径**仅支持数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、分片、IPv6 与受保护目标会被丢弃或拒绝。回环代理仍在同一进程中仅支持 TCP 出口；不支持 SOCKS5 UDP ASSOCIATE 与 TUN UDP/DNS。
+TUN 数据路径**仅支持数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、分片、IPv6 与受保护目标会被丢弃或拒绝。回环代理仍在同一进程中运行：它可以承载 TCP 出口，并且仅当 StreamCore 是活跃载体时，可通过其回环 socket 上的 SOCKS5 UDP ASSOCIATE 承载原生 UDP。TUN 捕获本身不承载 UDP/DNS。
 
 ## 要求与用法
 

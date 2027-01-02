@@ -97,6 +97,8 @@ internal sealed class StreamCoreUdpDemux
     private readonly Func<IPEndPoint, ReadOnlyMemory<byte>, CancellationToken, ValueTask> _sendDatagramAsync;
     private readonly SessionSendBatchDelegate? _sendBatchDatagrams;
     private readonly StreamCoreSessionHandler _handler;
+    private readonly StreamCoreNativeDatagramMatcher? _nativeMatcher;
+    private readonly StreamCoreNativeDatagramHandler? _nativeHandler;
     private readonly CancellationToken _shutdownToken;
     private readonly object _gate = new();
     private readonly Dictionary<SessionKey, PendingRecord> _pending = new();
@@ -124,6 +126,8 @@ internal sealed class StreamCoreUdpDemux
         _sendDatagramAsync = sendDatagramAsync;
         _sendBatchDatagrams = sendBatchDatagrams;
         _handler = options.SessionHandler;
+        _nativeMatcher = options.NativeDatagramMatcher;
+        _nativeHandler = options.NativeDatagramHandler;
         _shutdownToken = shutdownToken;
     }
 
@@ -185,6 +189,11 @@ internal sealed class StreamCoreUdpDemux
             Interlocked.Increment(ref _counters.DroppedMalformed);
             return;
         }
+        if (_nativeMatcher is not null && _nativeMatcher(datagram.Span))
+        {
+            await ProcessNativeDatagramAsync(datagram, remoteEndPoint, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         if (!TryParsePacket(datagram.Span, out StreamCorePacketInfo info, out bool isV3))
         {
             CountMalformed(datagram.Span);
@@ -238,6 +247,12 @@ internal sealed class StreamCoreUdpDemux
             Interlocked.Increment(ref _counters.DroppedMalformed);
             return ValueTask.CompletedTask;
         }
+        if (_nativeMatcher is not null && _nativeMatcher(datagram))
+        {
+            byte[] rented = ArrayPool<byte>.Shared.Rent(Math.Max(1, length));
+            datagram.CopyTo(rented);
+            return ProcessNativeDatagramRentedAsync(rented, length, remoteEndPoint, cancellationToken);
+        }
         if (!TryParsePacket(datagram, out StreamCorePacketInfo info, out bool isV3))
         {
             CountMalformed(datagram);
@@ -267,6 +282,34 @@ internal sealed class StreamCoreUdpDemux
         }
         ProcessEstablished(info, datagram, key);
         return ValueTask.CompletedTask;
+    }
+
+    private async ValueTask ProcessNativeDatagramAsync(ReadOnlyMemory<byte> datagram, IPEndPoint remoteEndPoint, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _nativeHandler!(datagram, remoteEndPoint, _sendDatagramAsync, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            Interlocked.Increment(ref _counters.DroppedMalformed);
+        }
+    }
+
+    private async ValueTask ProcessNativeDatagramRentedAsync(byte[] rented, int length, IPEndPoint remoteEndPoint, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ProcessNativeDatagramAsync(rented.AsMemory(0, length), remoteEndPoint, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private async ValueTask ProcessHandshakeRentedAsync(

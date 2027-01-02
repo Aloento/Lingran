@@ -33,7 +33,7 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 
 ## 网络行为与失败关闭
 
-- 本地代理只监听回环 IP 字面量；拒绝局域网共享（`lanShare.enabled`）。支持的入口是 HTTP CONNECT 与 SOCKS5 CONNECT。当前没有任何配置承载 UDP 出口，因此 SOCKS5 UDP ASSOCIATE 失败关闭。
+- 本地代理只监听回环 IP 字面量；拒绝局域网共享（`lanShare.enabled`）。支持的入口是 HTTP CONNECT、SOCKS5 CONNECT 与 SOCKS5 UDP ASSOCIATE。仅当 StreamCore 是活跃载体时，UDP 使用经过认证的原生 StreamCore 数据报；T1/TLS-TCP、FastTCP raw 与 HTTP/3 对 UDP 失败关闭。出口对 UDP 执行数值允许列表，不做 DNS 查询，并且只在认证与授权完成后绑定客户端数据端点。
 - 当选中的出口失败时，被策略允许的流量没有直连回退。受保护、`block` 与 `reject` 决策都不会变成直连绕过。新流会跳过不健康的出口；已有流不会在传输中途改道。
 - 服务器出口不执行 DNS 解析。需要域名解析时，在客户端显式 `dns.mode: custom` 下进程内完成；不存在操作系统解析器回退，也不启动 DNS 监听器。
 - TUN、系统代理集成与 L3 都是带逐次参数或同意的显式 opt-in。系统代理变更会写入日志，必须恢复或还原。Linux `network-tuning` 从不自动执行，需要 root 与 `--consent`，只修改 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 上限（最高 32 MiB），绝不触碰 `net.core.*`。

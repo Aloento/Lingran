@@ -452,7 +452,11 @@ public sealed class RuntimeConfigurationTests
         Assert.Contains("Never a default", raw.Detail, StringComparison.Ordinal);
         Assert.Contains("explicit opt-in", threeTier.Detail, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("default stays StreamCoreV1", threeTier.Detail, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(DesktopRuntimeCapabilities.All, feature => feature.Id is "entry.socks5-udp-associate" or "system-proxy" or "tun" or "fake-ip" or "lan-share" && feature.Available);
+        DesktopRuntimeFeature udp = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "entry.socks5-udp-associate");
+        Assert.True(udp.Available);
+        Assert.Contains("StreamCore", udp.Detail, StringComparison.Ordinal);
+        Assert.Contains("fail closed", udp.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(DesktopRuntimeCapabilities.All, feature => feature.Id is "system-proxy" or "tun" or "fake-ip" or "lan-share" && feature.Available);
     }
 
     [Theory]

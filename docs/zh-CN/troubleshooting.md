@@ -45,8 +45,8 @@ Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-
 - **`dns.mode: system` 下域名失败：** CLI 中域名目标需要 `dns.mode: custom`。使用 `system` 模式时请用 IP 字面量。见[客户端配置](client.md)。
 - **加密 DNS 报 `bootstrap_required`：** 基于主机名的 DoH/DoT 没有 bootstrap 地址字段。请在 `doh` URL 或 `dot.host` 中使用 IP 字面量，并传入确实信任 DNS 端点证书的单独 `--dns-trust-root`。
 - **`cli.dns_fakeip_unsupported`：** Fake-IP 仅存在于 schema，CLI 会拒绝。
-- **UDP ASSOCIATE 不可用：** 当前没有任何配置承载 UDP 出口。只有直连出口声明 UDP 时才接受 SOCKS5 UDP ASSOCIATE，因此 `streamCoreV1`、T1 与 `http3Exit` 都会失败关闭；请使用 TCP CONNECT。
-- **UDP 主路径失败：** 默认 `streamCoreV1` 要求 UDP 就绪且端口可达。如果 UDP 不可用或失联，在启用回退（默认）时新流会切到同端口 T1；已有流不迁移，失败的 Open 不重放。禁用回退时，请修复 UDP 防火墙/端口。
+- **UDP ASSOCIATE 失败关闭：** 仅当 StreamCore 是活跃载体时提供原生 UDP。T1/TLS-TCP 回退、`tlsTcpV1`、FastTCP raw 与 `http3Exit` 仅承载 TCP 出口并拒绝 UDP ASSOCIATE；从 StreamCore 切换走会关闭已有 UDP 关联。请恢复可用的 StreamCore 主路径。单个 UDP 数据报载荷上限为 65468 字节（不做 IP 分片），超出会被丢弃；出口还必须在已配置的允许列表中允许该数值目标。
+- **UDP 主路径失败：** 默认 `streamCoreV1` 要求 UDP 就绪且端口可达。如果 UDP 不可用或失联，在启用回退（默认）时新流会切到同端口 T1；已有流不迁移，失败的 Open 不重放，已有 UDP 关联会被关闭。禁用回退时，请修复 UDP 防火墙/端口。
 - **未知或不支持的 profile 被拒绝：** 使用 `streamCoreV1`、`tlsTcpV1` 或 `http3Exit`，并移除不属于所选配置的字段。见[协议与模式](protocols.md)。
 
 ## TUN、系统代理与调优

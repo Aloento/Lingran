@@ -5,10 +5,9 @@ using Lingran.Exit;
 namespace Lingran.ServerHost;
 
 /// <summary>
-/// Default-deny UDP exit policy derived from a validated server config allowlist. A UDP exit request is admitted
-/// only when both its numeric IP address is inside a canonical CIDR prefix and its port is explicitly listed in the
-/// independent <c>udpExit.allow</c> list. TCP allow rules are never consulted. This class performs no I/O and never
-/// resolves names.
+/// Default-deny UDP exit policy derived from the validated server config allow-list. A UDP exit request is
+/// admitted only when its numeric IP address is inside a canonical CIDR prefix and its port is explicitly listed;
+/// the same numeric rules govern TCP and UDP exits. This class performs no I/O and never resolves names.
 /// </summary>
 internal sealed class UdpExitAllowlistAuthorizer : IUdpExitAuthorizer
 {

@@ -185,16 +185,19 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
     private readonly TlsTcpServer? _tlsTcpFallback;
     private readonly TlsTcpCoverCertificateSource? _tlsTcpCertificateSource;
     private readonly FastTcpRawServerRuntime? _fastTcpRaw;
+    private readonly StreamCoreUdpAssociationServer _udpAssociations;
     private readonly CancellationTokenSource _stopCts = new();
     private readonly Task _runTask;
     private int _disposed;
 
     private StreamCoreServerHost(
         ServerHostType host, StreamCoreUdpServer udpServer, StreamCoreCoverCertificateSource certificateSource,
-        TlsTcpServer? tlsTcpFallback, TlsTcpCoverCertificateSource? tlsTcpCertificateSource, FastTcpRawServerRuntime? fastTcpRaw)
+        TlsTcpServer? tlsTcpFallback, TlsTcpCoverCertificateSource? tlsTcpCertificateSource, FastTcpRawServerRuntime? fastTcpRaw,
+        StreamCoreUdpAssociationServer udpAssociations)
     {
         Host = host;
         UdpServer = udpServer;
+        _udpAssociations = udpAssociations;
         _certificateSource = certificateSource;
         _tlsTcpFallback = tlsTcpFallback;
         _tlsTcpCertificateSource = tlsTcpCertificateSource;
@@ -241,6 +244,8 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
     /// <summary>Engine-owned shared-listener and per-session counters for diagnostics and tests.</summary>
     public StreamCoreUdpServerStats GetStats() => UdpServer.GetStats();
 
+    internal StreamCoreUdpAssociationStats? GetUdpAssociationStats() => _udpAssociations?.GetStats();
+
     /// <summary>
     /// Validates the explicit streamCoreV1 configuration (token store, bind, port, flow limit, rejected
     /// QUIC-only opt-ins), starts the cover host, clones its current certificate snapshot and starts the
@@ -279,6 +284,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         TlsTcpServer? tlsTcpFallback = null;
         TlsTcpCoverCertificateSource? tlsTcpCertificateSource = null;
         FastTcpRawServerRuntime? fastTcpRaw = null;
+        StreamCoreUdpAssociationServer? udpAssociations = null;
         try
         {
             await host.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -288,7 +294,9 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             // (for example a non-exportable CNG key or an unsupported RSA/ECDSA key on the portable backend).
             // ArgumentException carries the explicit credential error to the caller/CLI.
             StreamCoreTlsSecurity.ValidateServerOptions(SessionProcessor.CreateTlsOptions(settings, startupCertificate));
-            var processor = new SessionProcessor(settings, certificateSource, effectiveOptions.StreamCoreSessionFactory);
+            udpAssociations = new StreamCoreUdpAssociationServer(
+                settings.UdpAuthorizer, settings.UdpConnector, settings.ConnectTimeout);
+            var processor = new SessionProcessor(settings, certificateSource, effectiveOptions.StreamCoreSessionFactory, udpAssociations);
             if (effectiveOptions.FastTcpRaw is { } rawOptions)
             {
                 int rawPort = rawOptions.Port ?? settings.Port;
@@ -362,6 +370,12 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 MaxSessionsPerIp = settings.MaxConcurrentFlows,
                 MaxPendingPerIp = Math.Min(1024, Math.Max(16, settings.MaxConcurrentFlows)),
                 SessionHandler = processor.HandleAsync,
+                NativeDatagramMatcher = UdpAssociationProtocol.HasDatagramMagic,
+                NativeDatagramHandler = (datagram, remoteEndPoint, sendAsync, _) =>
+                {
+                    udpAssociations!.HandleDatagram(datagram.Span, remoteEndPoint, sendAsync);
+                    return ValueTask.CompletedTask;
+                },
                 EnableLinuxUdpOffload = hostOptions.StreamCoreUdpOffload,
             });
             if (settings.TlsTcpFallbackEnabled)
@@ -387,7 +401,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 tlsTcpFallback = new TlsTcpServer(tcpOptions, settings.Authenticator, settings.Authorizer, settings.Connector);
                 await tlsTcpFallback.StartAsync(cancellationToken).ConfigureAwait(false);
             }
-            return new StreamCoreServerHost(host, udpServer, certificateSource, tlsTcpFallback, tlsTcpCertificateSource, fastTcpRaw);
+            return new StreamCoreServerHost(host, udpServer, certificateSource, tlsTcpFallback, tlsTcpCertificateSource, fastTcpRaw, udpAssociations);
         }
         catch
         {
@@ -406,6 +420,10 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             if (udpServer is not null)
             {
                 try { await udpServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            if (udpAssociations is not null)
+            {
+                try { await udpAssociations.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
             }
             if (certificateSource is not null)
             {
@@ -438,6 +456,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         try { await _runTask.ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         catch (Exception ex) { failures.Add(ex); }
+        try { await _udpAssociations.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         try { await _certificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         try { await Host.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         try { _stopCts.Dispose(); } catch (Exception) { }
@@ -450,6 +469,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         private readonly StreamCoreServerSettings _settings;
         private readonly StreamCoreCoverCertificateSource _certificateSource;
         private readonly Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? _sessionFactory;
+        private readonly StreamCoreUdpAssociationServer? _udpAssociations;
         private long _nextFlowId;
 
         internal static StreamCoreTlsServerOptions CreateTlsOptions(
@@ -472,11 +492,13 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
 
         internal SessionProcessor(
             StreamCoreServerSettings settings, StreamCoreCoverCertificateSource certificateSource,
-            Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? sessionFactory)
+            Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? sessionFactory,
+            StreamCoreUdpAssociationServer? udpAssociations = null)
         {
             _settings = settings;
             _certificateSource = certificateSource;
             _sessionFactory = sessionFactory;
+            _udpAssociations = udpAssociations;
         }
 
         internal async Task HandleAsync(
@@ -499,7 +521,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                         transport, context, tlsOptions, cancellationToken).ConfigureAwait(false);
                     session = new StreamCoreTlsHostSession(tlsSession);
                 }
-                await ServeSessionAsync(session, cancellationToken).ConfigureAwait(false);
+                await ServeSessionAsync(session, remoteEndPoint.Address, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -526,16 +548,19 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             }
         }
 
-        internal async Task ServeSessionAsync(IStreamCoreHostSession session, CancellationToken cancellationToken)
+        internal Task ServeSessionAsync(IStreamCoreHostSession session, CancellationToken cancellationToken)
+            => ServeSessionAsync(session, null, cancellationToken);
+
+        internal async Task ServeSessionAsync(IStreamCoreHostSession session, IPAddress? clientAddress, CancellationToken cancellationToken)
         {
             byte[] header = new byte[TcpExitProtocol.MaxRequestLength];
-            TcpExitRequest? request;
+            OpenRequest? opened;
             using (var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 requestCts.CancelAfter(_settings.RequestTimeout);
                 try
                 {
-                    request = await ReadOpenHeaderAsync(session, header, requestCts.Token).ConfigureAwait(false);
+                    opened = await ReadOpenHeaderAsync(session, header, requestCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -543,14 +568,20 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 }
                 catch (Exception)
                 {
-                    request = null;
+                    opened = null;
                 }
             }
-            if (request is null)
+            if (opened is null)
             {
                 await WriteStatusAsync(session, TcpExitStatus.InvalidRequest, completeWriting: true, cancellationToken).ConfigureAwait(false);
                 return;
             }
+            if (opened.Udp is not null)
+            {
+                await ServeUdpAssociationAsync(session, opened.Udp, clientAddress ?? IPAddress.Loopback, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            TcpExitRequest request = opened.Tcp!;
 
             long flowId = Interlocked.Increment(ref _nextFlowId);
             bool allowed;
@@ -624,24 +655,133 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             }
         }
 
-        private static async ValueTask<TcpExitRequest?> ReadOpenHeaderAsync(
+        private sealed record OpenRequest(TcpExitRequest? Tcp, UdpExitRequest? Udp);
+
+        private async Task ServeUdpAssociationAsync(
+            IStreamCoreHostSession session, UdpExitRequest request, IPAddress clientAddress, CancellationToken cancellationToken)
+        {
+            StreamCoreUdpAssociationServer? manager = _udpAssociations;
+            if (manager is null)
+            {
+                await WriteUdpResponseAsync(session, UdpAssociationProtocol.EncodeFailureResponse(UdpExitStatus.Denied), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            long flowId = Interlocked.Increment(ref _nextFlowId);
+            StreamCoreUdpOpenResult opened;
+            try
+            {
+                opened = await manager.OpenAsync(unchecked((uint)flowId), request, clientAddress, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                opened = new StreamCoreUdpOpenResult(UdpExitStatus.SocketFailed, null, null);
+            }
+            if (opened.Status != UdpExitStatus.Success || opened.Handle is null || opened.Association is null)
+            {
+                await WriteUdpResponseAsync(session,
+                    UdpAssociationProtocol.EncodeFailureResponse(opened.Status == UdpExitStatus.Success ? UdpExitStatus.SocketFailed : opened.Status),
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            StreamCoreUdpAssociation association = opened.Association;
+            byte[] response = UdpAssociationProtocol.EncodeSuccessResponse(
+                opened.Handle.Id, opened.Handle.ClientToServerKey, opened.Handle.ServerToClientKey);
+            if (!await WriteUdpResponseAsync(session, response, cancellationToken).ConfigureAwait(false))
+            {
+                try { await association.CloseAsync().ConfigureAwait(false); } catch (Exception) { }
+                return;
+            }
+            association.Start(cancellationToken);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Task controlClosed = WaitControlCloseAsync(session, linked.Token);
+            try
+            {
+                Task first = await Task.WhenAny(controlClosed, association.CompletionTask).ConfigureAwait(false);
+                if (ReferenceEquals(first, association.CompletionTask))
+                {
+                    try { linked.Cancel(); } catch (ObjectDisposedException) { }
+                }
+                try { await controlClosed.ConfigureAwait(false); } catch (Exception) { }
+            }
+            finally
+            {
+                try { await association.CloseAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
+
+        private static async Task WaitControlCloseAsync(IStreamCoreHostSession session, CancellationToken cancellationToken)
+        {
+            byte[] buffer = new byte[64];
+            try
+            {
+                while (await session.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) > 0)
+                {
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static async ValueTask<bool> WriteUdpResponseAsync(
+            IStreamCoreHostSession session, ReadOnlyMemory<byte> response, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await session.WriteAsync(response, cancellationToken).ConfigureAwait(false);
+                await session.FlushAsync(cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static async ValueTask<OpenRequest?> ReadOpenHeaderAsync(
             IStreamCoreHostSession session, byte[] header, CancellationToken cancellationToken)
         {
             if (!await ReadExactlyAsync(session, header.AsMemory(0, TcpExitProtocol.RequestPrefixLength), cancellationToken).ConfigureAwait(false))
                 return null;
-            if (!TcpExitProtocol.TryDecodeRequest(
-                    header.AsSpan(0, TcpExitProtocol.RequestPrefixLength), out _, out TcpExitProtocolError error)
-                && error != TcpExitProtocolError.Truncated)
+            bool isUdp = header[0] == UdpAssociationProtocol.WireVersion && header[1] == UdpAssociationProtocol.ControlOpenKind;
+            int totalLength;
+            if (isUdp)
             {
-                return null;
+                if (header[2] is not (4 or 6)) return null;
+                totalLength = header[2] == 4 ? UdpAssociationProtocol.MinControlRequestLength : UdpAssociationProtocol.MaxControlRequestLength;
             }
-            int totalLength = header[2] == 4 ? TcpExitProtocol.MinRequestLength : TcpExitProtocol.MaxRequestLength;
+            else
+            {
+                if (!TcpExitProtocol.TryDecodeRequest(
+                        header.AsSpan(0, TcpExitProtocol.RequestPrefixLength), out _, out TcpExitProtocolError error)
+                    && error != TcpExitProtocolError.Truncated)
+                {
+                    return null;
+                }
+                totalLength = header[2] == 4 ? TcpExitProtocol.MinRequestLength : TcpExitProtocol.MaxRequestLength;
+            }
             if (!await ReadExactlyAsync(session,
                     header.AsMemory(TcpExitProtocol.RequestPrefixLength, totalLength - TcpExitProtocol.RequestPrefixLength),
                     cancellationToken).ConfigureAwait(false))
                 return null;
+            if (isUdp)
+            {
+                return UdpAssociationProtocol.TryDecodeOpenRequest(header.AsSpan(0, totalLength), out UdpExitRequest? udp, out _)
+                    && udp is not null ? new OpenRequest(null, udp) : null;
+            }
             return TcpExitProtocol.TryDecodeRequest(header.AsSpan(0, totalLength), out TcpExitRequest? request, out _)
-                && request is not null ? request : null;
+                && request is not null ? new OpenRequest(request, null) : null;
         }
 
         private static async ValueTask<bool> ReadExactlyAsync(

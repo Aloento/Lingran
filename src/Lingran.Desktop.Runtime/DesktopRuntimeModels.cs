@@ -209,13 +209,15 @@ public sealed record DesktopRuntimeCarrierPlan
     }
 }
 
-/// <summary>The real bound loopback entry endpoint. SOCKS5 CONNECT and HTTP CONNECT share this endpoint; UDP ASSOCIATE is unavailable in the desktop runtime.</summary>
+/// <summary>The real bound loopback entry endpoint. SOCKS5 CONNECT and HTTP CONNECT share this endpoint; SOCKS5 UDP ASSOCIATE is available when the active carrier is StreamCore.</summary>
 public sealed record DesktopRuntimeLocalProxy
 {
     public required string Address { get; init; }
     public required int Port { get; init; }
     public bool Socks5Connect => true;
-    public bool Socks5UdpAssociate => false;
+    /// <summary>True when the host was started with a native UDP-capable active carrier.</summary>
+    public bool UdpAssociateAvailable { get; init; }
+    public bool Socks5UdpAssociate => UdpAssociateAvailable;
     public bool HttpConnect => true;
     public bool IsLoopback => IPAddress.TryParse(Address, out IPAddress? address) && IPAddress.IsLoopback(address);
     public string Authority => (Address.Contains(':', StringComparison.Ordinal) ? "[" + Address + "]" : Address) + ":" + Port.ToString(CultureInfo.InvariantCulture);
@@ -268,12 +270,12 @@ public static class DesktopRuntimeCapabilities
 {
     public static IReadOnlyList<DesktopRuntimeFeature> All { get; } =
     [
-        new() { Id = "transport.streamcore-tls13", Name = "StreamCoreV1 over UDP with TLS 1.3", Available = true, Detail = "Default UDP carrier; quicStream.tcpFallback defaults to true, adding T1/TLS-TCP fallback with caller-supplied trust roots and strict hostname validation." },
-        new() { Id = "transport.tls-tcp-t1", Name = "T1/TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCoreV1 UDP is unavailable, or selected directly with quicStream.profile: tlsTcpV1; TCP exits only." },
+        new() { Id = "transport.streamcore-tls13", Name = "StreamCore over UDP with TLS 1.3", Available = true, Detail = "Default UDP carrier with native UDP datagrams; quicStream.tcpFallback defaults to true, adding TLS-TCP fallback with caller-supplied trust roots and strict hostname validation." },
+        new() { Id = "transport.tls-tcp-t1", Name = "TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCore UDP is unavailable, or selected directly; TCP exits only, UDP ASSOCIATE fails closed." },
         new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpRaw: requires profile streamCoreV1, one node, OS capture (linuxTunInterface or operator-supplied WinDivert), an admission key resolved from the environment variable named by admissionKeyEnv (the key value is never shown), and tcpFallback: false for legacy raw-only mode. Never a default; startup failures fail closed without silently falling back." },
         new() { Id = "transport.three-tier-fallback", Name = "StreamCoreV1 -> FastTCP raw -> T1 three-tier fallback (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpFallback: true with tcpFallback enabled, a fastTcpRaw block and a distinct fastTcpRaw.serverPort; it requires a single node. fastTcpFallback: false is a kill switch that skips the raw block and keeps ordinary StreamCoreV1/T1. The default stays StreamCoreV1 UDP with T1/TLS-TCP fallback." },
         new() { Id = "entry.socks5-connect", Name = "SOCKS5 CONNECT", Available = true, Detail = "Served on the real loopback mixed entry endpoint." },
-        new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = false, Detail = "Disabled in the desktop runtime; TCP exits are served through the configured carrier." },
+        new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = true, Detail = "Native UDP datagrams through StreamCore while it is the active carrier; TLS-TCP, FastTCP raw and HTTP/3 fail closed." },
         new() { Id = "entry.http-connect", Name = "HTTP CONNECT", Available = true, Detail = "Served on the same loopback entry endpoint as SOCKS5." },
         new() { Id = "dns.custom", Name = "Explicit DNS host", Available = true, Detail = "Custom DNS pools run in-process and require explicit trust roots for DoH/DoT; UDP/TCP upstreams are explicit." },
         new() { Id = "policy.builtin-rulesets", Name = "Compiled rules and built-in rule sets", Available = true, Detail = "Compiled by PolicyCompiler with BuiltinPolicyRuleSetCatalog, or an explicit RuleSetBundleStore snapshot loaded at configuration load." },

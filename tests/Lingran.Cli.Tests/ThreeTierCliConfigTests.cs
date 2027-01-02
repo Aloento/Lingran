@@ -102,7 +102,7 @@ public sealed class ThreeTierCliConfigTests
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(string.Empty, result.StandardError);
             Assert.Contains("composition: accepted", result.StandardOutput);
-            Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)", result.StandardOutput);
+            Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (native UDP while StreamCore active)", result.StandardOutput);
         }
     }
 

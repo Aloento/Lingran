@@ -29,19 +29,22 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
     private DesktopDnsRuntime? _dns;
     private DesktopTrustRootStore? _httpTrust;
     private DesktopTrustRootStore? _dnsTrust;
+    private readonly IReadOnlyList<IClientHostDirectTcpExit> _exits;
     private int _disposed;
 
-    private DesktopRuntimeComposition(global::Lingran.ClientHost.ClientHost host, DesktopDnsRuntime? dns, DesktopTrustRootStore? httpTrust, DesktopTrustRootStore? dnsTrust, QuicStreamClientOptions? quicOptions)
+    private DesktopRuntimeComposition(global::Lingran.ClientHost.ClientHost host, DesktopDnsRuntime? dns, DesktopTrustRootStore? httpTrust, DesktopTrustRootStore? dnsTrust, QuicStreamClientOptions? quicOptions, IReadOnlyList<IClientHostDirectTcpExit> exits)
     {
         _host = host;
         _dns = dns;
         _httpTrust = httpTrust;
         _dnsTrust = dnsTrust;
         QuicOptions = quicOptions;
+        _exits = exits;
     }
 
     internal global::Lingran.ClientHost.ClientHost Host => _host ?? throw new ObjectDisposedException(nameof(DesktopRuntimeComposition));
     internal QuicStreamClientOptions? QuicOptions { get; }
+    internal bool IsUdpAssociateAvailable => _exits.Any(static exit => exit is IClientHostDirectUdpExit { IsUdpEnabled: true });
 
     internal static QuicStreamClientOptions BuildHttp3ExitOptions(ClientConfig config, IReadOnlyList<System.Security.Cryptography.X509Certificates.X509Certificate2> trustRoots)
     {
@@ -135,6 +138,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 RelayBufferSize = 256 * 1024,
             };
 
+            IReadOnlyList<IClientHostDirectTcpExit>? composedExits = null;
             try
             {
                 // Bind the configured exits and compose the real ClientHost without the eager native
@@ -241,6 +245,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                         "desktop_runtime.host_composition_failed", "$.quicStream.profile",
                         "The configured carrier profile is not supported by the desktop runtime.")]);
                 }
+                composedExits = exits.Select(static binding => binding.DirectTcpExit).ToArray();
                 host = global::Lingran.ClientHost.ClientHost.Create(
                     loaded.Plan, loaded.PolicySnapshot, exits, secrets, hostOptions);
                 secrets = null; // Ownership transferred to the real ClientHost.
@@ -280,7 +285,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                     "desktop_runtime.host_composition_failed", "$", "The client host could not be composed.")]);
             }
 
-            var composition = new DesktopRuntimeComposition(host, dnsRuntime, httpTrust, dnsTrust, quicOptions);
+            var composition = new DesktopRuntimeComposition(host, dnsRuntime, httpTrust, dnsTrust, quicOptions, composedExits!);
             transferred = true;
             return new DesktopCompositionResult(composition, []);
         }

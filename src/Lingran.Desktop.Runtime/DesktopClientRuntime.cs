@@ -299,7 +299,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     return await CompleteConnectFailureAsync(startDiagnostics, composition).ConfigureAwait(false);
 
                 ClientHostStatus status = composition.Host.Status;
-                DesktopRuntimeLocalProxy? local = MapLocalProxy(status.LocalProxyEndPoint);
+                DesktopRuntimeLocalProxy? local = MapLocalProxy(status.LocalProxyEndPoint, composition.IsUdpAssociateAvailable);
                 if (status.State != ClientHostState.Running || local is null
                     || status.Exits.Count != loaded.Plan.Nodes.Count
                     || !status.Exits.Any(static exit => exit.State == ClientRuntimeState.Connected))
@@ -486,7 +486,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             {
                 return;
             }
-            DesktopRuntimeLocalProxy? local = MapLocalProxy(status.LocalProxyEndPoint);
+            DesktopRuntimeLocalProxy? local = MapLocalProxy(status.LocalProxyEndPoint, _composition.IsUdpAssociateAvailable);
             IReadOnlyList<DesktopRuntimeExitSnapshot> exits = MapExits(status, health);
             (DesktopRuntimeState state, DesktopRuntimeCarrier? carrier) = AssessConnection(status.State, local, exits);
             DesktopRuntimeError? error = state == DesktopRuntimeState.Connected ? null : ConnectionLostError;
@@ -931,11 +931,11 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
         }
     }
 
-    private static DesktopRuntimeLocalProxy? MapLocalProxy(IPEndPoint? endpoint)
+    private static DesktopRuntimeLocalProxy? MapLocalProxy(IPEndPoint? endpoint, bool udpAssociateAvailable)
     {
         if (endpoint is null || !IPAddress.IsLoopback(endpoint.Address))
             return null;
-        return new DesktopRuntimeLocalProxy { Address = endpoint.Address.ToString(), Port = endpoint.Port };
+        return new DesktopRuntimeLocalProxy { Address = endpoint.Address.ToString(), Port = endpoint.Port, UdpAssociateAvailable = udpAssociateAvailable };
     }
 
     /// <summary>Only a running host with a loopback entry and a verified connected exit may be shown as Connected.</summary>
