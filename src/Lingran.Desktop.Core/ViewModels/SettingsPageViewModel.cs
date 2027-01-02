@@ -1396,6 +1396,18 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Help text for the rule-set store directory.</summary>
     public string RuleSetStoreHelp => Text["settings.options.ruleSetStore.help"];
 
+    /// <summary>Live rule-set store state reported by the runtime, or empty when the runtime has no rule-set feature.</summary>
+    public string RuleSetStoreLiveText => _runtime?.RuleSetStatus is { } status
+        ? Text.Format("settings.options.ruleSetStore.live", _runtime.RuleSetSignalText)
+        : string.Empty;
+
+    /// <summary>Whether a live rule-set store line should appear under the store path field.</summary>
+    public bool HasRuleSetStoreLiveText => !string.IsNullOrEmpty(RuleSetStoreLiveText);
+
+    /// <summary>Whether the live rule-set state reports an update or switch failure.</summary>
+    public bool IsRuleSetStoreLiveError => _runtime?.RuleSetStatus is { } status
+        && (!string.IsNullOrWhiteSpace(status.LastErrorMessage) || status.HotSwitchState == "failed");
+
     /// <summary>Preferred QUIC trust root PEM path; blank means no explicit trust option.</summary>
     public string TrustRootPath
     {

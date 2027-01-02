@@ -760,6 +760,8 @@
                                  AutomationProperties.LabeledBy="{Binding #RuleSetStoreLabel}"
                                  AutomationProperties.AutomationId="settings.options.ruleSetStore" />
                         <TextBlock Classes="small" Text="{Binding RuleSetStoreHelp}" TextWrapping="Wrap" />
+                        <TextBlock Classes="small" FontWeight="SemiBold" Text="{Binding RuleSetStoreLiveText}" IsVisible="{Binding HasRuleSetStoreLiveText}"
+                                   TextWrapping="Wrap" AutomationProperties.AutomationId="settings.options.ruleSetStore.live" />
                     </StackPanel>
                     <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Spacing="10">
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">

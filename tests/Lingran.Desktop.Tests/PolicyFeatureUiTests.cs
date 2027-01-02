@@ -367,4 +367,138 @@ public sealed class PolicyFeatureUiTests
             Assert.False(string.IsNullOrWhiteSpace(chinese[key]));
         }
     }
+
+    [Fact]
+    public async Task Dashboard_protection_card_and_settings_hint_reflect_live_tun_dns_rules_state()
+    {
+        using TempDirectory temp = new();
+        DateTimeOffset nextCheck = DateTimeOffset.UtcNow.AddHours(1);
+        RuntimeRuleSetStatus active = new(
+            true, "bundle-eu", 5, 3, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch,
+            nextCheck, null, null, "active", "fp-2", 9);
+        PolicyFeatureRuntimeService service = new()
+        {
+            CurrentDnsValue = new RuntimeDnsStatus("system", "active", true, true, true, 2, null),
+            CurrentRuleSetsValue = active,
+        };
+        AppLocalizer text = new(AppLanguage.English);
+        MainWindowViewModel shell = CreateShell(text, service, temp).Shell;
+        try
+        {
+            service.Publish(ConnectedSnapshot() with
+            {
+                Revision = 2,
+                Tun = new DesktopRuntimeTun { Enabled = true, Active = true, Mode = "full", InterfaceName = "Lingran0" },
+            });
+
+            DashboardPageViewModel dashboard = shell.Dashboard;
+            Assert.Equal(text["dashboard.protection.title"], dashboard.ProtectionTitle);
+            Assert.Contains("Full", dashboard.ProtectionTunText);
+            Assert.Contains("Lingran0", dashboard.ProtectionTunText);
+            Assert.True(dashboard.IsProtectionTunActive);
+            Assert.False(dashboard.IsProtectionTunWarning);
+            Assert.False(dashboard.IsProtectionTunNeutral);
+            Assert.Contains("Fake-IP", dashboard.ProtectionDnsText);
+            Assert.True(dashboard.IsProtectionDnsProtected);
+            Assert.False(dashboard.IsProtectionDnsWarning);
+            Assert.Contains("bundle-eu", dashboard.ProtectionRulesText);
+            Assert.Contains("5", dashboard.ProtectionRulesText);
+            Assert.True(dashboard.IsProtectionRulesActive);
+            Assert.False(dashboard.IsProtectionRulesWarning);
+            Assert.False(dashboard.IsProtectionRulesNeutral);
+
+            // The Settings store field repeats the live runtime rule-set state in compact form.
+            Assert.True(shell.Settings.HasRuleSetStoreLiveText);
+            string expectedActive = text.Format("settings.options.ruleSetStore.live",
+                text.Format("shell.signal.rules.bundleWithVersion", "bundle-eu", 5));
+            Assert.Equal(expectedActive, shell.Settings.RuleSetStoreLiveText);
+            Assert.False(shell.Settings.IsRuleSetStoreLiveError);
+
+            // Navigation wiring: the card buttons select the Policy and Settings modules.
+            shell.SelectedItem = shell.NavigationItems.Single(item => item.Section == AppSection.Dashboard);
+            dashboard.OpenPolicyCommand.Execute(null);
+            Assert.Equal(AppSection.Policy, shell.SelectedItem!.Section);
+            shell.SelectedItem = shell.NavigationItems.Single(item => item.Section == AppSection.Dashboard);
+            dashboard.OpenSettingsCommand.Execute(null);
+            Assert.Equal(AppSection.Settings, shell.SelectedItem!.Section);
+
+            // Failed update: rule-set rows flip to warning and keep the last error visible without invented hits.
+            service.CurrentRuleSetsValue = active with
+            {
+                LastErrorCode = "ruleSet.feedUnavailable",
+                LastErrorMessage = "Feed returned HTTP 503.",
+                HotSwitchState = "failed",
+            };
+            service.Publish(ConnectedSnapshot() with { Revision = 3 });
+            Assert.Equal(text["shell.signal.rules.error"], dashboard.ProtectionRulesText);
+            Assert.True(dashboard.IsProtectionRulesWarning);
+            Assert.False(dashboard.IsProtectionRulesActive);
+            Assert.True(shell.Settings.IsRuleSetStoreLiveError);
+            Assert.Equal(text.Format("settings.options.ruleSetStore.live", text["shell.signal.rules.error"]),
+                shell.Settings.RuleSetStoreLiveText);
+
+            // Configured but inactive TUN is a warning, not an active capture.
+            service.Publish(ConnectedSnapshot() with
+            {
+                Revision = 4,
+                Tun = new DesktopRuntimeTun { Enabled = true, Active = false, Mode = "split" },
+            });
+            Assert.True(dashboard.IsProtectionTunWarning);
+            Assert.False(dashboard.IsProtectionTunActive);
+            Assert.Equal(text["shell.signal.tun.notRunning"], dashboard.ProtectionTunText);
+        }
+        finally
+        {
+            await shell.Runtime.DisposeAsync();
+        }
+
+        NavigationService navigation = new();
+        DashboardPageViewModel detached = new(text, new WorkspaceState(), navigation);
+        Assert.Equal(text["shell.signal.notLoaded"], detached.ProtectionTunText);
+        Assert.Equal(text["shell.signal.notLoaded"], detached.ProtectionDnsText);
+        Assert.Equal(text["shell.signal.notLoaded"], detached.ProtectionRulesText);
+        Assert.True(detached.IsProtectionTunNeutral);
+        Assert.True(detached.IsProtectionDnsNeutral);
+        Assert.True(detached.IsProtectionRulesNeutral);
+        detached.OpenPolicyCommand.Execute(null);
+        Assert.Equal(AppSection.Policy, navigation.CurrentSection);
+    }
+
+    [Fact]
+    public void Dashboard_protection_card_and_settings_live_hint_are_bound_and_localized()
+    {
+        string dashboardPath = Path.Combine(AppContext.BaseDirectory, "UiSource", "Views", "DashboardView.axaml");
+        XDocument dashboard = XDocument.Load(dashboardPath);
+        List<XElement> all = dashboard.Descendants().ToList();
+        XElement ById(string id) => all.Single(element => (string?)element.Attribute("AutomationProperties.AutomationId") == id);
+
+        foreach (string key in new[] { "tun", "dns", "rules" })
+        {
+            XElement row = ById("dashboard.protection." + key);
+            Assert.Equal("Border", row.Name.LocalName);
+        }
+        Assert.Equal("{Binding OpenPolicyCommand}", (string?)ById("dashboard.protection.openPolicy").Attribute("Command"));
+        Assert.Equal("{Binding OpenSettingsCommand}", (string?)ById("dashboard.protection.openSettings").Attribute("Command"));
+        XDocument settings = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "UiSource", "Views", "SettingsView.axaml"));
+        XElement live = settings.Descendants().Single(element => (string?)element.Attribute("AutomationProperties.AutomationId") == "settings.options.ruleSetStore.live");
+        Assert.Equal("{Binding RuleSetStoreLiveText}", (string?)live.Attribute("Text"));
+        Assert.Equal("{Binding HasRuleSetStoreLiveText}", (string?)live.Attribute("IsVisible"));
+
+        AppLocalizer english = new(AppLanguage.English);
+        AppLocalizer chinese = new(AppLanguage.Chinese);
+        List<string> keys = AppLocalizerCatalog.Texts.Keys
+            .Where(key => key.StartsWith("dashboard.protection.", StringComparison.Ordinal)
+                || key == "settings.options.ruleSetStore.live")
+            .ToList();
+        Assert.Equal(10, keys.Count);
+        foreach (string key in keys)
+        {
+            Assert.NotEqual(key, english[key]);
+            Assert.NotEqual(key, chinese[key]);
+            Assert.False(string.IsNullOrWhiteSpace(english[key]));
+            Assert.False(string.IsNullOrWhiteSpace(chinese[key]));
+            Assert.NotEqual(english[key], chinese[key]);
+        }
+        Assert.NotEqual(english.Format("settings.options.ruleSetStore.live", "x"), chinese.Format("settings.options.ruleSetStore.live", "x"));
+    }
 };

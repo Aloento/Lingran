@@ -87,7 +87,6 @@
                 </StackPanel>
             </Grid>
         </Border>
-
         <Border Classes="card">
             <StackPanel Spacing="8">
                 <TextBlock Classes="h2" Text="{Binding MetricsTitle}" />
@@ -139,6 +138,74 @@
                 </ItemsControl>
                 <TextBlock Classes="muted" Text="{Binding TrafficEmptyText}" IsVisible="{Binding ShowTrafficEmpty}"
                            TextWrapping="Wrap" Margin="0,2,0,0" />
+            </StackPanel>
+        </Border>
+
+
+        <Border Classes="card" AutomationProperties.AutomationId="dashboard.protection.card">
+            <StackPanel Spacing="8">
+                <TextBlock Classes="h2" Text="{Binding ProtectionTitle}" />
+                <TextBlock Classes="muted" Text="{Binding ProtectionNote}" TextWrapping="Wrap" />
+                <StackPanel Spacing="8" Margin="0,6,0,0">
+                <Border Classes="subcard" Padding="12,10" AutomationProperties.AutomationId="dashboard.protection.tun">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Top" Margin="0,5,0,0">
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentTextTertiaryBrush}" IsVisible="{Binding IsProtectionTunNeutral}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentSuccessAccentBrush}" IsVisible="{Binding IsProtectionTunActive}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentWarningAccentBrush}" IsVisible="{Binding IsProtectionTunWarning}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="2">
+                            <TextBlock Classes="caption" Text="{Binding ProtectionTunLabel}" />
+                            <TextBlock Classes="body" FontWeight="SemiBold" Text="{Binding ProtectionTunText}" TextWrapping="Wrap" />
+                            <TextBlock Classes="small" Text="{Binding ProtectionTunHint}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <Border Classes="subcard" Padding="12,10" AutomationProperties.AutomationId="dashboard.protection.dns">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Top" Margin="0,5,0,0">
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentTextTertiaryBrush}" IsVisible="{Binding IsProtectionDnsNeutral}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentSuccessAccentBrush}" IsVisible="{Binding IsProtectionDnsProtected}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentWarningAccentBrush}" IsVisible="{Binding IsProtectionDnsWarning}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="2">
+                            <TextBlock Classes="caption" Text="{Binding ProtectionDnsLabel}" />
+                            <TextBlock Classes="body" FontWeight="SemiBold" Text="{Binding ProtectionDnsText}" TextWrapping="Wrap" />
+                            <TextBlock Classes="small" Text="{Binding ProtectionDnsHint}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <Border Classes="subcard" Padding="12,10" AutomationProperties.AutomationId="dashboard.protection.rules">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Top" Margin="0,5,0,0">
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentTextTertiaryBrush}" IsVisible="{Binding IsProtectionRulesNeutral}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentSuccessAccentBrush}" IsVisible="{Binding IsProtectionRulesActive}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentWarningAccentBrush}" IsVisible="{Binding IsProtectionRulesWarning}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="2">
+                            <TextBlock Classes="caption" Text="{Binding ProtectionRulesLabel}" />
+                            <TextBlock Classes="body" FontWeight="SemiBold" Text="{Binding ProtectionRulesText}" TextWrapping="Wrap" />
+                            <TextBlock Classes="small" Text="{Binding ProtectionRulesHint}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                </StackPanel>
+                <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
+                    <Button Classes="app primary" Command="{Binding OpenPolicyCommand}" Margin="0,0,8,6"
+                            AutomationProperties.AutomationId="dashboard.protection.openPolicy">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon iconOnBrand" Data="{StaticResource IconPolicy}" />
+                            <TextBlock Text="{Binding OpenPolicyText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="app" Command="{Binding OpenSettingsCommand}" Margin="0,0,8,6"
+                            AutomationProperties.AutomationId="dashboard.protection.openSettings">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon iconMuted" Data="{StaticResource IconSettings}" />
+                            <TextBlock Text="{Binding OpenSettingsText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </WrapPanel>
             </StackPanel>
         </Border>
 

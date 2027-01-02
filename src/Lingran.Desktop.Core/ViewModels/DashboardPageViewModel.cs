@@ -33,10 +33,77 @@ public sealed class DashboardPageViewModel : PageViewModel
             _runtime.PropertyChanged += (_, _) => OnAllPropertiesChanged();
         }
         OpenSettingsCommand = new RelayCommand(() => navigation.Navigate(AppSection.Settings));
+        OpenPolicyCommand = new RelayCommand(() => navigation.Navigate(AppSection.Policy));
     }
 
     /// <summary>Navigates to the settings module.</summary>
     public RelayCommand OpenSettingsCommand { get; }
+
+    /// <summary>Navigates to the policy module for rule hits and manual rule-set updates.</summary>
+    public RelayCommand OpenPolicyCommand { get; }
+
+    /// <summary>Heading for the live routing and protection summary.</summary>
+    public string ProtectionTitle => Text["dashboard.protection.title"];
+
+    /// <summary>Short explanation of what the protection rows report.</summary>
+    public string ProtectionNote => Text["dashboard.protection.note"];
+
+    /// <summary>Row label for global TUN capture.</summary>
+    public string ProtectionTunLabel => Text["dashboard.protection.tun"];
+
+    /// <summary>Row hint for TUN capture and LAN bypass.</summary>
+    public string ProtectionTunHint => Text["dashboard.protection.tun.hint"];
+
+    /// <summary>Live TUN state text, shared with the shell signal strip.</summary>
+    public string ProtectionTunText => _runtime?.TunSignalText ?? Text["shell.signal.notLoaded"];
+
+    /// <summary>Whether TUN is currently active.</summary>
+    public bool IsProtectionTunActive => _runtime?.IsTunSignalActive ?? false;
+
+    /// <summary>Whether TUN is configured but not active.</summary>
+    public bool IsProtectionTunWarning => _runtime?.IsTunSignalWarning ?? false;
+
+    /// <summary>Neutral TUN dot.</summary>
+    public bool IsProtectionTunNeutral => !IsProtectionTunActive && !IsProtectionTunWarning;
+
+    /// <summary>Row label for DNS resolution and takeover.</summary>
+    public string ProtectionDnsLabel => Text["dashboard.protection.dns"];
+
+    /// <summary>Row hint for DNS mode and Fake-IP.</summary>
+    public string ProtectionDnsHint => Text["dashboard.protection.dns.hint"];
+
+    /// <summary>Live DNS state text, shared with the shell signal strip.</summary>
+    public string ProtectionDnsText => _runtime?.DnsSignalText ?? Text["shell.signal.notLoaded"];
+
+    /// <summary>Whether DNS protection is verified active.</summary>
+    public bool IsProtectionDnsProtected => _runtime?.IsDnsSignalProtected ?? false;
+
+    /// <summary>Whether DNS reports a fault or inactive takeover.</summary>
+    public bool IsProtectionDnsWarning => _runtime?.IsDnsSignalWarning ?? false;
+
+    /// <summary>Neutral DNS dot.</summary>
+    public bool IsProtectionDnsNeutral => !IsProtectionDnsProtected && !IsProtectionDnsWarning;
+
+    /// <summary>Row label for rule-set bundles and updates.</summary>
+    public string ProtectionRulesLabel => Text["dashboard.protection.rules"];
+
+    /// <summary>Row hint for rule-set updates and hits.</summary>
+    public string ProtectionRulesHint => Text["dashboard.protection.rules.hint"];
+
+    /// <summary>Live rule-set state text, shared with the shell signal strip.</summary>
+    public string ProtectionRulesText => _runtime?.RuleSetSignalText ?? Text["shell.signal.notLoaded"];
+
+    /// <summary>Whether a current rule-set bundle is active without errors.</summary>
+    public bool IsProtectionRulesActive => _runtime?.IsRuleSetSignalActive ?? false;
+
+    /// <summary>Whether the last rule-set update or switch failed.</summary>
+    public bool IsProtectionRulesWarning => _runtime?.IsRuleSetSignalWarning ?? false;
+
+    /// <summary>Neutral rule-set dot.</summary>
+    public bool IsProtectionRulesNeutral => !IsProtectionRulesActive && !IsProtectionRulesWarning;
+
+    /// <summary>Button label for opening the policy page.</summary>
+    public string OpenPolicyText => Text["dashboard.protection.openPolicy"];
 
     /// <summary>Starts the real carrier for the loaded configuration when the runtime is available.</summary>
     public AsyncRelayCommand? ConnectCommand => _runtime?.ConnectCommand;
