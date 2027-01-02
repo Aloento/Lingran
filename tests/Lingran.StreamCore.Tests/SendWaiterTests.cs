@@ -60,4 +60,36 @@ public sealed class SendWaiterTests
         // AutoResetEvent.WaitOne(1) slept >= 1 ms for every 0.2 ms request and capped sub-millisecond pacing.
         Assert.True(averageMs < 0.85, $"Linux sub-millisecond waits averaged {averageMs:F3} ms");
     }
+
+    [Fact]
+    public async Task Sleeping_waiter_wakes_under_repeated_signals_without_deadlock()
+    {
+        using var waiter = new SendWaiter();
+        for (int i = 0; i < 50; i++)
+        {
+            Task<bool> waiting = Task.Run(() => waiter.Wait(2000));
+            await Task.Delay(1);
+            waiter.Set();
+            Assert.True(await waiting.WaitAsync(TimeSpan.FromSeconds(2)), $"signal {i} was lost");
+        }
+    }
+
+    [Fact]
+    public async Task Idle_signals_coalesce_and_do_not_wake_subsequent_repeated_waits()
+    {
+        using var waiter = new SendWaiter();
+        waiter.Set();
+        waiter.Set();
+        Assert.True(waiter.WaitMicroseconds(10));
+        var sw = Stopwatch.StartNew();
+        for (int i = 0; i < 50; i++)
+        {
+            Assert.False(waiter.WaitMicroseconds(300));
+            waiter.Set();
+            Assert.True(waiter.WaitMicroseconds(2000));
+        }
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"coalesced waits stalled: {sw.ElapsedMilliseconds} ms");
+        await Task.CompletedTask;
+    }
 }

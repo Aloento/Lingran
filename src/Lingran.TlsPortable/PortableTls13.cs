@@ -95,7 +95,7 @@ public static class PortableTls13
         TimeProvider timeProvider = options.TimeProvider
             ?? throw new ArgumentException("TimeProvider must not be null.", nameof(options));
 
-        var crypto = new BcTlsCrypto();
+        var crypto = new PortableTlsCrypto();
         var validator = new ServerCertificateValidator(targetHost, trustRoots, timeProvider);
         var client = new Tls13Client(crypto, targetHost, alpnProtocol, Tls13Policy.IsIpLiteral(targetHost), validator);
 
@@ -164,7 +164,7 @@ public static class PortableTls13
         X509Certificate2 serverCertificate = options.ServerCertificate
             ?? throw new ArgumentException("ServerCertificate is required.", nameof(options));
 
-        var crypto = new BcTlsCrypto();
+        var crypto = new PortableTlsCrypto();
         ServerCredentials credentials = PrepareServerCredentials(crypto, serverCertificate, options.IntermediateCertificates);
         var server = new Tls13Server(
             crypto,
@@ -195,7 +195,7 @@ public static class PortableTls13
         IReadOnlyList<X509Certificate2>? intermediateCertificates = null)
     {
         ArgumentNullException.ThrowIfNull(serverCertificate);
-        _ = PrepareServerCredentials(new BcTlsCrypto(), serverCertificate, intermediateCertificates);
+        _ = PrepareServerCredentials(new PortableTlsCrypto(), serverCertificate, intermediateCertificates);
     }
 
     private static async Task<Stream> RunHandshakeAsync(

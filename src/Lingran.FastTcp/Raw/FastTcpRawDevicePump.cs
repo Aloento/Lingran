@@ -1,4 +1,6 @@
 using System.Threading.Channels;
+using System.Buffers;
+using System.Runtime.InteropServices;
 
 namespace Lingran.FastTcp.Raw;
 
@@ -65,9 +67,15 @@ internal sealed class FastTcpRawDevicePump : IAsyncDisposable
     internal void Enqueue(ReadOnlySpan<byte> packet)
     {
         if (packet.Length == 0 || Volatile.Read(ref _disposed) != 0) return;
-        byte[] copy = packet.ToArray();
-        if (!_outbound.Writer.TryWrite(new FastTcpRawPacket(copy, FastTcpRawPacketMetadata.FromPacket(copy))))
+        byte[] copy = ArrayPool<byte>.Shared.Rent(packet.Length);
+        packet.CopyTo(copy);
+        var outgoing = new FastTcpRawPacket(new ReadOnlyMemory<byte>(copy, 0, packet.Length),
+            FastTcpRawPacketMetadata.FromPacket(copy.AsSpan(0, packet.Length)));
+        if (!_outbound.Writer.TryWrite(outgoing))
+        {
+            ArrayPool<byte>.Shared.Return(copy);
             Interlocked.Increment(ref _outboundDroppedPackets);
+        }
     }
 
     private async Task ReceiveLoopAsync()
@@ -117,13 +125,23 @@ internal sealed class FastTcpRawDevicePump : IAsyncDisposable
                 while (count < batch.Length && _outbound.Reader.TryRead(out FastTcpRawPacket packet))
                     batch[count++] = packet;
                 if (count == 0) continue;
-                await _device.SendBatchAsync(batch.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
-                Interlocked.Increment(ref _sendBatches);
-                for (int i = 0; i < count; i++)
+                try
                 {
-                    Interlocked.Increment(ref _packetsSent);
-                    Interlocked.Add(ref _bytesSent, batch[i].Data.Length);
-                    batch[i] = default;
+                    await _device.SendBatchAsync(batch.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+                    Interlocked.Increment(ref _sendBatches);
+                    for (int i = 0; i < count; i++)
+                    {
+                        Interlocked.Increment(ref _packetsSent);
+                        Interlocked.Add(ref _bytesSent, batch[i].Data.Length);
+                    }
+                }
+                finally
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        ReturnPooledBuffer(batch[i]);
+                        batch[i] = default;
+                    }
                 }
             }
         }
@@ -147,6 +165,13 @@ internal sealed class FastTcpRawDevicePump : IAsyncDisposable
         }
         catch (OperationCanceledException) { }
         try { await _device.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        while (_outbound.Reader.TryRead(out FastTcpRawPacket pending)) ReturnPooledBuffer(pending);
         _lifetime.Dispose();
+    }
+
+    private static void ReturnPooledBuffer(FastTcpRawPacket packet)
+    {
+        if (MemoryMarshal.TryGetArray(packet.Data, out ArraySegment<byte> segment) && segment.Array is not null)
+            ArrayPool<byte>.Shared.Return(segment.Array);
     }
 }
