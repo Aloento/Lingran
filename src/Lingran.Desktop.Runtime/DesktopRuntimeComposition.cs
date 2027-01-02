@@ -141,13 +141,18 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 // runtime gate: validation composes without an app-local native runtime and the gate
                 // runs when Connect starts each exit session. The UDP primary probe decides fallback.
                 IReadOnlyList<ClientHostExit> exits;
-                if (configured.FastTcpRaw is { } rawConfig)
+                // fastTcpFallback: null = legacy raw-only, true = explicit three-tier
+                // StreamCoreV1 → FastTCP → T1, false = kill switch that skips the raw block and keeps
+                // the ordinary StreamCoreV1/T1 composition below. The raw block never silently enables a tier.
+                if (configured.FastTcpRaw is { } rawConfig && configured.FastTcpFallback is null or true)
                 {
-                    if (configured.Profile != QuicStreamProfile.StreamCoreV1 || configured.TcpFallbackEnabled)
+                    if (configured.Profile != QuicStreamProfile.StreamCoreV1 ||
+                        (configured.FastTcpFallback is null && configured.TcpFallbackEnabled) ||
+                        (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled))
                     {
                         return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
                             "fasttcp.raw.client.bootstrap_invalid", "$.quicStream.fastTcpRaw",
-                            "Raw FastTCP requires quicStream.profile=streamCoreV1 with tcpFallback=false.")]);
+                            "Raw FastTCP requires quicStream.profile=streamCoreV1; legacy raw-only mode requires tcpFallback=false, while fastTcpFallback=true requires tcpFallback enabled.")]);
                     }
                     string? keyText;
                     if (options.SecretEnvironment is null)
@@ -171,10 +176,28 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                         QuicStreamTlsBackend.Portable => StreamCoreTlsBackend.Portable,
                         _ => throw new ArgumentOutOfRangeException(nameof(configured), configured.TlsBackend, "Unknown StreamCoreV1 TLS backend."),
                     };
-                    FastTcpRawNodeBinding rawBinding = FastTcpRawClientHostComposer.Bind(
-                        loaded.Plan, secrets, trustRoots, rawConfig, admissionKey, tlsBackend, hostOptions);
-                    exits = [rawBinding.Exit];
-                    hostOptions = FastTcpRawClientHostComposer.ConfigureHostOptions(hostOptions, rawBinding.Bootstrap);
+                    if (configured.FastTcpFallbackEnabled)
+                    {
+                        var threeTierPrimaryOptions = new StreamCoreClientOptions { TrustRoots = trustRoots, TlsBackend = tlsBackend };
+                        var threeTierFallbackOptions = new TlsTcpClientOptions
+                        {
+                            TrustRoots = trustRoots,
+                            FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
+                            StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                        };
+                        exits = StreamCoreFastTcpTcpFallbackClientHostComposer.Bind(
+                            loaded.Plan, secrets, threeTierPrimaryOptions, rawConfig, admissionKey, threeTierFallbackOptions)
+                            .Select(static binding => binding.Exit).ToArray();
+                        hostOptions = StreamCoreFastTcpTcpFallbackClientHostComposer.ConfigureHostOptions(
+                            loaded.Plan, secrets, threeTierPrimaryOptions, rawConfig, admissionKey, hostOptions);
+                    }
+                    else
+                    {
+                        FastTcpRawNodeBinding rawBinding = FastTcpRawClientHostComposer.Bind(
+                            loaded.Plan, secrets, trustRoots, rawConfig, admissionKey, tlsBackend, hostOptions);
+                        exits = [rawBinding.Exit];
+                        hostOptions = FastTcpRawClientHostComposer.ConfigureHostOptions(hostOptions, rawBinding.Bootstrap);
+                    }
                 }
                 else if (configured.Profile == QuicStreamProfile.StreamCoreV1)
                 {

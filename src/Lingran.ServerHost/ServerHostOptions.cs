@@ -115,6 +115,14 @@ public sealed class ServerHostFastTcpRawOptions
     /// <summary>Bootstrap token authority shared with the Cover front-door bootstrap endpoint.</summary>
     public FakeTcpBootstrapTokenAuthority Authority { get; init; } = null!;
 
+    /// <summary>
+    /// Optional dedicated TCP port (1..65535) for the raw FastTCP listener. Null keeps the legacy meaning:
+    /// the raw listener uses quicStream.port and therefore requires quicStream.tcpFallback=false. When set it
+    /// must differ from quicStream.port so the raw listener can coexist with the kernel T1 listener; the
+    /// bootstrap endpoint target port must equal this port.
+    /// </summary>
+    public int? Port { get; init; }
+
     /// <summary>OS appearance template; null selects the current platform template.</summary>
     public FakeTcpAppearanceOsTemplate? OsTemplate { get; init; }
 
@@ -134,6 +142,7 @@ public sealed class ServerHostFastTcpRawOptions
         if (AdmissionKey is null || AdmissionKey.Length < 16)
             throw new ArgumentException("FastTcpRaw.AdmissionKey must be at least 16 bytes.");
         if (Authority is null) throw new ArgumentException("FastTcpRaw.Authority must not be null.");
+        if (Port is int port and (< 1 or > 65535)) throw new ArgumentException("FastTcpRaw.Port must be in 1..65535 when specified.");
         if (MtuBytes is < 576 or > 65535) throw new ArgumentException("FastTcpRaw.MtuBytes must be in 576..65535.");
         if (MaxConcurrentSessions is < 1 or > 1024) throw new ArgumentException("FastTcpRaw.MaxConcurrentSessions must be in 1..1024.");
         if (PumpReceiveBatchSize is < 1 or > 4096) throw new ArgumentException("FastTcpRaw.PumpReceiveBatchSize must be in 1..4096.");

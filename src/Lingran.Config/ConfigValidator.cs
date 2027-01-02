@@ -315,7 +315,7 @@ public static class ConfigValidator
             bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxConcurrentFlows");
     }
 
-    private static void ValidateClientQuicStream(ClientQuicStreamConfig? quicStream, DiagnosticBag bag)
+    private static void ValidateClientQuicStream(ClientQuicStreamConfig? quicStream, ImmutableArray<NodeConfig> nodes, DiagnosticBag bag)
     {
         if (quicStream is null)
             return;
@@ -349,17 +349,46 @@ public static class ConfigValidator
                     bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tlsTcpFlowWindowBytes");
                 break;
         }
+        if (quicStream.FastTcpFallback is bool fastTcpFallback)
+        {
+            if (quicStream.Profile != QuicStreamProfile.StreamCoreV1)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".fastTcpFallback");
+            if (quicStream.FastTcpRaw is null)
+                bag.Add(ConfigErrorCodes.RequiredField, path + ".fastTcpRaw");
+            if (fastTcpFallback && !quicStream.TcpFallbackEnabled)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
+        }
         if (quicStream.FastTcpRaw is { } raw)
-            ValidateClientFastTcpRaw(quicStream, raw, path, bag);
+            ValidateClientFastTcpRaw(quicStream, raw, nodes, path, bag);
     }
 
-    private static void ValidateClientFastTcpRaw(ClientQuicStreamConfig quicStream, ClientFastTcpRawConfig raw, string path, DiagnosticBag bag)
+    private static void ValidateClientFastTcpRaw(ClientQuicStreamConfig quicStream, ClientFastTcpRawConfig raw, ImmutableArray<NodeConfig> nodes, string path, DiagnosticBag bag)
     {
         string rawPath = path + ".fastTcpRaw";
         if (quicStream.Profile != QuicStreamProfile.StreamCoreV1)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, rawPath);
-        if (quicStream.TcpFallback != false)
+        if (quicStream.FastTcpFallback is null && quicStream.TcpFallback != false)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
+        if (quicStream.FastTcpFallback == true)
+        {
+            if (nodes.Length != 1)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".fastTcpFallback");
+            if (raw.ServerPort is null)
+                bag.Add(ConfigErrorCodes.RequiredField, rawPath + ".serverPort");
+        }
+        if (raw.ServerPort is int rawPort)
+        {
+            if (rawPort is < 1 or > 65535)
+                bag.Add(ConfigErrorCodes.InvalidPort, rawPath + ".serverPort");
+            if (quicStream.FastTcpFallback == true)
+            {
+                foreach (NodeConfig node in nodes)
+                {
+                    if (Uri.TryCreate(node.Endpoint, UriKind.Absolute, out Uri? nodeUri) && nodeUri.Port == rawPort)
+                        bag.Add(ConfigErrorCodes.OptionNotAllowed, rawPath + ".serverPort");
+                }
+            }
+        }
         if (raw.CoverBaseUri is null || !raw.CoverBaseUri.IsAbsoluteUri)
             bag.Add(ConfigErrorCodes.RequiredField, rawPath + ".coverBaseUri");
         else if (!string.Equals(raw.CoverBaseUri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
@@ -1025,7 +1054,7 @@ public static class ConfigValidator
         }
 
         ValidateLanShare(config.LanShare, config.LocalProxy, bag);
-        ValidateClientQuicStream(config.QuicStream, bag);
+        ValidateClientQuicStream(config.QuicStream, config.Nodes, bag);
         ValidateClientL3(config.L3, nodeIds, config, bag);
     }
 

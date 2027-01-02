@@ -292,23 +292,29 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             var processor = new SessionProcessor(settings, certificateSource, effectiveOptions.StreamCoreSessionFactory);
             if (effectiveOptions.FastTcpRaw is { } rawOptions)
             {
-                if (settings.TlsTcpFallbackEnabled)
+                int rawPort = rawOptions.Port ?? settings.Port;
+                if (settings.TlsTcpFallbackEnabled && rawOptions.Port is null)
                 {
-                    throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
-                        "Raw FastTCP requires quicStream.tcpFallback=false; the raw TUN/WinDivert listener and the kernel T1/TCP listener cannot share the same TCP port."));
+                    throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
+                        "Raw FastTCP with quicStream.tcpFallback=true requires an explicit fastTcpRaw.port distinct from quicStream.port; the raw TUN/WinDivert listener and the kernel T1/TCP listener cannot share the same TCP port."));
+                }
+                if (rawOptions.Port is int explicitRawPort && explicitRawPort == settings.Port)
+                {
+                    throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
+                        "fastTcpRaw.port must differ from quicStream.port so the raw FastTCP listener and the kernel UDP/T1 listeners stay separate."));
                 }
                 if (effectiveOptions.FastTcpBootstrap is null || !ReferenceEquals(effectiveOptions.FastTcpBootstrap.Authority, rawOptions.Authority))
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                         "Raw FastTCP requires the same bootstrap authority mounted on the Cover front door."));
                 }
-                if (effectiveOptions.FastTcpBootstrap.TargetPort != settings.Port)
+                if (effectiveOptions.FastTcpBootstrap.TargetPort != rawPort)
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                         "The bootstrap target port must equal the raw FastTCP streamCoreV1 listen port."));
                 }
                 ProtocolConfig baseProtocol = settings.ProtocolConfig;
-                IPEndPoint rawEndPoint = new(settings.BindAddress, settings.Port);
+                IPEndPoint rawEndPoint = new(settings.BindAddress, rawPort);
                 string coverHost = rawEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "::1" : "127.0.0.1";
                 int coverPort = host.CoverServer.BoundPort;
                 if (coverPort is < 1 or > 65535)

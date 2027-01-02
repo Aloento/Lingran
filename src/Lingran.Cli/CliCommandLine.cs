@@ -520,10 +520,13 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         }
 
         var configured = quicStream ?? new ClientQuicStreamConfig();
-        if (configured.FastTcpRaw is not null && (configured.Profile != QuicStreamProfile.StreamCoreV1 || configured.TcpFallbackEnabled))
+        if (configured.FastTcpRaw is not null &&
+            (configured.Profile != QuicStreamProfile.StreamCoreV1 ||
+             (configured.FastTcpFallback is null && configured.TcpFallbackEnabled) ||
+             (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled)))
         {
             return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpRaw",
-                "Raw FastTCP requires quicStream.profile=streamCoreV1 with tcpFallback=false.")]);
+                "Raw FastTCP requires quicStream.profile=streamCoreV1; legacy raw-only mode requires tcpFallback=false, while fastTcpFallback=true requires tcpFallback enabled.")]);
         }
         if (configured.Profile == QuicStreamProfile.StreamCoreV1)
             return await ComposeStreamCoreHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
@@ -662,7 +665,11 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                 RelaySocketBufferBytes = 128 * 1024,
             };
             ClientHostType host;
-            if (configured.FastTcpRaw is { } fastTcpRaw)
+            // fastTcpFallback semantics: null = legacy raw-only (tcpFallback=false), true = explicit
+            // three-tier StreamCoreV1 → FastTCP → T1, false = kill switch that skips the raw block and
+            // keeps the ordinary StreamCoreV1/T1 behavior below. The raw block never silently enables
+            // a tier: only fastTcpFallback=true enters the three-tier composition.
+            if (configured.FastTcpRaw is { } fastTcpRaw && configured.FastTcpFallback is null or true)
             {
                 if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
                 {
@@ -674,9 +681,24 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                     return (null, [new CliDiagnostic("cli.fasttcp_raw_admission_key_invalid", "$.quicStream.fastTcpRaw.admissionKeyEnv",
                         "The FastTCP raw admission key environment variable is missing or does not decode to at least 16 bytes.")]);
                 }
-                host = FastTcpRawClientHostComposer.CreateHost(
-                    plan, policy.Snapshot!, secrets, trustRoots, fastTcpRaw, admissionKey, out _,
-                    streamCoreOptions.TlsBackend, hostOptions);
+                if (configured.FastTcpFallbackEnabled)
+                {
+                    var threeTierFallbackOptions = new TlsTcpClientOptions
+                    {
+                        TrustRoots = trustRoots,
+                        FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
+                        StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                    };
+                    host = StreamCoreFastTcpTcpFallbackClientHostComposer.CreateHost(
+                        plan, policy.Snapshot!, secrets, streamCoreOptions, fastTcpRaw, admissionKey, threeTierFallbackOptions,
+                        compositeOptions: null, hostOptions);
+                }
+                else
+                {
+                    host = FastTcpRawClientHostComposer.CreateHost(
+                        plan, policy.Snapshot!, secrets, trustRoots, fastTcpRaw, admissionKey, out _,
+                        streamCoreOptions.TlsBackend, hostOptions);
+                }
             }
             else if (configured.TcpFallbackEnabled)
             {
@@ -1398,7 +1420,8 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
 
     private static string FormatConfiguredCarrier(ClientQuicStreamConfig? quicStream) => quicStream switch
     {
-        { FastTcpRaw: not null, Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)",
+        { FastTcpRaw: not null, FastTcpFallback: true, Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback (explicit three-tier)",
+        { FastTcpRaw: not null, FastTcpFallback: null, Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)",
         null or { TcpFallbackEnabled: true } => "StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)",
         { Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1",
         { Profile: QuicStreamProfile.TlsTcpV1 } => "T1/TLS-TCP",

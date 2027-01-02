@@ -50,6 +50,25 @@ public sealed record ClientQuicStreamConfig
     /// <summary>Explicit opt-in raw-packet FastTCP client configuration. Null keeps the existing UDP/T1 carriers; when set the profile is raw-only and requires tcpFallback=false.</summary>
     public ClientFastTcpRawConfig? FastTcpRaw { get; init; }
 
+    /// <summary>
+    /// Opt-in three-tier fallback switch. Null (omitted) keeps legacy semantics: a configured
+    /// <see cref="FastTcpRaw"/> is raw-only and requires tcpFallback=false. True enables
+    /// StreamCoreV1 → FastTCP(raw) → T1 for <see cref="QuicStreamProfile.StreamCoreV1"/> with
+    /// tcpFallback enabled; requires a distinct <see cref="ClientFastTcpRawConfig.ServerPort"/>.
+    /// False is the kill switch that bypasses the raw FastTCP tier while retaining the validated
+    /// raw block: the client then behaves as if only the ordinary StreamCoreV1/T1 choices were
+    /// configured (StreamCoreV1 → T1 when tcpFallback is enabled, otherwise StreamCoreV1 only).
+    /// </summary>
+    public bool? FastTcpFallback { get; init; }
+
+    /// <summary>Three-tier StreamCoreV1 → FastTCP → T1 fallback is explicitly enabled.</summary>
+    public bool FastTcpFallbackEnabled => Profile == QuicStreamProfile.StreamCoreV1 && FastTcpRaw is not null
+        && FastTcpFallback == true && TcpFallbackEnabled;
+
+    /// <summary>Legacy raw-only mode: raw FastTCP is the single carrier and no T1 fallback is configured.</summary>
+    public bool FastTcpRawOnlyEnabled => Profile == QuicStreamProfile.StreamCoreV1 && FastTcpRaw is not null
+        && FastTcpFallback is null && TcpFallback == false;
+
     public bool Equals(ClientQuicStreamConfig? other) =>
         other is not null
         && Profile == other.Profile
@@ -57,9 +76,10 @@ public sealed record ClientQuicStreamConfig
         && LookProfile == other.LookProfile
         && TlsTcpFlowWindowBytes == other.TlsTcpFlowWindowBytes
         && TcpFallback == other.TcpFallback
-        && FastTcpRaw == other.FastTcpRaw;
+        && FastTcpRaw == other.FastTcpRaw
+        && FastTcpFallback == other.FastTcpFallback;
 
-    public override int GetHashCode() => HashCode.Combine(Profile, TlsBackend, LookProfile, TlsTcpFlowWindowBytes, TcpFallback, FastTcpRaw);
+    public override int GetHashCode() => HashCode.Combine(Profile, TlsBackend, LookProfile, TlsTcpFlowWindowBytes, TcpFallback, FastTcpRaw, FastTcpFallback);
 }
 
 /// <summary>Explicit opt-in raw FastTCP protocol tuning profiles. Default preserves the existing product defaults.</summary>
@@ -86,6 +106,13 @@ public sealed record ClientFastTcpRawConfig
 
     /// <summary>Server-side raw FastTCP IP address (an IP literal; the port comes from the node endpoint).</summary>
     public string ServerAddress { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Optional raw FastTCP destination port (1..65535). Omitted uses the node endpoint port (legacy
+    /// raw-only mode). Three-tier fallback requires an explicit port distinct from the node/T1 port so
+    /// the raw FastTCP listener and the kernel T1 listener can coexist on one server.
+    /// </summary>
+    public int? ServerPort { get; init; }
 
     /// <summary>Existing Linux TUN interface name; required when this configuration runs on Linux.</summary>
     public string? LinuxTunInterface { get; init; }

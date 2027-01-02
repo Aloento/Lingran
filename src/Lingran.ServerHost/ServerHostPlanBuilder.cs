@@ -78,7 +78,7 @@ internal static class ServerHostPlanBuilder
                 try
                 {
                     var store = new JsonFileBearerTokenStore(directory);
-                    options = WithAutoBootstrap(options, rawOptions.Authority, configuration.QuicStream.Port, store);
+                    options = WithAutoBootstrap(options, rawOptions.Authority, rawOptions.Port ?? configuration.QuicStream.Port, store);
                 }
                 catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
                 {
@@ -92,20 +92,26 @@ internal static class ServerHostPlanBuilder
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                     "Raw FastTCP requires the same bootstrap authority mounted on the Cover front door."));
             }
-            if (configuration.QuicStream.TcpFallbackEnabled)
+            int rawPort = rawOptions.Port ?? configuration.QuicStream.Port;
+            if (rawOptions.Port is int explicitRawPort && explicitRawPort == configuration.QuicStream.Port)
             {
-                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
-                    "Raw FastTCP requires quicStream.tcpFallback=false; the raw listener and kernel T1 listener cannot share one TCP port."));
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
+                    "fastTcpRaw.port must differ from quicStream.port so the raw FastTCP listener and the kernel UDP/T1 listeners stay separate."));
+            }
+            if (configuration.QuicStream.TcpFallbackEnabled && rawOptions.Port is null)
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
+                    "Raw FastTCP with quicStream.tcpFallback=true (three-tier StreamCoreV1 → FastTCP → T1) requires an explicit fastTcpRaw.port distinct from quicStream.port; legacy raw-only mode requires tcpFallback=false."));
             }
             if (options.UseEphemeralPortsForTesting)
             {
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                     "Raw FastTCP requires concrete listen and bootstrap target ports; ephemeral test ports are not supported."));
             }
-            if (options.FastTcpBootstrap.TargetPort != configuration.QuicStream.Port)
+            if (options.FastTcpBootstrap.TargetPort != rawPort)
             {
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
-                    "The bootstrap target port must equal quicStream.port for the raw FastTCP listener."));
+                    "The bootstrap target port must equal the raw FastTCP listen port (fastTcpRaw.port when set, otherwise quicStream.port)."));
             }
         }
 

@@ -5,39 +5,46 @@ using Lingran.Exit;
 namespace Lingran.ClientHost;
 
 /// <summary>
-/// Reusable UDP-first / TCP-fallback adapter that plugs into ClientHost as one direct exit. It changes no
-/// ClientHost policy, DNS or destination checks: OpenTcpExitAsync still receives only the already-authorized
-/// TcpExitRequest chosen by the host, and every carrier applies its own allow-list and SSRF checks. The
-/// composite starts the primary (UDP) carrier first; only when that carrier is unavailable, fails its handshake
-/// or is explicitly rejected does it start the fallback (for example T1/TLS-TCP). Existing flows are never
-/// migrated or replayed: they remain owned by their original carrier and fail if it dies. Recovery of the
-/// primary happens through bounded, exponentially backed-off background probes; a successful probe switches
-/// only subsequent new flows back to the primary. There is no per-packet or per-loss switching.
+/// Reusable ordered carrier-fallback adapter that plugs into ClientHost as one direct exit. The legacy
+/// two-tier form starts the primary (UDP) carrier first and only when that carrier is unavailable, fails its
+/// handshake or is explicitly rejected starts the fallback (for example T1/TLS-TCP). The ordered N-tier form
+/// generalizes the same contract to StreamCoreV1 → FastTCP → T1: tiers are tried in preference order, a lower
+/// tier is used only when every better tier is unavailable or lost, and recovery probes (bounded exponential
+/// backoff) switch only subsequent new flows back to the best healthy tier. It changes no ClientHost policy,
+/// DNS or destination checks: OpenTcpExitAsync still receives only the already-authorized TcpExitRequest, and
+/// every carrier applies its own allow-list and SSRF checks. Existing flows are never migrated or replayed:
+/// they remain owned by their original carrier and fail if it dies. There is no per-packet or per-loss
+/// switching and no DIRECT path: when every configured tier is down, the composite reports Unavailable/Faulted
+/// and refuses both TCP and UDP opens.
 /// </summary>
-public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectUdpExit
+public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectUdpExit, IClientHostFastTcpCarrier
 {
-    private const int NoRole = 0;
-    private const int PrimaryRole = 1;
-    private const int FallbackRole = 2;
-
     private readonly record struct CarrierStartResult(
         IClientHostDirectTcpExit? Exit, bool Faulted, string Code, ClientCarrierKind? Kind);
 
+    private sealed class TierRuntime
+    {
+        public required Func<IClientHostDirectTcpExit> Factory { get; init; }
+        public IClientHostDirectTcpExit? Exit;
+        public bool Faulted;
+        public TimeSpan Delay;
+        public DateTimeOffset? NextAttemptAt;
+        public long AttemptCount;
+        /// <summary>True once a FastTCP bootstrap context has been successfully delivered to a started exit of this tier.</summary>
+        public bool FastTcpConfigured;
+    }
+
     private readonly string _nodeId;
-    private readonly Func<IClientHostDirectTcpExit> _primaryFactory;
-    private readonly Func<IClientHostDirectTcpExit> _fallbackFactory;
+    private readonly TierRuntime[] _tiers;
     private readonly ClientHostCompositeExitOptions _options;
     private readonly object _sync = new();
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly CancellationToken _lifetimeToken;
-    private readonly SemaphoreSlim _fallbackGate = new(1, 1);
-    private readonly SemaphoreSlim _probeGate = new(1, 1);
+    private readonly SemaphoreSlim _attemptGate = new(1, 1);
     private readonly TaskCompletionSource _closeCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<IClientHostDirectTcpExit> _retired = [];
-    private IClientHostDirectTcpExit? _primary;
-    private IClientHostDirectTcpExit? _fallback;
     private IClientHostDirectTcpExit? _activeExit;
-    private int _activeRole;
+    private int _activeTier = -1;
     private int _activeCarrier;
     private int _effectiveState = (int)ClientRuntimeState.Idle;
     private int _started;
@@ -46,35 +53,44 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     private int _disposed;
     private int _supervisorStarted;
     private long _failoverCount;
-    private long _probeCount;
-    private long _fallbackAttemptCount;
-    private TimeSpan _probeDelay;
-    private TimeSpan _fallbackDelay;
-    private DateTimeOffset? _nextPrimaryProbeAt;
-    private DateTimeOffset? _nextFallbackAttemptAt;
-    private bool _primaryFaulted;
-    private bool _fallbackFaulted;
     private string _lastCode = "idle";
     private Task? _maintenanceTask;
+    private ClientHostFastTcpBootstrapContext? _fastTcpContext;
 
-    /// <summary>Creates a composite for one node. Factories are called lazily and again for recovery attempts.</summary>
+    /// <summary>Creates the legacy two-tier composite (primary then fallback) for one node.</summary>
     public ClientHostCompositeExit(
         string nodeId,
         Func<IClientHostDirectTcpExit> primaryFactory,
         Func<IClientHostDirectTcpExit> fallbackFactory,
         ClientHostCompositeExitOptions? options = null)
+        : this(nodeId, [primaryFactory, fallbackFactory], options)
+    {
+    }
+
+    /// <summary>
+    /// Creates an ordered composite for one node. Tier factories are listed best-first (index 0 is the primary);
+    /// each factory is called lazily whenever its tier is attempted and again after a failed tier is retired.
+    /// Every tier must start connected to become active; tiers are never started speculatively before needed.
+    /// </summary>
+    public ClientHostCompositeExit(
+        string nodeId,
+        IReadOnlyList<Func<IClientHostDirectTcpExit>> tierFactories,
+        ClientHostCompositeExitOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
-        ArgumentNullException.ThrowIfNull(primaryFactory);
-        ArgumentNullException.ThrowIfNull(fallbackFactory);
+        ArgumentNullException.ThrowIfNull(tierFactories);
+        if (tierFactories.Count == 0) throw new ArgumentException("At least one carrier tier is required.", nameof(tierFactories));
         options ??= new ClientHostCompositeExitOptions();
         options.Validate();
         _nodeId = nodeId;
-        _primaryFactory = primaryFactory;
-        _fallbackFactory = fallbackFactory;
         _options = options;
-        _probeDelay = options.InitialProbeDelay;
-        _fallbackDelay = options.InitialProbeDelay;
+        _tiers = new TierRuntime[tierFactories.Count];
+        for (int index = 0; index < tierFactories.Count; index++)
+        {
+            Func<IClientHostDirectTcpExit> factory = tierFactories[index]
+                ?? throw new ArgumentException("Carrier tier factories must not be null.", nameof(tierFactories));
+            _tiers[index] = new TierRuntime { Factory = factory, Delay = options.InitialProbeDelay };
+        }
         _activeCarrier = (int)options.InitialCarrierKindHint;
         _lifetimeToken = _lifetimeCts.Token;
     }
@@ -92,12 +108,15 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
 
     public string NodeId => _nodeId;
 
+    /// <summary>Number of ordered carrier tiers configured for this node.</summary>
+    public int TierCount => _tiers.Length;
+
     /// <summary>Reflects the carrier of the active path (changes only for new flows on failover/recovery).</summary>
     public ClientCarrierKind CarrierKind => (ClientCarrierKind)Volatile.Read(ref _activeCarrier);
 
     /// <summary>
-    /// Connected whenever either the primary or fallback is connected and active, so ClientHost can dispatch.
-    /// Connecting during initial startup, Unavailable when neither carrier is usable, Faulted when a
+    /// Connected whenever any tier is connected and active, so ClientHost can dispatch.
+    /// Connecting during initial startup, Unavailable when no carrier is usable, Faulted when a
     /// security/authentication fault was observed and no carrier is connected, Closed after close.
     /// </summary>
     public ClientRuntimeState State => (ClientRuntimeState)Volatile.Read(ref _effectiveState);
@@ -106,31 +125,61 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     public IPEndPoint? ConnectedRemoteEndPoint =>
         Volatile.Read(ref _activeExit) is IClientHostDirectExitEndpoint endpoint ? endpoint.ConnectedRemoteEndPoint : null;
 
-    /// <summary>UDP datagrams are offered only while the active primary carrier explicitly supports them.</summary>
+    /// <summary>UDP datagrams are offered only while the active carrier explicitly supports them.</summary>
     public bool IsUdpEnabled =>
         Volatile.Read(ref _closing) == 0 && Volatile.Read(ref _activeExit) is IClientHostDirectUdpExit udp && udp.IsUdpEnabled;
 
-    /// <summary>Returns a safe diagnostic snapshot of internal primary/fallback state and counters.</summary>
+    /// <summary>Retains the FastTCP bootstrap context; raw tiers receive it right before they start.</summary>
+    public ValueTask ConfigureFastTcpAsync(ClientHostFastTcpBootstrapContext context, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(context);
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _started) != 0)
+                throw new InvalidOperationException("The composite exit has already started.");
+            _fastTcpContext = context;
+        }
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>Returns a safe diagnostic snapshot of internal tier state and counters.</summary>
     public ClientHostCompositeSnapshot GetSnapshot()
     {
         lock (_sync)
         {
+            ClientRuntimeState?[] states = new ClientRuntimeState?[_tiers.Length];
+            long[] attempts = new long[_tiers.Length];
+            long fallbackAttempts = 0;
+            for (int index = 0; index < _tiers.Length; index++)
+            {
+                states[index] = _tiers[index].Exit?.State;
+                attempts[index] = _tiers[index].AttemptCount;
+                if (index > 0) fallbackAttempts += _tiers[index].AttemptCount;
+            }
             return new ClientHostCompositeSnapshot(
                 _nodeId,
                 (ClientRuntimeState)_effectiveState,
                 _activeExit?.CarrierKind,
-                _activeRole == PrimaryRole,
-                _primary?.State,
-                _fallback?.State,
+                _activeTier == 0,
+                _tiers[0].Exit?.State,
+                _tiers.Length > 1 ? _tiers[^1].Exit?.State : null,
                 _failoverCount,
-                _probeCount,
-                _fallbackAttemptCount,
+                _tiers[0].AttemptCount,
+                fallbackAttempts,
                 _lastCode,
-                _nextPrimaryProbeAt);
+                _tiers[0].NextAttemptAt)
+            {
+                TierCount = _tiers.Length,
+                ActiveTier = _activeTier,
+                TierStates = states,
+                TierAttemptCounts = attempts,
+            };
         }
     }
 
-    /// <summary>Starts the primary first and falls back to the secondary only if the primary cannot serve.</summary>
+    /// <summary>Starts tiers in preference order and activates the first one that becomes ready.</summary>
     public async ValueTask StartAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -141,63 +190,48 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             _effectiveState = (int)ClientRuntimeState.Connecting;
             _lastCode = "starting";
         }
-        CarrierStartResult primaryResult = await StartCarrierAsync(_primaryFactory, PrimaryRole, timeout: null, cancellationToken).ConfigureAwait(false);
-        if (cancellationToken.IsCancellationRequested) { MarkStartCancelled(); cancellationToken.ThrowIfCancellationRequested(); }
-        if (primaryResult.Exit is not null)
+        bool activated = false;
+        for (int index = 0; index < _tiers.Length; index++)
         {
+            CarrierStartResult result = await StartCarrierAsync(_tiers[index].Factory, index, timeout: null, cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                if (result.Exit is not null) await SafeDisposeExitAsync(result.Exit).ConfigureAwait(false);
+                MarkStartCancelled();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
             bool accepted = false;
-            lock (_sync)
+            if (result.Exit is not null)
             {
-                if (Volatile.Read(ref _closing) == 0)
-                {
-                    _primary = primaryResult.Exit;
-                    ActivateLocked(primaryResult.Exit, PrimaryRole);
-                    accepted = true;
-                }
-            }
-            if (!accepted) await SafeDisposeExitAsync(primaryResult.Exit).ConfigureAwait(false);
-            Emit(accepted ? "primary_connected" : "discarded_after_close", primaryResult.Kind, primaryResult.Code);
-        }
-        else
-        {
-            lock (_sync)
-            {
-                _primaryFaulted = primaryResult.Faulted;
-                _lastCode = primaryResult.Code;
-                _nextPrimaryProbeAt = Now() + _probeDelay;
-            }
-            Emit("primary_failed", primaryResult.Kind, primaryResult.Code);
-        }
-        if (primaryResult.Exit is null && Volatile.Read(ref _closing) == 0)
-        {
-            CarrierStartResult fallbackResult = await StartCarrierAsync(_fallbackFactory, FallbackRole, timeout: null, cancellationToken).ConfigureAwait(false);
-            if (cancellationToken.IsCancellationRequested) { MarkStartCancelled(); cancellationToken.ThrowIfCancellationRequested(); }
-            if (fallbackResult.Exit is not null)
-            {
-                bool accepted = false;
                 lock (_sync)
                 {
                     if (Volatile.Read(ref _closing) == 0)
                     {
-                        _fallback = fallbackResult.Exit;
-                        ActivateLocked(fallbackResult.Exit, FallbackRole);
+                        _tiers[index].Exit = result.Exit;
+                        ActivateLocked(result.Exit, index);
+                        activated = true;
                         accepted = true;
                     }
                 }
-                if (!accepted) await SafeDisposeExitAsync(fallbackResult.Exit).ConfigureAwait(false);
-                Emit(accepted ? "fallback_connected" : "discarded_after_close", fallbackResult.Kind, fallbackResult.Code);
+                if (!accepted) await SafeDisposeExitAsync(result.Exit).ConfigureAwait(false);
             }
             else
             {
                 lock (_sync)
                 {
-                    _fallbackFaulted = fallbackResult.Faulted;
-                    _fallbackDelay = NextDelay(_fallbackDelay);
-                    _nextFallbackAttemptAt = Now() + _fallbackDelay;
-                    _lastCode = fallbackResult.Code;
+                    if (Volatile.Read(ref _closing) == 0)
+                    {
+                        TierRuntime tier = _tiers[index];
+                        tier.Faulted = result.Faulted;
+                        if (index == _tiers.Length - 1) tier.Delay = NextDelay(tier.Delay);
+                        tier.NextAttemptAt = Now() + tier.Delay;
+                        _lastCode = result.Code;
+                    }
                 }
-                Emit("fallback_failed", fallbackResult.Kind, fallbackResult.Code);
             }
+            Emit(accepted ? TierName(index) + "_connected" : TierName(index) + "_failed", result.Kind,
+                accepted ? (index == 0 ? "primary_ready" : "fallback_ready") : result.Code);
+            if (activated) break;
         }
         lock (_sync)
         {
@@ -223,7 +257,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     }
 
     private async ValueTask<CarrierStartResult> StartCarrierAsync(
-        Func<IClientHostDirectTcpExit> factory, int role, TimeSpan? timeout, CancellationToken callerToken)
+        Func<IClientHostDirectTcpExit> factory, int tier, TimeSpan? timeout, CancellationToken callerToken)
     {
         IClientHostDirectTcpExit? exit = null;
         bool faulted = false;
@@ -238,8 +272,32 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                 await SafeDisposeExitAsync(exit).ConfigureAwait(false);
                 return new CarrierStartResult(null, false, "node_mismatch", kind);
             }
+            ClientHostFastTcpBootstrapContext? fastTcpContext = null;
+            bool fastTcpPreviouslyConfigured = false;
+            lock (_sync)
+            {
+                fastTcpContext = _fastTcpContext;
+                fastTcpPreviouslyConfigured = tier >= 0 && tier < _tiers.Length && _tiers[tier].FastTcpConfigured;
+            }
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken, callerToken);
             if (timeout is { } limit) cts.CancelAfter(limit);
+            if (fastTcpContext is not null && exit is IClientHostFastTcpCarrier fastTcpCarrier)
+            {
+                // A raw FastTCP session consumes the lease's initial one-time bootstrap token on its first flow.
+                // A fresh session created after a retired raw tier therefore needs a newly acquired lease;
+                // ClientHost's retained bootstrap source options provide it without a second device start.
+                ClientHostFastTcpBootstrapContext delivered = fastTcpContext;
+                if (fastTcpPreviouslyConfigured && fastTcpContext.BootstrapOptions is { } bootstrapOptions)
+                {
+                    delivered = await ClientHostFastTcpBootstrap.AcquireAsync(bootstrapOptions, cts.Token)
+                        .AsTask().WaitAsync(cts.Token).ConfigureAwait(false);
+                }
+                await fastTcpCarrier.ConfigureFastTcpAsync(delivered, cts.Token).AsTask().WaitAsync(cts.Token).ConfigureAwait(false);
+                lock (_sync)
+                {
+                    if (tier >= 0 && tier < _tiers.Length) _tiers[tier].FastTcpConfigured = true;
+                }
+            }
             await exit.StartAsync(cts.Token).AsTask().WaitAsync(cts.Token).ConfigureAwait(false);
             if (exit.State == ClientRuntimeState.Connected && exit is IClientHostDirectTcpExitProbe probe)
             {
@@ -253,7 +311,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                 }
             }
             if (exit.State == ClientRuntimeState.Connected)
-                return new CarrierStartResult(exit, false, role == PrimaryRole ? "primary_ready" : "fallback_ready", kind);
+                return new CarrierStartResult(exit, false, tier == 0 ? "primary_ready" : "fallback_ready", kind);
             faulted = exit.State == ClientRuntimeState.Faulted;
             await SafeDisposeExitAsync(exit).ConfigureAwait(false);
             return new CarrierStartResult(null, faulted, "not_connected", kind);
@@ -280,26 +338,17 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         }
     }
 
-    private void ActivateLocked(IClientHostDirectTcpExit exit, int role)
+    private void ActivateLocked(IClientHostDirectTcpExit exit, int tier)
     {
         _activeExit = exit;
-        _activeRole = role;
+        _activeTier = tier;
         _activeCarrier = (int)exit.CarrierKind;
         _effectiveState = (int)ClientRuntimeState.Connected;
-        if (role == PrimaryRole)
-        {
-            _primaryFaulted = false;
-            _probeDelay = _options.InitialProbeDelay;
-            _nextPrimaryProbeAt = null;
-            _lastCode = "primary_active";
-        }
-        else
-        {
-            _fallbackFaulted = false;
-            _fallbackDelay = _options.InitialProbeDelay;
-            _nextFallbackAttemptAt = null;
-            _lastCode = "fallback_active";
-        }
+        _tiers[tier].Exit = exit;
+        _tiers[tier].Faulted = false;
+        _tiers[tier].Delay = _options.InitialProbeDelay;
+        _tiers[tier].NextAttemptAt = null;
+        _lastCode = tier == 0 ? "primary_active" : (tier == _tiers.Length - 1 ? "fallback_active" : "secondary_active");
     }
 
     private void FinalizeStateLocked()
@@ -309,16 +358,22 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             _effectiveState = (int)ClientRuntimeState.Closed;
             return;
         }
-        if (_activeExit is not null && _activeRole != NoRole)
+        if (_activeTier >= 0 && _activeExit is not null && _activeExit.State == ClientRuntimeState.Connected)
         {
-            if (_activeExit.State == ClientRuntimeState.Connected)
-            {
-                _effectiveState = (int)ClientRuntimeState.Connected;
-                return;
-            }
+            _effectiveState = (int)ClientRuntimeState.Connected;
+            return;
         }
         if (_running == 0) return;
-        _effectiveState = (int)(_primaryFaulted || _fallbackFaulted ? ClientRuntimeState.Faulted : ClientRuntimeState.Unavailable);
+        bool anyFaulted = false;
+        foreach (TierRuntime tier in _tiers)
+        {
+            if (tier.Faulted && (tier.Exit is null || tier.Exit.State != ClientRuntimeState.Connected))
+            {
+                anyFaulted = true;
+                break;
+            }
+        }
+        _effectiveState = (int)(anyFaulted ? ClientRuntimeState.Faulted : ClientRuntimeState.Unavailable);
     }
 
     private void StartSupervisor()
@@ -345,250 +400,198 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     {
         if (Volatile.Read(ref _running) == 0) return;
         DateTimeOffset now = Now();
-        bool lostPrimary = false;
-        bool lostFallback = false;
-        int activatedRole = NoRole;
-        ClientCarrierKind? activatedKind = null;
-        bool probeDue = false;
-        bool fallbackDue = false;
-        IClientHostDirectTcpExit? deadKindSource = null;
+        int lostTier = -1;
+        ClientCarrierKind? lostKind = null;
+        int activatedTier = -1;
         lock (_sync)
         {
             if (Volatile.Read(ref _closing) != 0) return;
-            IClientHostDirectTcpExit? active = _activeExit;
-            if (_activeRole == PrimaryRole && (active is null || active.State != ClientRuntimeState.Connected))
+            if (_activeTier >= 0)
             {
-                deadKindSource = active ?? _primary;
-                if (_primary is not null) { _retired.Add(_primary); _primary = null; }
-                _activeExit = null;
-                _activeRole = NoRole;
-                _failoverCount++;
-                _lastCode = "primary_lost";
-                _nextPrimaryProbeAt = now + _probeDelay;
-                lostPrimary = true;
-            }
-            else if (_activeRole == FallbackRole && (active is null || active.State != ClientRuntimeState.Connected))
-            {
-                deadKindSource = active ?? _fallback;
-                if (_fallback is not null) { _retired.Add(_fallback); _fallback = null; }
-                _activeExit = null;
-                _activeRole = NoRole;
-                _lastCode = "fallback_lost";
-                _nextFallbackAttemptAt = now + _fallbackDelay;
-                lostFallback = true;
-            }
-            if (_activeRole == NoRole)
-            {
-                if (_primary is { State: ClientRuntimeState.Connected })
+                IClientHostDirectTcpExit? active = _activeExit;
+                if (active is null || active.State != ClientRuntimeState.Connected)
                 {
-                    ActivateLocked(_primary, PrimaryRole);
-                    activatedRole = PrimaryRole;
-                    activatedKind = _primary.CarrierKind;
-                }
-                else if (_fallback is { State: ClientRuntimeState.Connected })
-                {
-                    ActivateLocked(_fallback, FallbackRole);
-                    activatedRole = FallbackRole;
-                    activatedKind = _fallback.CarrierKind;
+                    TierRuntime tier = _tiers[_activeTier];
+                    lostTier = _activeTier;
+                    lostKind = active?.CarrierKind ?? tier.Exit?.CarrierKind;
+                    if (tier.Exit is not null) { _retired.Add(tier.Exit); tier.Exit = null; }
+                    _activeExit = null;
+                    _activeTier = -1;
+                    _failoverCount++;
+                    _lastCode = TierName(lostTier) + "_lost";
+                    tier.NextAttemptAt = now + tier.Delay;
+                    for (int lower = lostTier + 1; lower < _tiers.Length; lower++)
+                        _tiers[lower].NextAttemptAt = now;
                 }
             }
-            if (_activeRole != PrimaryRole && (_primary is null || _primary.State != ClientRuntimeState.Connected)
-                && _nextPrimaryProbeAt is { } primaryDue && now >= primaryDue)
+            if (_activeTier < 0)
             {
-                probeDue = true;
-            }
-            if (_activeRole == NoRole && (_fallback is null || _fallback.State != ClientRuntimeState.Connected)
-                && (_nextFallbackAttemptAt is null || now >= _nextFallbackAttemptAt.Value))
-            {
-                fallbackDue = true;
-            }
-            else if (_activeRole == PrimaryRole && _fallback is not null && _fallback.State != ClientRuntimeState.Connected)
-            {
-                // The fallback is only needed when the primary fails; a dead standby is replaced lazily at failover.
+                for (int index = 0; index < _tiers.Length; index++)
+                {
+                    IClientHostDirectTcpExit? existing = _tiers[index].Exit;
+                    if (existing is { State: ClientRuntimeState.Connected })
+                    {
+                        ActivateLocked(existing, index);
+                        activatedTier = index;
+                        break;
+                    }
+                }
             }
             FinalizeStateLocked();
         }
-        if (lostPrimary) Emit("primary_lost", deadKindSource?.CarrierKind, "primary_lost");
-        if (lostFallback) Emit("fallback_lost", deadKindSource?.CarrierKind, "fallback_lost");
-        if (activatedRole != NoRole) Emit("activated", activatedKind, activatedRole == PrimaryRole ? "primary_active" : "fallback_active");
-        if (fallbackDue) await StartFallbackAttemptAsync("failover").ConfigureAwait(false);
-        if (probeDue) await ProbePrimaryAsync().ConfigureAwait(false);
+        if (lostTier >= 0) Emit(TierName(lostTier) + "_lost", lostKind, TierName(lostTier) + "_lost");
+        if (activatedTier >= 0) Emit("activated", _tiers[activatedTier].Exit?.CarrierKind, TierName(activatedTier) + "_active");
+
+        List<int> due = [];
+        lock (_sync)
+        {
+            if (Volatile.Read(ref _closing) != 0) return;
+            for (int index = 0; index < _tiers.Length; index++)
+            {
+                if (index == _activeTier) continue;
+                TierRuntime tier = _tiers[index];
+                if (tier.Exit is { State: ClientRuntimeState.Connected }) continue;
+                if (_activeTier >= 0 && index > _activeTier && lostTier < 0) continue;
+                if (tier.NextAttemptAt is { } dueAt && now < dueAt) continue;
+                due.Add(index);
+            }
+        }
+        foreach (int index in due)
+        {
+            bool stillBetter;
+            lock (_sync) stillBetter = _activeTier < 0 || index < _activeTier;
+            if (!stillBetter) break;
+            if (await AttemptTierAsync(index).ConfigureAwait(false)) break;
+        }
     }
 
-    private async ValueTask StartFallbackAttemptAsync(string trigger)
+    private async ValueTask<bool> AttemptTierAsync(int index)
     {
-        if (Volatile.Read(ref _closing) != 0) return;
-        try { await _fallbackGate.WaitAsync(_lifetimeToken).ConfigureAwait(false); }
-        catch (OperationCanceledException) { return; }
+        try { await _attemptGate.WaitAsync(_lifetimeToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return false; }
         try
         {
-            IClientHostDirectTcpExit? existing = null;
+            TierRuntime tier;
             lock (_sync)
             {
-                if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _running) == 0) return;
-                if (_activeRole != NoRole) return;
-                if (_fallback is { State: ClientRuntimeState.Connected })
+                if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _running) == 0) return false;
+                tier = _tiers[index];
+                if (_activeTier == index) return false;
+                if (_activeTier >= 0 && index > _activeTier) return false;
+                if (tier.Exit is { State: ClientRuntimeState.Connected })
                 {
-                    ActivateLocked(_fallback, FallbackRole);
-                    existing = _fallback;
+                    if (_activeTier < 0 || index < _activeTier)
+                    {
+                        ActivateLocked(tier.Exit, index);
+                        FinalizeStateLocked();
+                    }
+                    else return false;
+                }
+                else
+                {
+                    if (tier.NextAttemptAt is { } due && Now() < due) return false;
+                    tier.AttemptCount++;
                 }
             }
-            if (existing is not null)
+            if (tier.Exit is { State: ClientRuntimeState.Connected })
             {
-                Emit("fallback_connected", existing.CarrierKind, trigger);
-                return;
+                Emit("switch_to_" + TierName(index), tier.Exit.CarrierKind, TierName(index) + "_recovered");
+                return true;
             }
-            CarrierStartResult result = await StartCarrierAsync(_fallbackFactory, FallbackRole, _options.AttemptTimeout, CancellationToken.None).ConfigureAwait(false);
+            CarrierStartResult result = await StartCarrierAsync(tier.Factory, index, _options.AttemptTimeout, CancellationToken.None).ConfigureAwait(false);
             bool activated = false;
             IClientHostDirectTcpExit? discard = null;
             lock (_sync)
             {
-                _fallbackAttemptCount++;
                 if (Volatile.Read(ref _closing) != 0)
                 {
                     discard = result.Exit;
                 }
                 else if (result.Exit is not null)
                 {
-                    if (_fallback is not null) _retired.Add(_fallback);
-                    _fallback = result.Exit;
-                    _fallbackFaulted = false;
-                    _fallbackDelay = _options.InitialProbeDelay;
-                    _nextFallbackAttemptAt = null;
-                    if (_activeRole == NoRole)
+                    if (tier.Exit is not null && !ReferenceEquals(tier.Exit, result.Exit)) _retired.Add(tier.Exit);
+                    tier.Exit = result.Exit;
+                    tier.Faulted = false;
+                    tier.Delay = _options.InitialProbeDelay;
+                    tier.NextAttemptAt = null;
+                    if (_activeTier < 0 || index < _activeTier)
                     {
-                        ActivateLocked(result.Exit, FallbackRole);
+                        ActivateLocked(result.Exit, index);
                         activated = true;
                     }
-                    _lastCode = activated ? "fallback_recovered" : "fallback_ready";
+                    _lastCode = activated ? TierName(index) + "_recovered" : TierName(index) + "_ready";
                 }
                 else
                 {
-                    _fallbackFaulted = result.Faulted;
-                    _fallbackDelay = NextDelay(_fallbackDelay);
-                    _nextFallbackAttemptAt = Now() + _fallbackDelay;
+                    tier.Faulted = result.Faulted;
+                    tier.Delay = NextDelay(tier.Delay);
+                    tier.NextAttemptAt = Now() + tier.Delay;
                     _lastCode = result.Code;
                 }
                 FinalizeStateLocked();
             }
             if (discard is not null) await SafeDisposeExitAsync(discard).ConfigureAwait(false);
-            Emit(activated ? "fallback_connected" : "fallback_failed", result.Kind, activated ? trigger : result.Code);
+            Emit(activated ? "switch_to_" + TierName(index) : "probe_failed", result.Kind,
+                activated ? TierName(index) + "_recovered" : result.Code);
+            return activated;
         }
         finally
         {
-            _fallbackGate.Release();
-        }
-    }
-
-    private async ValueTask ProbePrimaryAsync()
-    {
-        if (Volatile.Read(ref _closing) != 0) return;
-        try { await _probeGate.WaitAsync(_lifetimeToken).ConfigureAwait(false); }
-        catch (OperationCanceledException) { return; }
-        try
-        {
-            lock (_sync)
-            {
-                if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _running) == 0) return;
-                DateTimeOffset now = Now();
-                if (_primary is { State: ClientRuntimeState.Connected }) return;
-                if (_nextPrimaryProbeAt is { } due && now < due) return;
-            }
-            CarrierStartResult result = await StartCarrierAsync(_primaryFactory, PrimaryRole, _options.AttemptTimeout, CancellationToken.None).ConfigureAwait(false);
-            bool switched = false;
-            IClientHostDirectTcpExit? discard = null;
-            lock (_sync)
-            {
-                _probeCount++;
-                if (Volatile.Read(ref _closing) != 0)
-                {
-                    discard = result.Exit;
-                }
-                else if (result.Exit is not null)
-                {
-                    if (_primary is not null) _retired.Add(_primary);
-                    _primary = result.Exit;
-                    _primaryFaulted = false;
-                    _probeDelay = _options.InitialProbeDelay;
-                    _nextPrimaryProbeAt = null;
-                    if (_activeRole != PrimaryRole)
-                    {
-                        ActivateLocked(result.Exit, PrimaryRole);
-                        switched = true;
-                    }
-                    else
-                    {
-                        // Defensive: a primary already active must not be replaced underneath existing flows.
-                        _retired.Add(result.Exit);
-                        _primary = null;
-                    }
-                    _lastCode = switched ? "primary_recovered" : "primary_ready";
-                }
-                else
-                {
-                    _primaryFaulted = result.Faulted;
-                    _probeDelay = NextDelay(_probeDelay);
-                    _nextPrimaryProbeAt = Now() + _probeDelay;
-                    _lastCode = result.Code;
-                }
-                FinalizeStateLocked();
-            }
-            if (discard is not null) await SafeDisposeExitAsync(discard).ConfigureAwait(false);
-            Emit(switched ? "switch_to_primary" : "probe_failed", result.Kind, switched ? "primary_recovered" : result.Code);
-        }
-        finally
-        {
-            _probeGate.Release();
+            _attemptGate.Release();
         }
     }
 
     private async ValueTask RequestFailoverAsync(IClientHostDirectTcpExit expected, string code)
     {
-        bool needFallback = false;
-        bool activatedExisting = false;
-        bool alreadyReported = false;
-        ClientCarrierKind? existingKind = null;
+        int lostTier = -1;
+        int firstCandidate = 0;
+        bool needAttempts = false;
+        bool report = false;
         lock (_sync)
         {
             if (Volatile.Read(ref _closing) != 0) return;
-            bool ownsActivePrimary = _activeRole == PrimaryRole && ReferenceEquals(_activeExit, expected);
-            if (!ownsActivePrimary)
+            int index = -1;
+            for (int candidate = 0; candidate < _tiers.Length; candidate++)
+                if (ReferenceEquals(_tiers[candidate].Exit, expected)) { index = candidate; break; }
+            if (_activeTier < 0)
             {
-                // A concurrent supervisor tick can notice the dead primary first and hand failover to
-                // StartFallbackAttemptAsync. If no carrier is active yet, join that transition below
-                // instead of returning while the composite is still Connecting and rejecting the next flow.
-                if (_activeRole != NoRole) return;
-                alreadyReported = true;
-                needFallback = true;
+                // A concurrent supervisor tick can notice the dead carrier first and clear the active tier.
+                // If no tier is active, join that transition by attempting any due lower tiers.
+                needAttempts = true;
+                firstCandidate = 0;
+            }
+            else if (index != _activeTier || !ReferenceEquals(_activeExit, expected))
+            {
+                return;
             }
             else
             {
-                if (_primary is not null) { _retired.Add(_primary); _primary = null; }
+                TierRuntime tier = _tiers[index];
+                if (tier.Exit is not null) _retired.Add(tier.Exit);
+                tier.Exit = null;
                 _activeExit = null;
-                _activeRole = NoRole;
+                _activeTier = -1;
                 _failoverCount++;
                 _lastCode = code;
-                _nextPrimaryProbeAt = Now() + _probeDelay;
-                if (_fallback is { State: ClientRuntimeState.Connected })
-                {
-                    ActivateLocked(_fallback, FallbackRole);
-                    activatedExisting = true;
-                    existingKind = _fallback.CarrierKind;
-                }
-                else
-                {
-                    needFallback = true;
-                    _nextFallbackAttemptAt = Now();
-                }
+                tier.NextAttemptAt = Now() + tier.Delay;
+                for (int lower = index + 1; lower < _tiers.Length; lower++)
+                    _tiers[lower].NextAttemptAt = Now();
+                lostTier = index;
+                firstCandidate = index + 1;
+                needAttempts = true;
+                report = true;
                 FinalizeStateLocked();
             }
         }
-        if (!alreadyReported)
+        if (report) Emit("failover", expected.CarrierKind, code);
+        if (!needAttempts) return;
+        for (int index = firstCandidate; index < _tiers.Length; index++)
         {
-            Emit("failover", expected.CarrierKind, code);
-            if (activatedExisting) Emit("fallback_connected", existingKind, code);
+            bool better;
+            lock (_sync) better = _activeTier < 0 || index < _activeTier;
+            if (!better) break;
+            if (await AttemptTierAsync(index).ConfigureAwait(false)) break;
         }
-        if (needFallback) await StartFallbackAttemptAsync(code).ConfigureAwait(false);
     }
 
     /// <summary>Opens one flow on the currently active carrier with no transparent replay on failure.</summary>
@@ -598,8 +601,8 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         IClientHostDirectTcpExit? active = Volatile.Read(ref _activeExit);
-        int role = Volatile.Read(ref _activeRole);
-        if (active is null || role == NoRole || State != ClientRuntimeState.Connected)
+        int tier = Volatile.Read(ref _activeTier);
+        if (active is null || tier < 0 || State != ClientRuntimeState.Connected)
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "No composite carrier is connected.");
         try
         {
@@ -617,28 +620,30 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         }
         catch (EntryFlowDispatchException exception)
         {
-            if (role == PrimaryRole && active.State != ClientRuntimeState.Connected
+            if (active.State != ClientRuntimeState.Connected
                 && exception.Failure is EntryFlowFailure.Unavailable or EntryFlowFailure.Timeout)
             {
-                await RequestFailoverAsync(active, "primary_open_unavailable").ConfigureAwait(false);
+                await RequestFailoverAsync(active, TierName(tier) + "_open_unavailable").ConfigureAwait(false);
             }
             throw;
         }
         catch (TimeoutException exception)
         {
-            if (role == PrimaryRole) await RequestFailoverAsync(active, "primary_open_timeout").ConfigureAwait(false);
+            if (active.State != ClientRuntimeState.Connected)
+                await RequestFailoverAsync(active, TierName(tier) + "_open_timeout").ConfigureAwait(false);
             throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The composite exit flow could not be established in time.", exception);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            if (role == PrimaryRole) await RequestFailoverAsync(active, "primary_open_failed").ConfigureAwait(false);
+            if (active.State != ClientRuntimeState.Connected)
+                await RequestFailoverAsync(active, TierName(tier) + "_open_failed").ConfigureAwait(false);
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The composite exit flow could not be established.", exception);
         }
     }
 
     /// <summary>
-    /// UDP datagrams ride only the active primary carrier. When the composite is using the TCP fallback (or
-    /// the primary did not negotiate DATAGRAM), this fails closed as Unavailable; they are never tunnelled over TCP.
+    /// UDP datagrams ride only the active carrier. When the composite is using a TCP-only fallback (or
+    /// the active carrier did not negotiate DATAGRAM), this fails closed as Unavailable; they are never tunnelled over TCP.
     /// </summary>
     public async ValueTask<IEntryUdpFlow> OpenUdpExitAsync(UdpExitRequest request, CancellationToken cancellationToken = default)
     {
@@ -646,10 +651,10 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         IClientHostDirectTcpExit? active = Volatile.Read(ref _activeExit);
-        int role = Volatile.Read(ref _activeRole);
-        if (active is null || State != ClientRuntimeState.Connected
+        int tier = Volatile.Read(ref _activeTier);
+        if (active is null || tier < 0 || State != ClientRuntimeState.Connected
             || active is not IClientHostDirectUdpExit udp || !udp.IsUdpEnabled)
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "UDP is not available on the active composite carrier; the T1 fallback carries TCP exit flows only.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "UDP is not available on the active composite carrier; fallback carriers carry TCP exit flows only.");
         try
         {
             return await udp.OpenUdpExitAsync(request, cancellationToken).ConfigureAwait(false);
@@ -660,14 +665,14 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         }
         catch (EntryFlowDispatchException)
         {
-            if (role == PrimaryRole && active.State != ClientRuntimeState.Connected)
-                await RequestFailoverAsync(active, "primary_udp_unavailable").ConfigureAwait(false);
+            if (active.State != ClientRuntimeState.Connected)
+                await RequestFailoverAsync(active, TierName(tier) + "_udp_unavailable").ConfigureAwait(false);
             throw;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            if (role == PrimaryRole && active.State != ClientRuntimeState.Connected)
-                await RequestFailoverAsync(active, "primary_udp_failed").ConfigureAwait(false);
+            if (active.State != ClientRuntimeState.Connected)
+                await RequestFailoverAsync(active, TierName(tier) + "_udp_failed").ConfigureAwait(false);
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The composite UDP flow could not be established.", exception);
         }
     }
@@ -686,7 +691,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             {
                 _effectiveState = (int)ClientRuntimeState.Closed;
                 _activeExit = null;
-                _activeRole = NoRole;
+                _activeTier = -1;
                 _lastCode = "closed";
             }
             try { await _lifetimeCts.CancelAsync().ConfigureAwait(false); } catch (Exception) { }
@@ -698,11 +703,12 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             List<IClientHostDirectTcpExit> toDispose = [];
             lock (_sync)
             {
-                if (_primary is not null) toDispose.Add(_primary);
-                if (_fallback is not null) toDispose.Add(_fallback);
+                foreach (TierRuntime tier in _tiers)
+                {
+                    if (tier.Exit is not null) toDispose.Add(tier.Exit);
+                    tier.Exit = null;
+                }
                 toDispose.AddRange(_retired);
-                _primary = null;
-                _fallback = null;
                 _retired.Clear();
             }
             foreach (IClientHostDirectTcpExit exit in toDispose)
@@ -726,6 +732,8 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         await CloseAsync().ConfigureAwait(false);
         try { _lifetimeCts.Dispose(); } catch (Exception) { }
     }
+
+    private string TierName(int index) => index == 0 ? "primary" : (index == _tiers.Length - 1 ? "fallback" : "secondary");
 
     private DateTimeOffset Now() => _options.TimeProvider.GetUtcNow();
 

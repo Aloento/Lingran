@@ -176,6 +176,8 @@ internal static class ConfigJsonWriter
             writer.WriteNumber("tlsTcpFlowWindowBytes", quicStream.TlsTcpFlowWindowBytes);
         if (quicStream.TcpFallback is bool tcpFallback)
             writer.WriteBoolean("tcpFallback", tcpFallback);
+        if (quicStream.FastTcpFallback is bool fastTcpFallback)
+            writer.WriteBoolean("fastTcpFallback", fastTcpFallback);
         if (quicStream.FastTcpRaw is { } raw) WriteClientFastTcpRaw(writer, raw);
         writer.WriteEndObject();
     }
@@ -187,6 +189,7 @@ internal static class ConfigJsonWriter
         writer.WriteString("coverBaseUri", raw.CoverBaseUri.ToString());
         writer.WriteString("localAddress", raw.LocalAddress);
         writer.WriteString("serverAddress", raw.ServerAddress);
+        if (raw.ServerPort is int serverPort) writer.WriteNumber("serverPort", serverPort);
         if (raw.LinuxTunInterface is not null) writer.WriteString("linuxTunInterface", raw.LinuxTunInterface);
         if (raw.WinDivertDllPath is not null) writer.WriteString("winDivertDllPath", raw.WinDivertDllPath);
         if (raw.WinDivertFilter is not null) writer.WriteString("winDivertFilter", raw.WinDivertFilter);

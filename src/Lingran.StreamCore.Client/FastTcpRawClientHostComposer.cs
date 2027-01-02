@@ -50,13 +50,44 @@ public sealed class FastTcpRawNodeBinding
     public ClientHostFastTcpBootstrapOptions Bootstrap { get; }
 }
 
+/// <summary>
+/// Validated, immutable raw FastTCP carrier template for one node. The admission key and bootstrap bearer are
+/// retained privately; every <see cref="CreateSession"/> call returns an unstarted raw exit session so a
+/// composite failover supervisor can lazily retry this tier after a previous session was retired.
+/// </summary>
+public sealed class FastTcpRawClientCarrierTemplate
+{
+    private readonly FastTcpRawExitOptions _options;
+    internal FastTcpRawClientCarrierTemplate(string nodeId, FastTcpRawExitOptions options, ClientHostFastTcpBootstrapOptions bootstrap)
+    {
+        NodeId = nodeId; _options = options; Bootstrap = bootstrap;
+    }
+    /// <summary>The client host node id.</summary>
+    public string NodeId { get; }
+    /// <summary>The bootstrap front-door options retained for per-flow token acquisition.</summary>
+    public ClientHostFastTcpBootstrapOptions Bootstrap { get; }
+    /// <summary>Creates a fresh, unstarted raw FastTCP exit session for this node.</summary>
+    public FastTcpRawExitSession CreateSession()
+    {
+        try { return new FastTcpRawExitSession(NodeId, _options); }
+        catch (ArgumentException)
+        {
+            throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
+                "The raw FastTCP bootstrap options are invalid.");
+        }
+    }
+}
+
 /// <summary>Explicit opt-in composition of the raw-packet FastTCP carrier into ClientHost.</summary>
 public static class FastTcpRawClientHostComposer
 {
-    /// <summary>Validates one configured node, its credential and raw device options without opening any device or socket.</summary>
-    public static FastTcpRawNodeBinding Bind(ClientHostPlan plan, ClientHostSecrets secrets,
+    /// <summary>
+    /// Validates one configured node, its credential and raw device options without opening any device or socket,
+    /// and returns a reusable template that creates a fresh raw exit session for each carrier start/recovery.
+    /// </summary>
+    public static FastTcpRawClientCarrierTemplate CreateTemplate(ClientHostPlan plan, ClientHostSecrets secrets,
         IReadOnlyList<X509Certificate2> trustRoots, ClientFastTcpRawConfig raw, byte[] admissionKey,
-        StreamCoreTlsBackend tlsBackend = StreamCoreTlsBackend.Auto, ClientHostOptions? hostOptions = null)
+        StreamCoreTlsBackend tlsBackend = StreamCoreTlsBackend.Auto)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(secrets);
@@ -86,7 +117,13 @@ public static class FastTcpRawClientHostComposer
         if (localAddress.AddressFamily != serverAddress.AddressFamily)
             throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
                 "The raw FastTCP localAddress and serverAddress must use the same address family.");
-        var serverEndPoint = new IPEndPoint(serverAddress, binding.Endpoint.Port);
+        if (raw.ServerPort is int configuredPort and (< 1 or > 65535))
+            throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
+                "The raw FastTCP serverPort must be in 1..65535 when specified.");
+        // Legacy raw-only configurations omit serverPort and share the node endpoint port. Three-tier
+        // configurations set an explicit port so raw FastTCP can coexist with the kernel T1 listener.
+        int rawPort = raw.ServerPort ?? binding.Endpoint.Port;
+        var serverEndPoint = new IPEndPoint(serverAddress, rawPort);
         var device = new FastTcpRawDeviceOptions
         {
             LinuxTunInterface = raw.LinuxTunInterface,
@@ -112,7 +149,7 @@ public static class FastTcpRawClientHostComposer
         {
             CoverBaseUri = raw.CoverBaseUri,
             BearerToken = bearer,
-            TargetPort = binding.Endpoint.Port,
+            TargetPort = rawPort,
             BootstrapPath = raw.BootstrapPath,
             LocalAddress = localAddress,
             ServerEndPoint = serverEndPoint,
@@ -130,14 +167,17 @@ public static class FastTcpRawClientHostComposer
             TlsBackend = tlsBackend,
             ProtocolProfile = raw.ProtocolProfile,
         };
-        FastTcpRawExitSession session;
-        try { session = new FastTcpRawExitSession(binding.NodeId, rawOptions); }
-        catch (ArgumentException)
-        {
-            throw new FastTcpRawClientHostBindingException(FastTcpRawClientHostErrorCodes.BootstrapInvalid,
-                "The raw FastTCP bootstrap options are invalid.");
-        }
-        return new FastTcpRawNodeBinding(binding.NodeId, session, new ClientHostExit(binding.NodeId, session), bootstrap);
+        return new FastTcpRawClientCarrierTemplate(binding.NodeId, rawOptions, bootstrap);
+    }
+
+    /// <summary>Validates and binds one raw node using a single fresh raw exit session (legacy raw-only composition).</summary>
+    public static FastTcpRawNodeBinding Bind(ClientHostPlan plan, ClientHostSecrets secrets,
+        IReadOnlyList<X509Certificate2> trustRoots, ClientFastTcpRawConfig raw, byte[] admissionKey,
+        StreamCoreTlsBackend tlsBackend = StreamCoreTlsBackend.Auto, ClientHostOptions? hostOptions = null)
+    {
+        FastTcpRawClientCarrierTemplate template = CreateTemplate(plan, secrets, trustRoots, raw, admissionKey, tlsBackend);
+        FastTcpRawExitSession session = template.CreateSession();
+        return new FastTcpRawNodeBinding(template.NodeId, session, new ClientHostExit(template.NodeId, session), template.Bootstrap);
     }
 
     /// <summary>Creates the real ClientHost with the raw FastTCP carrier; no device or network I/O happens until StartAsync.</summary>

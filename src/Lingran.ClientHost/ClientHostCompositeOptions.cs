@@ -20,7 +20,20 @@ public sealed record ClientHostCompositeSnapshot(
     long PrimaryProbeCount,
     long FallbackAttemptCount,
     string LastTransitionCode,
-    DateTimeOffset? NextPrimaryProbeAt);
+    DateTimeOffset? NextPrimaryProbeAt)
+{
+    /// <summary>Number of ordered fallback tiers in this composite (2 for the legacy primary/fallback wiring).</summary>
+    public int TierCount { get; init; } = 2;
+
+    /// <summary>Zero-based index of the active tier; -1 when no carrier is active. Tier 0 is the best (primary) tier.</summary>
+    public int ActiveTier { get; init; } = -1;
+
+    /// <summary>Per-tier carrier state in preference order (index 0 = primary, last index = final fallback).</summary>
+    public IReadOnlyList<ClientRuntimeState?> TierStates { get; init; } = [];
+
+    /// <summary>Per-tier maintenance attempt counters (probes/failover starts after initial startup) in preference order.</summary>
+    public IReadOnlyList<long> TierAttemptCounts { get; init; } = [];
+}
 
 /// <summary>Bounded failover and recovery policy for <see cref="ClientHostCompositeExit"/>.</summary>
 public sealed class ClientHostCompositeExitOptions

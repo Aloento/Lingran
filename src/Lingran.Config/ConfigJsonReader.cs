@@ -998,6 +998,7 @@ internal static class ConfigJsonReader
         var lookProfile = QuicStreamLookProfile.Default;
         var tlsTcpFlowWindowBytes = ConfigDefaults.TlsTcpFlowWindowBytes;
         bool? tcpFallback = null;
+        bool? fastTcpFallback = null;
         ClientFastTcpRawConfig? fastTcpRaw = null;
         foreach (var field in fields)
         {
@@ -1018,6 +1019,9 @@ internal static class ConfigJsonReader
                 case "tcpFallback":
                     tcpFallback = ReadBoolean(field.Value, field.Path, bag);
                     break;
+                case "fastTcpFallback":
+                    fastTcpFallback = ReadBoolean(field.Value, field.Path, bag);
+                    break;
                 case "fastTcpRaw":
                     fastTcpRaw = ReadClientFastTcpRaw(field.Value, field.Path, bag);
                     break;
@@ -1034,6 +1038,7 @@ internal static class ConfigJsonReader
             LookProfile = lookProfile,
             TlsTcpFlowWindowBytes = tlsTcpFlowWindowBytes,
             TcpFallback = tcpFallback,
+            FastTcpFallback = fastTcpFallback,
             FastTcpRaw = fastTcpRaw,
         };
     }
@@ -1059,6 +1064,7 @@ internal static class ConfigJsonReader
         int mtuBytes = 1500;
         bool timestamps = false;
         FastTcpRawProtocolProfile protocolProfile = FastTcpRawProtocolProfile.Default;
+        int? serverPort = null;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -1080,6 +1086,9 @@ internal static class ConfigJsonReader
                     break;
                 case "serverAddress":
                     serverAddress = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "serverPort":
+                    serverPort = ReadOptionalInt32(field, bag);
                     break;
                 case "linuxTunInterface":
                     linuxTun = ReadOptionalString(field, bag);
@@ -1143,6 +1152,7 @@ internal static class ConfigJsonReader
             MtuBytes = mtuBytes,
             EnableTcpTimestamps = timestamps,
             ProtocolProfile = protocolProfile,
+            ServerPort = serverPort,
         };
     }
 
