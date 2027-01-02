@@ -137,6 +137,104 @@ public sealed class TlsTcpStripedStreamTests
         striped.Dispose();
     }
 
+    [Fact]
+    public void Stripe_stats_tuning_is_off_unless_explicitly_enabled()
+    {
+        Assert.False(TlsTcpStripeStatsTuning.Enabled(static _ => null));
+        Assert.False(TlsTcpStripeStatsTuning.Enabled(static _ => ""));
+        Assert.False(TlsTcpStripeStatsTuning.Enabled(static _ => "0"));
+        Assert.False(TlsTcpStripeStatsTuning.Enabled(static _ => "yes"));
+        Assert.True(TlsTcpStripeStatsTuning.Enabled(static _ => "1"));
+        Assert.True(TlsTcpStripeStatsTuning.Enabled(static _ => "true"));
+        Assert.True(TlsTcpStripeStatsTuning.Enabled(static _ => " TRUE "));
+    }
+
+    [Fact]
+    public async Task Striped_stream_opt_in_stats_report_per_carrier_wire_counts_and_reorder_fields()
+    {
+        var pairs = new List<(Stream Client, Stream Server, TcpClient A, TcpClient B)>();
+        for (int i = 0; i < 2; i++) pairs.Add(await ConnectPairAsync());
+        var sender = new TlsTcpStripedStream(pairs.Select(static p => ((Stream)p.Client, (Action?)null)).ToArray(), collectStats: true);
+        var receiver = new TlsTcpStripedStream(pairs.Select(static p => ((Stream)p.Server, (Action?)null)).ToArray(), collectStats: true);
+        byte[] payload = new byte[300_000 + 123];
+        RandomNumberGenerator.Fill(payload);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            Task write = sender.WriteAsync(payload, timeout.Token).AsTask();
+            byte[] received = new byte[payload.Length];
+            int offset = 0;
+            while (offset < received.Length)
+            {
+                int read = await receiver.ReadAsync(received.AsMemory(offset), timeout.Token);
+                Assert.True(read > 0);
+                offset += read;
+            }
+            await write;
+            Assert.Equal(payload, received);
+        }
+        finally
+        {
+            await sender.DisposeAsync();
+            await receiver.DisposeAsync();
+            foreach (var pair in pairs) { pair.A.Dispose(); pair.B.Dispose(); }
+        }
+        string sent = Assert.IsType<string>(sender.LastStripeStats);
+        string received_ = Assert.IsType<string>(receiver.LastStripeStats);
+        const int header = 12;
+        const int maxPayload = 16354 - header;
+        int chunks = (payload.Length + maxPayload - 1) / maxPayload;
+        long wireBytes = payload.Length + (long)chunks * header;
+        Assert.Contains("carriers=2", sent);
+        Assert.Contains("carriers=2", received_);
+        System.Text.RegularExpressions.Match sentChunks = System.Text.RegularExpressions.Regex.Match(sent, @"sentChunks=\[(\d+),(\d+)\]");
+        System.Text.RegularExpressions.Match sentBytes = System.Text.RegularExpressions.Regex.Match(sent, @"sentBytes=\[(\d+),(\d+)\]");
+        System.Text.RegularExpressions.Match recvChunks = System.Text.RegularExpressions.Regex.Match(received_, @"recvChunks=\[(\d+),(\d+)\]");
+        System.Text.RegularExpressions.Match recvBytes = System.Text.RegularExpressions.Regex.Match(received_, @"recvBytes=\[(\d+),(\d+)\]");
+        Assert.True(sentChunks.Success && sentBytes.Success && recvChunks.Success && recvBytes.Success);
+        Assert.Equal(chunks, long.Parse(sentChunks.Groups[1].Value) + long.Parse(sentChunks.Groups[2].Value));
+        Assert.Equal(wireBytes, long.Parse(sentBytes.Groups[1].Value) + long.Parse(sentBytes.Groups[2].Value));
+        Assert.Equal(chunks, long.Parse(recvChunks.Groups[1].Value) + long.Parse(recvChunks.Groups[2].Value));
+        Assert.Equal(wireBytes, long.Parse(recvBytes.Groups[1].Value) + long.Parse(recvBytes.Groups[2].Value));
+        Assert.Contains("maxQueue=[", sent);
+        Assert.Contains("skipFull=[", sent);
+        Assert.Contains("recvMaxSeqLead=[", received_);
+        Assert.Contains("reorderStalls=", received_);
+        Assert.Contains("reorderWaitMs=", received_);
+        Assert.Contains("maxReorderDepth=", received_);
+        Assert.Contains("maxReorderBytes=", received_);
+        Assert.Contains("maxSeqLead=", received_);
+    }
+
+    [Fact]
+    public async Task Striped_stream_stats_stay_off_when_not_requested()
+    {
+        var pair = await ConnectPairAsync();
+        var sender = new TlsTcpStripedStream([(pair.Client, (Action?)null)], collectStats: false);
+        var receiver = new TlsTcpStripedStream([(pair.Server, (Action?)null)], collectStats: false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            await sender.WriteAsync(new byte[1024], timeout.Token);
+            byte[] buffer = new byte[1024];
+            int offset = 0;
+            while (offset < buffer.Length)
+            {
+                int read = await receiver.ReadAsync(buffer.AsMemory(offset), timeout.Token);
+                Assert.True(read > 0);
+                offset += read;
+            }
+        }
+        finally
+        {
+            await sender.DisposeAsync();
+            await receiver.DisposeAsync();
+            pair.A.Dispose(); pair.B.Dispose();
+        }
+        Assert.Null(sender.LastStripeStats);
+        Assert.Null(receiver.LastStripeStats);
+    }
+
     private sealed class SynchronouslyBlockingReadStream(ManualResetEventSlim gate) : Stream
     {
         public override bool CanRead => true;

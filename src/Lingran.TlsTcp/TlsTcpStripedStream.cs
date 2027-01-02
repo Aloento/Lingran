@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Threading.Channels;
@@ -34,6 +35,22 @@ internal static class TlsTcpCarrierTuning
         }
         Console.Error.WriteLine("t1-carrier-tuning: invalid " + CarriersVariable + " value; using default " + DefaultCarriers.ToString(CultureInfo.InvariantCulture) + ".");
         return DefaultCarriers;
+    }
+}
+
+/// <summary>Opt-in diagnostics for the striped multi-carrier path. Default off; only logs one summary line per stream when enabled.</summary>
+internal static class TlsTcpStripeStatsTuning
+{
+    internal const string Variable = "LINGRAN_T1_STRIPE_STATS";
+
+    internal static bool Enabled() => Enabled(Environment.GetEnvironmentVariable);
+
+    internal static bool Enabled(Func<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        string? value = environment(Variable)?.Trim();
+        return string.Equals(value, "1", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
     }
 }
 
@@ -150,6 +167,7 @@ internal sealed class TlsTcpStripedStream : Stream
 
     private sealed class Carrier
     {
+        public required int Index { get; init; }
         public required Stream Stream { get; init; }
         public required Action? Release { get; init; }
         public Channel<OutboundChunk> Queue { get; } = Channel.CreateBounded<OutboundChunk>(new BoundedChannelOptions(PerCarrierQueueChunks)
@@ -170,6 +188,52 @@ internal sealed class TlsTcpStripedStream : Stream
     }
     private readonly record struct InboundChunk(byte[] Buffer, int Length);
 
+    private sealed class Statistics
+    {
+        public readonly int Count;
+        public readonly long[] QueueDepth;
+        public readonly long[] MaxQueue;
+        public readonly long[] SkipFull;
+        public readonly long[] SentChunks;
+        public readonly long[] SentBytes;
+        public readonly long[] RecvChunks;
+        public readonly long[] RecvBytes;
+        public readonly long[] MaxSeqLead;
+        public long ReorderStalls;
+        public double ReorderWaitMilliseconds;
+        public long ReorderDepth;
+        public long PendingReorderBytes;
+        public long MaxReorderDepth;
+        public long MaxReorderBytes;
+        public long MaxSeqLeadOverall;
+        public bool Reordering;
+        public long ReorderStartTicks;
+
+        public Statistics(int count)
+        {
+            Count = count;
+            QueueDepth = new long[count]; MaxQueue = new long[count]; SkipFull = new long[count];
+            SentChunks = new long[count]; SentBytes = new long[count];
+            RecvChunks = new long[count]; RecvBytes = new long[count]; MaxSeqLead = new long[count];
+        }
+
+        private static string Join(long[] values) => string.Join(",", values.Select(static value => value.ToString(CultureInfo.InvariantCulture)));
+
+        public string Format()
+        {
+            return "t1-stripe-stats: carriers=" + Count.ToString(CultureInfo.InvariantCulture)
+                + " sentChunks=[" + Join(SentChunks) + "] sentBytes=[" + Join(SentBytes) + "]"
+                + " maxQueue=[" + Join(MaxQueue) + "] skipFull=[" + Join(SkipFull) + "]"
+                + " recvChunks=[" + Join(RecvChunks) + "] recvBytes=[" + Join(RecvBytes) + "]"
+                + " recvMaxSeqLead=[" + Join(MaxSeqLead) + "]"
+                + " reorderStalls=" + ReorderStalls.ToString(CultureInfo.InvariantCulture)
+                + " reorderWaitMs=" + ReorderWaitMilliseconds.ToString("F1", CultureInfo.InvariantCulture)
+                + " maxReorderDepth=" + MaxReorderDepth.ToString(CultureInfo.InvariantCulture)
+                + " maxReorderBytes=" + MaxReorderBytes.ToString(CultureInfo.InvariantCulture)
+                + " maxSeqLead=" + MaxSeqLeadOverall.ToString(CultureInfo.InvariantCulture);
+        }
+    }
+
     private readonly Carrier[] _carriers;
     private readonly Action? _onDispose;
     private readonly CancellationTokenSource _cts = new();
@@ -180,6 +244,10 @@ internal sealed class TlsTcpStripedStream : Stream
     private readonly Channel<InboundChunk> _delivery = Channel.CreateUnbounded<InboundChunk>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Channel<byte> _space = Channel.CreateUnbounded<byte>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Task[] _loops;
+    private readonly Statistics? _stats;
+    private readonly object _statsGate = new();
+    private int _statsLogged;
+    private string? _lastStats;
     private long _nextSequence;
     private long _nextDeliverSequence;
     private int _nextCarrier;
@@ -190,11 +258,12 @@ internal sealed class TlsTcpStripedStream : Stream
     private int _currentReadOffset;
     private int _currentReadRemaining;
 
-    public TlsTcpStripedStream(IReadOnlyList<(Stream Stream, Action? Release)> carriers, Action? onDispose = null)
+    public TlsTcpStripedStream(IReadOnlyList<(Stream Stream, Action? Release)> carriers, Action? onDispose = null, bool? collectStats = null)
     {
         if (carriers.Count == 0) throw new ArgumentException("At least one carrier is required.", nameof(carriers));
-        _carriers = carriers.Select(static c => new Carrier { Stream = c.Stream, Release = c.Release }).ToArray();
+        _carriers = carriers.Select(static (c, index) => new Carrier { Index = index, Stream = c.Stream, Release = c.Release }).ToArray();
         _onDispose = onDispose;
+        _stats = (collectStats ?? TlsTcpStripeStatsTuning.Enabled()) ? new Statistics(_carriers.Length) : null;
         var loops = new List<Task>(_carriers.Length * 2);
         foreach (Carrier carrier in _carriers)
         {
@@ -218,6 +287,7 @@ internal sealed class TlsTcpStripedStream : Stream
     }
 
     public int CarrierCount => _carriers.Length;
+    internal string? LastStripeStats => Volatile.Read(ref _lastStats);
 
     public override bool CanRead => true;
     public override bool CanWrite => true;
@@ -234,10 +304,22 @@ internal sealed class TlsTcpStripedStream : Stream
                 while (carrier.Queue.Reader.TryRead(out OutboundChunk? chunk))
                 {
                     if (chunk is null) continue;
+                    if (_stats is not null)
+                    {
+                        lock (_statsGate) { if (_stats.QueueDepth[carrier.Index] > 0) _stats.QueueDepth[carrier.Index]--; }
+                    }
                     _space.Writer.TryWrite(0);
                     try
                     {
                         await carrier.Stream.WriteAsync(chunk.Frame.AsMemory(0, chunk.Length), token).ConfigureAwait(false);
+                        if (_stats is not null)
+                        {
+                            lock (_statsGate)
+                            {
+                                _stats.SentChunks[carrier.Index]++;
+                                _stats.SentBytes[carrier.Index] += chunk.Length;
+                            }
+                        }
                         chunk.Completion.TrySetResult();
                     }
                     catch (Exception exception)
@@ -279,7 +361,7 @@ internal sealed class TlsTcpStripedStream : Stream
                     ArrayPool<byte>.Shared.Return(payload);
                     throw;
                 }
-                Deliver(sequence, payload, length);
+                Deliver(carrier.Index, sequence, payload, length);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -302,7 +384,7 @@ internal sealed class TlsTcpStripedStream : Stream
         }
     }
 
-    private void Deliver(long sequence, byte[] payload, int length)
+    private void Deliver(int carrierIndex, long sequence, byte[] payload, int length)
     {
         bool accepted = false;
         lock (_gate)
@@ -315,12 +397,49 @@ internal sealed class TlsTcpStripedStream : Stream
                 }
                 else
                 {
+                    long expected = _nextDeliverSequence;
                     _reorder.Add(sequence, new InboundChunk(payload, length));
                     accepted = true;
+                    int removedCount = 0;
+                    long removedBytes = 0;
                     while (_reorder.Remove(_nextDeliverSequence, out InboundChunk next))
                     {
                         _delivery.Writer.TryWrite(next);
                         _nextDeliverSequence++;
+                        removedCount++;
+                        removedBytes += next.Length + ChunkHeaderSize;
+                    }
+                    if (_stats is not null)
+                    {
+                        lock (_statsGate)
+                        {
+                            Statistics stats = _stats;
+                            long wireBytes = length + ChunkHeaderSize;
+                            stats.RecvChunks[carrierIndex]++;
+                            stats.RecvBytes[carrierIndex] += wireBytes;
+                            long lead = sequence - expected;
+                            if (lead > stats.MaxSeqLead[carrierIndex]) stats.MaxSeqLead[carrierIndex] = lead;
+                            if (lead > stats.MaxSeqLeadOverall) stats.MaxSeqLeadOverall = lead;
+                            stats.PendingReorderBytes += wireBytes - removedBytes;
+                            stats.ReorderDepth = _reorder.Count;
+                            if (stats.ReorderDepth > stats.MaxReorderDepth) stats.MaxReorderDepth = stats.ReorderDepth;
+                            if (stats.PendingReorderBytes > stats.MaxReorderBytes) stats.MaxReorderBytes = stats.PendingReorderBytes;
+                            if (stats.ReorderDepth > 0)
+                            {
+                                if (!stats.Reordering)
+                                {
+                                    stats.Reordering = true;
+                                    stats.ReorderStalls++;
+                                    stats.ReorderStartTicks = Stopwatch.GetTimestamp();
+                                }
+                            }
+                            else if (stats.Reordering)
+                            {
+                                stats.ReorderWaitMilliseconds += Stopwatch.GetElapsedTime(stats.ReorderStartTicks).TotalMilliseconds;
+                                stats.Reordering = false;
+                            }
+                            _ = removedCount;
+                        }
                     }
                 }
             }
@@ -396,8 +515,20 @@ internal sealed class TlsTcpStripedStream : Stream
                 Carrier carrier = _carriers[index];
                 if (Volatile.Read(ref carrier.Alive) != 0 && carrier.Queue.Writer.TryWrite(chunk))
                 {
+                    if (_stats is not null)
+                    {
+                        lock (_statsGate)
+                        {
+                            _stats.QueueDepth[index]++;
+                            if (_stats.QueueDepth[index] > _stats.MaxQueue[index]) _stats.MaxQueue[index] = _stats.QueueDepth[index];
+                        }
+                    }
                     Volatile.Write(ref _nextCarrier, (index + 1) % n);
                     return;
+                }
+                if (_stats is not null && Volatile.Read(ref carrier.Alive) != 0)
+                {
+                    lock (_statsGate) { _stats.SkipFull[index]++; }
                 }
             }
             bool signaled = await _space.Reader.WaitToReadAsync(token).ConfigureAwait(false);
@@ -450,6 +581,24 @@ internal sealed class TlsTcpStripedStream : Stream
             try { carrier.Stream.Dispose(); } catch (Exception) { }
         }
         try { _onDispose?.Invoke(); } catch (Exception) { }
+        LogStatsOnce();
+    }
+
+    private void LogStatsOnce()
+    {
+        if (_stats is null || Interlocked.Exchange(ref _statsLogged, 1) != 0) return;
+        string text;
+        lock (_statsGate)
+        {
+            if (_stats.Reordering)
+            {
+                _stats.ReorderWaitMilliseconds += Stopwatch.GetElapsedTime(_stats.ReorderStartTicks).TotalMilliseconds;
+                _stats.Reordering = false;
+            }
+            text = _stats.Format();
+        }
+        Volatile.Write(ref _lastStats, text);
+        Console.Error.WriteLine(text);
     }
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
