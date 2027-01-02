@@ -372,8 +372,15 @@ internal static class RawTunWeakNetExperiment
         string suffix = Guid.NewGuid().ToString("N")[..6];
         if (string.IsNullOrEmpty(prefix)) prefix = "t2raw-" + suffix;
         if (!File.Exists("/dev/net/tun")) { Console.Error.WriteLine("raw-tun-matrix: /dev/net/tun is missing; nothing was changed."); return 1; }
-        Console.WriteLine("RAW_TUN_MATRIX_START runDir=" + runDir + " nsClient=" + prefix + "-c nsServer=" + prefix + "-s cells=" + cells + " reps=" + reps);
         string nsClient = prefix + "-c", nsServer = prefix + "-s";
+        string existingNamespaces = await RunCaptureAsync("ip", new[] { "netns", "list" }).ConfigureAwait(false);
+        foreach (string line in existingNamespaces.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string existing = line.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+            if (existing == nsClient || existing == nsServer)
+                throw new InvalidOperationException("Refusing to touch existing network namespace '" + existing + "'; choose another prefix or clean only your own previous run.");
+        }
+        Console.WriteLine("RAW_TUN_MATRIX_START runDir=" + runDir + " nsClient=" + nsClient + " nsServer=" + nsServer + " cells=" + cells + " reps=" + reps);
         string vethClient = "vc" + suffix, vethServer = "vs" + suffix;
         string? host = Environment.ProcessPath;
         bool hostIsDotnet = host is not null && Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
@@ -402,6 +409,7 @@ internal static class RawTunWeakNetExperiment
                     try
                     {
                         await SetupTopologyAsync(nsClient, nsServer, vethClient, vethServer, rttMs, lossPct, 0.0, linkMbps, queueKib).ConfigureAwait(false);
+                        await DumpTopologyAsync(cellDir, nsClient, nsServer, vethClient, vethServer).ConfigureAwait(false);
                         List<string> baseArgs = new() { "--interface", TunName, "--port", "18443", "--bytes-mib", totalMib.ToString(CultureInfo.InvariantCulture), "--warmup-mib", warmupMib.ToString(CultureInfo.InvariantCulture), "--flow-window-bytes", flowWindowBytes.ToString(CultureInfo.InvariantCulture), "--rate-mbps", rateMbps.ToString(CultureInfo.InvariantCulture), "--seed", seed.ToString(CultureInfo.InvariantCulture), "--timeout-seconds", timeoutSeconds.ToString(CultureInfo.InvariantCulture) };
                         (serverProcess, serverOut, serverErr) = StartRole(host, hostIsDotnet, hostAssembly, nsServer, cellDir, "server", baseArgs);
                         await WaitReadyOrExitAsync(Path.Combine(cellDir, "ready.json"), serverProcess, 25, serverOut, serverErr).ConfigureAwait(false);
@@ -485,6 +493,33 @@ internal static class RawTunWeakNetExperiment
         return anyInvalid ? 1 : 0;
     }
 
+    private static async Task DumpTopologyAsync(string cellDir, string nsClient, string nsServer, string vethClient, string vethServer)
+    {
+        try
+        {
+            string routesClient = await RunCaptureAsync("ip", new[] { "netns", "exec", nsClient, "ip", "route" }).ConfigureAwait(false);
+            string routesServer = await RunCaptureAsync("ip", new[] { "netns", "exec", nsServer, "ip", "route" }).ConfigureAwait(false);
+            string tcClient = await RunCaptureAsync("ip", new[] { "netns", "exec", nsClient, "tc", "-s", "qdisc", "show", "dev", vethClient }).ConfigureAwait(false);
+            string tcServer = await RunCaptureAsync("ip", new[] { "netns", "exec", nsServer, "tc", "-s", "qdisc", "show", "dev", vethServer }).ConfigureAwait(false);
+            await File.WriteAllTextAsync(Path.Combine(cellDir, "topology.txt"), "routes client:\n" + routesClient + "\nroutes server:\n" + routesServer + "\ntc client:\n" + tcClient + "\ntc server:\n" + tcServer + Environment.NewLine).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            try { await File.WriteAllTextAsync(Path.Combine(cellDir, "topology.txt"), "topology capture failed: " + exception.Message + Environment.NewLine).ConfigureAwait(false); } catch (Exception) { }
+        }
+    }
+
+    private static async Task<string> RunCaptureAsync(string file, string[] args)
+    {
+        var startInfo = new ProcessStartInfo(file) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (string a in args) startInfo.ArgumentList.Add(a);
+        using Process process = Process.Start(startInfo) ?? throw new InvalidOperationException("failed to start " + file);
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().ConfigureAwait(false);
+        return ((await stdout.ConfigureAwait(false)) + (await stderr.ConfigureAwait(false))).Trim();
+    }
+
     private static async Task DumpRoleLogAsync(string cellDir, string fileName, Task<string>? content)
     {
         if (content is null) return;
@@ -510,9 +545,9 @@ internal static class RawTunWeakNetExperiment
         }
         await NsRunAsync(nsClient, "ip", new[] { "tuntap", "add", "dev", TunName, "mode", "tun" }).ConfigureAwait(false);
         await NsRunAsync(nsServer, "ip", new[] { "tuntap", "add", "dev", TunName, "mode", "tun" }).ConfigureAwait(false);
-        await RunCheckedAsync("ip", new[] { "link", "add", vethClient, "type", "veth", "peer", "name", vethServer }).ConfigureAwait(false);
-        await RunCheckedAsync("ip", new[] { "link", "set", vethClient, "netns", nsClient }).ConfigureAwait(false);
-        await RunCheckedAsync("ip", new[] { "link", "set", vethServer, "netns", nsServer }).ConfigureAwait(false);
+        // Create the veth pair directly inside the client namespace with its peer in the server namespace; no
+        // temporary link exists in the host namespace, and deleting either owned namespace reaps the pair.
+        await NsRunAsync(nsClient, "ip", new[] { "link", "add", vethClient, "type", "veth", "peer", "name", vethServer, "netns", nsServer }).ConfigureAwait(false);
         await NsRunAsync(nsClient, "ip", new[] { "link", "set", TunName, "up", "mtu", "1500" }).ConfigureAwait(false);
         await NsRunAsync(nsServer, "ip", new[] { "link", "set", TunName, "up", "mtu", "1500" }).ConfigureAwait(false);
         await NsRunAsync(nsClient, "ip", new[] { "addr", "add", "10.88.0.1/30", "dev", vethClient }).ConfigureAwait(false);
@@ -521,12 +556,16 @@ internal static class RawTunWeakNetExperiment
         await NsRunAsync(nsServer, "ip", new[] { "link", "set", vethServer, "up", "mtu", "1500" }).ConfigureAwait(false);
         foreach (string ns in new[] { nsClient, nsServer })
         {
-            await NsRunAsync(ns, "sysctl", new[] { "-qw", "net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0" }).ConfigureAwait(false);
+            await NsRunAsync(ns, "sysctl", new[] { "-qw", "net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0", "net.ipv4.conf.all.accept_local=1", "net.ipv4.conf." + TunName + ".rp_filter=0" }).ConfigureAwait(false);
         }
-        await NsRunAsync(nsClient, "ip", new[] { "route", "add", "10.77.0.2/32", "dev", vethClient }).ConfigureAwait(false);
+        // Raw virtual endpoint IPs are not assigned to any local interface. Kernel traffic to our own endpoint must
+        // be delivered to our TUN (carrier/listener read); traffic to the peer endpoint must leave the Ethernet veth
+        // via the peer's outer address so ARP resolves on the veth subnet. Without the via/gateway, Linux tries to
+        // ARP for the non-local 10.77.0.x address and the peer never answers (proxy_arp=0) -> all SYNs would stall.
+        await NsRunAsync(nsClient, "ip", new[] { "route", "add", "10.77.0.2/32", "via", "10.88.0.2", "dev", vethClient }).ConfigureAwait(false);
         await NsRunAsync(nsClient, "ip", new[] { "route", "add", "10.77.0.1/32", "dev", TunName }).ConfigureAwait(false);
         await NsRunAsync(nsServer, "ip", new[] { "route", "add", "10.77.0.2/32", "dev", TunName }).ConfigureAwait(false);
-        await NsRunAsync(nsServer, "ip", new[] { "route", "add", "10.77.0.1/32", "dev", vethServer }).ConfigureAwait(false);
+        await NsRunAsync(nsServer, "ip", new[] { "route", "add", "10.77.0.1/32", "via", "10.88.0.1", "dev", vethServer }).ConfigureAwait(false);
         await ApplyNetemAsync(nsClient, vethClient, rttMs, lossPct, linkMbps, queueKib).ConfigureAwait(false);
         await ApplyNetemAsync(nsServer, vethServer, rttMs, reverseLossPct, linkMbps, queueKib).ConfigureAwait(false);
     }
