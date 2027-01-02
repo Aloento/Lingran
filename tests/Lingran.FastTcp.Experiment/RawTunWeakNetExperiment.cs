@@ -1,3 +1,4 @@
+// privacy-scan: allow-file ip.private reason="Synthetic RFC 1918 addresses inside isolated Linux network namespaces for the veth/TUN experiment; no deployed endpoints"
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;

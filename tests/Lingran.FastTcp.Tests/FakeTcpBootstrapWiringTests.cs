@@ -387,6 +387,7 @@ public sealed class FakeTcpBootstrapWiringTests
             })));
         await Assert.ThrowsAsync<FakeTcpBootstrapHttpException>(async () => await wrongPort.FetchAsync());
         Assert.Throws<ArgumentException>(() => new FakeTcpBootstrapHttpClient(new Uri("http://cover.example/"), "bearer", 443));
+        // privacy-scan: allow-next-line secret.assignment reason="Deliberately short bootstrap-token literal used only to assert rejection; not a credential"
         Assert.Throws<ArgumentException>(() => FakeTcpAppearancePublicProfile.CreateClientOptions(ClientV4, ServerV4, RandomNumberGenerator.GetBytes(32), bootstrapToken: "short"));
         Assert.Throws<ArgumentException>(() => new FakeTcpAppearanceServerOptions
         {
