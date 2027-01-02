@@ -85,7 +85,7 @@ internal sealed class FateRateController : IRateController
     private const double ColdStartBoostTargetBps = 100_000_000.0;
     private const long ColdStartBoostMaxRttUs = 150_000L;
     private const double ColdStartBoostMinDeliveryRatio = 0.90;
-    private const double ColdStartBoostMaxLoss = 0.02;
+    private const double ColdStartBoostMaxLoss = 0.08;
     private bool _coldStartBoostUsed;
     private readonly long[] _historyTimes = new long[HistoryCapacity];
     private readonly uint[] _historyPackets = new uint[HistoryCapacity];
@@ -473,21 +473,22 @@ internal sealed class FateRateController : IRateController
                     EnterDrain(_drainMinRounds, _drainMaxRounds);
                     break;
                 }
-                // A moderate-RTT (up to the gate), low-loss path that delivered the initial probe at close to
-                // its pacing can safely try the bounded 100 Mbps cold-start target once. Above-gate RTT paths,
-                // lossy paths, and links already showing RTT inflation keep the conservative 50 Mbps Startup
-                // and its bounded growth.
+                // A moderate-RTT (up to the gate), low-to-moderate random-loss path that delivered the initial
+                // probe at close to its pacing after loss compensation can try the bounded 100 Mbps cold-start
+                // target once. Above-gate RTT paths, high-loss paths (above ColdStartBoostMaxLoss, including
+                // 20% loss), and links already showing RTT inflation keep the conservative 50 Mbps Startup and
+                // its bounded growth; later post-boost delivery/RTT guards still decide Cruise versus Drain.
                 bool coldStartPathHealthy = !IsRttInflated()
                     && _srttUs > 0 && _srttUs <= ColdStartBoostMaxRttUs
                     && _latestRttUs > 0 && _latestRttUs <= ColdStartBoostMaxRttUs;
                 if (!_coldStartBoostUsed
                     && coldStartPathHealthy
-                    && startupReference >= PacingRateBps * ColdStartBoostMinDeliveryRatio
+                    && startupSaturationReference >= PacingRateBps * ColdStartBoostMinDeliveryRatio
                     && HighLoss <= ColdStartBoostMaxLoss
                     && PacingRateBps < ColdStartBoostTargetBps)
                 {
                     _coldStartBoostUsed = true;
-                    _startupPreviousReferenceBps = startupReference;
+                    _startupPreviousReferenceBps = startupSaturationReference;
                     PacingRateBps = ColdStartBoostTargetBps;
                     _startupPhaseStartUs = nowUs;
                     _startupFreshDeliveredMaxBps = 0;

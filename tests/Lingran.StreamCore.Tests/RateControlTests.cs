@@ -532,6 +532,58 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void Fate_LossCompensatedColdBoostHandlesFivePercentRandomLoss()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; bool sawBoost = false; bool sawBoostCruise = false; double maxPace = 0;
+        const double loss = 0.05;
+        for (int i = 0; i < 160; i++)
+        {
+            now += 50_000;
+            double offered = Math.Min(c.PacingRateBps, 100e6);
+            packets += offered * (1.0 - loss) * 0.05 / 8.0 / Wire;
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.AddLossSample(now, 400, (long)Math.Round(400 * loss), true);
+            c.OnRttSample(now, 120_000);
+            c.OnRound(now);
+            sawBoost |= c.LastTransitionReason == "startup-cold-boost";
+            sawBoostCruise |= c.LastTransitionReason == "cruise-cold-boost";
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        Assert.InRange(c.HighLoss, 0.03, 0.07);
+        Assert.True(sawBoost, "5% random loss at 120 ms should confirm the loss-compensated cold boost");
+        Assert.True(sawBoostCruise, "loss-compensated boost did not hand over to Cruise at confirmed delivery");
+        Assert.InRange(maxPace, 99e6, 115e6);
+        Assert.NotEqual(RateControlState.Startup, c.State);
+        Assert.True(c.PacingRateBps >= 85e6, $"pacing collapsed after loss-compensated cold boost: {c.PacingRateBps / 1e6:F1} Mbps");
+    }
+
+    [Fact]
+    public void Fate_HighLossAboveColdBoostGateNeverBoosts()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; bool sawBoost = false;
+        const double loss = 0.20;
+        for (int i = 0; i < 240; i++)
+        {
+            now += 50_000;
+            double offered = Math.Min(c.PacingRateBps, 100e6);
+            packets += offered * (1.0 - loss) * 0.05 / 8.0 / Wire;
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.AddLossSample(now, 400, (long)Math.Round(400 * loss), true);
+            c.OnRttSample(now, 120_000);
+            c.OnRound(now);
+            sawBoost |= c.LastTransitionReason is "startup-cold-boost" or "cruise-cold-boost";
+        }
+        Assert.InRange(c.HighLoss, 0.16, 0.24);
+        Assert.False(sawBoost, "20% random loss must stay above the cold-boost loss gate");
+    }
+
+    [Fact]
     public void Fate_DrainWithoutDeliveryEstimateAppliesDiscountOnce()
     {
         var cfg = FateConfig(initialMbps: 100.0);
