@@ -31,6 +31,8 @@
       "{serverPort}",
       "--fasttcp-bootstrap-key-env",
       "LINGRAN_FB_BOOTSTRAP_KEY",
+      "--fasttcp-bootstrap-token-store",
+      "{runDir}/fixtures/token-store",
       "--fasttcp-raw-linux-tun",
       "t2tun",
       "--fasttcp-raw-key-env",

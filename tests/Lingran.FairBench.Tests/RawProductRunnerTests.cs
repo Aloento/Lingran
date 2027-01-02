@@ -32,6 +32,8 @@ public sealed class RawProductRunnerTests
         Assert.Contains("--fasttcp-raw-protocol-profile", spec.Server.Args);
         Assert.Contains("lossy-wan", spec.Server.Args);
         Assert.Contains("--fasttcp-bootstrap-port", spec.Server.Args);
+        Assert.Contains("--fasttcp-bootstrap-token-store", spec.Server.Args);
+        Assert.Contains("{runDir}/fixtures/token-store", spec.Server.Args);
         Assert.Contains("fasttcp-raw:", spec.Server.ReadyLogs);
         Assert.Contains("profile: streamCoreV1", spec.Server.ReadyLogs);
         Assert.Contains("protocolProfile=lossy-wan", spec.Server.ReadyLogs);

@@ -233,8 +233,17 @@ internal static class RawFairBenchRunner
                     "-qw", "net.ipv4.ip_forward=1", "net.ipv4.ip_nonlocal_bind=1",
                     "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0",
                     "net.ipv4.conf.all.accept_local=1", "net.ipv4.conf." + TunName + ".rp_filter=0",
+                    "net.ipv4.conf.all.route_localnet=1", "net.ipv4.conf.default.route_localnet=1",
                 }).ConfigureAwait(false);
             }
+            // Host->namespace SOCKS readiness connects to the namespace's veth address and is DNATed to the
+            // CLI's 127.0.0.1 listener. Linux drops 127/8 packets arriving on a non-loopback interface as
+            // martians unless route_localnet is enabled on that ingress interface (and the default/all keys).
+            await NsRunAsync(NsClient, "sysctl", new[]
+            {
+                "-qw", "net.ipv4.conf." + HostSocksPeer + ".route_localnet=1",
+                "net.ipv4.conf." + RawVethClient + ".route_localnet=1",
+            }).ConfigureAwait(false);
             await NsRunAsync(NsClient, "ip", new[] { "route", "add", RawServerIp + "/32", "via", UnderlayServerIp, "dev", RawVethClient }).ConfigureAwait(false);
             await NsRunAsync(NsClient, "ip", new[] { "route", "add", RawClientIp + "/32", "dev", TunName }).ConfigureAwait(false);
             await NsRunAsync(NsServer, "ip", new[] { "route", "add", RawServerIp + "/32", "dev", TunName }).ConfigureAwait(false);
