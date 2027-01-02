@@ -175,32 +175,13 @@ public sealed class ProxyTunHostTests
     }
 
     [Fact]
-    public async Task Builtin_windows_backend_rejects_ipv6_before_opening_the_device()
+    public void Defaults_enable_dual_stack_capture_on_the_current_platform()
     {
-        if (!OperatingSystem.IsWindows()) return;
-        bool opened = false;
-        var harness = new ProxyFlowHarness();
-        var options = new ProxyTunHostOptions
-        {
-            InterfaceName = "ts-proxy-test",
-            EnableIpv6 = true,
-            RelayEndpoints = [IPAddress.Parse("198.51.100.10")],
-            OpenDevice = _ =>
-            {
-                opened = true;
-                return new ProxyFakeDevice("ts-proxy-test");
-            },
-            OpenTcpFlow = harness.OpenTcpAsync,
-            OpenUdpFlow = harness.OpenUdpAsync,
-            OpenIcmpFlow = harness.OpenIcmpAsync,
-        };
-        await using var host = new ProxyTunHost(options);
+        var options = new ProxyTunHostOptions();
 
-        ProxyTunHostException exception = await Assert.ThrowsAsync<ProxyTunHostException>(() => host.StartAsync());
-
-        Assert.Equal("tun.ipv6_unsupported", exception.Code);
-        Assert.Equal(ProxyTunHostState.Created, host.Status.State);
-        Assert.False(opened);
+        Assert.True(options.EnableIpv6);
+        Assert.Equal(1500, options.Mtu);
+        Assert.Equal(IPAddress.Parse("10.77.0.1"), options.IPv4Address);
     }
 
     [Fact]
@@ -213,6 +194,7 @@ public sealed class ProxyTunHostTests
             ("tun.invalid_options", options => options with { IPv6Address = IPAddress.IPv6Loopback }),
             ("tun.invalid_options", options => options with { OpenUdpFlow = null! }),
             ("tun.invalid_options", options => options with { TcpOptions = new Lingran.TcpStack.VpnHoodTcpTerminatorOptions { MaxConcurrentConnections = 0 } }),
+            ("tun.invalid_options", options => options with { WindowsOptions = new Lingran.Tun.Windows.WindowsPlatformOptions { TunInterfaceMetric = 0 } }),
             ("tun.no_capture_routes", options => options with { Capture = CaptureConfiguration.SplitEmpty }),
             ("tun.relay_required", options => options with { RelayEndpoints = [] }),
             ("tun.invalid_options", options => options with { StateDirectory = "relative/state" }),

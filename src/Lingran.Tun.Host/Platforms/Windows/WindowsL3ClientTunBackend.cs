@@ -11,7 +11,7 @@ using Lingran.SplitTun.Platform;
 using Lingran.Tun.Platform;
 using Lingran.Tun.Windows;
 
-namespace Lingran.L3.Hosts.Windows;
+namespace Lingran.Tun.Host.Platforms.Windows;
 
 /// <summary>
 /// Windows NetTCPIP backend for the L3 client TUN. It consumes the Wintun adapter already opened by the TUN host and

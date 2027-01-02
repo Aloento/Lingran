@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Lingran.Tun.Windows;
 
-namespace Lingran.L3.Hosts.Windows;
+namespace Lingran.Tun.Host.Platforms.Windows;
 
 /// <summary>The persistent PowerShell worker contract consumed by the Windows L3 client backend.</summary>
 internal interface IWindowsL3ClientTunPowerShellSession : IAsyncDisposable
