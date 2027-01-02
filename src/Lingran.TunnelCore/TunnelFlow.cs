@@ -39,6 +39,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
     private bool _recoveryJustOpened;
     private int _recoveryHeadroomBytes;
     private int _recoveryHeadroomPeak;
+    private long _lastRecoveryDecayTicks;
     private long _recoveryDecayCount;
     private readonly int _headroomPercent;
     private readonly int _minHeadroomBytes;
@@ -435,7 +436,14 @@ public sealed class TunnelFlow : IEntryTcpFlow
         }
         if (_recoveryActive && !_recoveryJustOpened)
         {
-            DecayRecoveryHeadroomLocked();
+            long now = Stopwatch.GetTimestamp();
+            double interval = Math.Max(0.02, _srttSeconds > 0 ? _srttSeconds * 0.5 : 0.05);
+            if (_lastRecoveryDecayTicks == 0
+                || Stopwatch.GetElapsedTime(_lastRecoveryDecayTicks, now).TotalSeconds >= interval)
+            {
+                DecayRecoveryHeadroomLocked();
+                _lastRecoveryDecayTicks = now;
+            }
         }
         _recoveryJustOpened = false;
         if (_minRttSeconds > 0 && _rateEstimate > 0)
@@ -480,6 +488,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
         if (_recoveryHeadroomBytes > _recoveryHeadroomPeak) _recoveryHeadroomPeak = _recoveryHeadroomBytes;
         if (!wasActive) _recoveryTriggerCount++;
         if (starvation) _creditStarvationCount++;
+        _lastRecoveryDecayTicks = Stopwatch.GetTimestamp();
         SetEffectiveWindowLocked(Math.Min(_effectiveWindowCap, _effectiveBaseWindow + _recoveryHeadroomBytes));
         return true;
     }

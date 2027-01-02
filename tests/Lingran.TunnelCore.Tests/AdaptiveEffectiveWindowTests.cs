@@ -171,6 +171,7 @@ public sealed class AdaptiveEffectiveWindowTests
         Assert.True(flow.EffectiveSendWindowBytes > flow.EffectiveBaseWindowBytes);
         Assert.Equal(0, flow.EffectiveWindowWithdrawCount);
 
+        await Task.Delay(60, timeout.Token);
         flow.OnWindowUpdate(4096);
         Assert.True(flow.EffectiveWindowWithdrawCount >= 1);
         Assert.Equal(flow.EffectiveBaseWindowBytes, flow.EffectiveSendWindowBytes);
@@ -212,6 +213,7 @@ public sealed class AdaptiveEffectiveWindowTests
         Assert.True(flow.EffectiveWindowRecoveryCount >= 1);
         Assert.True(flow.EffectiveSendWindowBytes > flow.EffectiveBaseWindowBytes);
 
+        await Task.Delay(100, timeout.Token);
         flow.OnWindowUpdate(4096);
         Assert.True(flow.EffectiveWindowWithdrawCount >= 1);
         Assert.Equal(flow.EffectiveBaseWindowBytes, flow.EffectiveSendWindowBytes);
