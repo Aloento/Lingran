@@ -39,9 +39,9 @@
 
 ### 3.1 W2/W3 Linux arm64 共享包
 
-- 文件：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-20270102-linux-arm64.tar.gz`
-- 大小：**232880552 bytes**；SHA-256：**891d2c0da052144b67cd6b0736b8da81582d9cc3fd2e3ea34487d8d49af67c87**
-- `MANIFEST.sha256`：**1708** 个文件条目（不含 manifest 自身），全部用本地 Python 逐文件复核通过；tar 条目 1729（含目录）。
+- 文件（重建后的 r2 包；旧包 `891d2c0d...` 已因未授权清理丢失并作废）：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-20270102-r2-linux-arm64.tar.gz`
+- 大小：**235896404 bytes**；SHA-256：**97a34055b23bee0544b9681fa8fdd73446d3c5afbb50b40ea0781966866b1f10**
+- `MANIFEST.sha256`：**1706** 个文件条目（不含 manifest 自身），重建后已用本地 Python 逐文件复核通过（1706/1706，0 mismatch）；tar 条目 1725（含目录），解包磁盘文件 1707（含 manifest）。
 - 包内目录：`candidate42/product/`、`cab62/product/`、`fairbench/`、`runners/`、`upstream/{tsubasa-v314.72,yamabiko-v314.72}/...`。
 - **不包含** Xray 二进制、HY 二进制或其他外部运行时二进制；`xray`/`hysteria-linux-arm64` 归档条目计数为 0。
 - 包在 Windows 上打 tar，保存的文件 mode 是 0666；A1 暂存时必须按 §4 执行 `chmod +x`（产品 CLI/ServerHost、Tsubasa/Yamabiko、fairbench 可执行文件），否则会 permission denied。
@@ -50,14 +50,14 @@
 
 | 路径 | SHA-256 |
 | --- | --- |
-| `fairbench/Lingran.FairBench.dll` | `6700f80c8408f395483170a4b196a18cee2a59f7b1a0129450621af59080a296` |
-| `fairbench/Lingran.StreamCore.dll` | `28a370323ccfb30db2670d8c0b8f25c5d6f26f0085807624c50b0a39283b1813` |
-| `candidate42/product/cli/lingran.dll` | `6488c45ae5cee2bcd320b5170500e5f8fc17d178026b0ddeea8e4a66d12215c6` |
-| `candidate42/product/server/Lingran.StreamCore.dll` | `a61a73ea3f695a6bed30fa8beed96ae172f7289edf71f3a3c49b84851fbdfc11` |
-| `candidate42/product/server/Lingran.ServerHost.dll` | `64641b88bd41612f1e04692c36a0d587bf48b03a5ac675f96e8c19ab73b53d6f` |
-| `cab62/product/cli/lingran.dll` | `d506a376d8e681b30fa5151bef85a154ddda06e210f48dbba17ae5c06ee8d5de` |
-| `cab62/product/server/Lingran.StreamCore.dll` | `d875fc934a3e915cf29a3bf40a216b680814681fdff2131deee22ace9097b3ff` |
-| `cab62/product/server/Lingran.ServerHost.dll` | `71d3cdc5d576ec0557d4601fdf838e96b8e45fb87831edf870ff027b09a1e8da` |
+| `fairbench/Lingran.FairBench.dll` | `de8595adcfe24d957644c44a2b58f2b6504303de9d2d179c186bbc3199dd89c2` |
+| `fairbench/Lingran.StreamCore.dll` | `926e39b4ca578e05bc45821139b548aa2e75a7c2b62b9c94f6d24d29462fcc2c` |
+| `candidate42/product/cli/lingran.dll` | `0a7ba80fc8bbbbc476d9eca732a8a557ca5a81309ee6fc552c7c3b34f3e39090` |
+| `candidate42/product/server/Lingran.StreamCore.dll` | `2a43d1d8997e01ef46da320555fcc2853c07b24b401451b0fe1574e7edcf00fd` |
+| `candidate42/product/server/Lingran.ServerHost.dll` | `c0d0ada975f9ce81a0581e20df74f970f4913532b91270d0c6dcf39b0b3e696d` |
+| `cab62/product/cli/lingran.dll` | `24f1029dbccdd3fa8a3e09e54f3dcb04df4e5831d0869cfca9e55259b1242fca` |
+| `cab62/product/server/Lingran.StreamCore.dll` | `7985abd39a1a0b5d95b63a3c61640f11a43611dcefa1a6caddb05154a66b6fa8` |
+| `cab62/product/server/Lingran.ServerHost.dll` | `362c1f34d796da35fe02182026a9fb5940a9ef15442d55f6eec5f78a0c39035f` |
 | `upstream/tsubasa-v314.72/linux-arm64/tsubasa-314.72-linux-arm64/tsubasa-tun` | `d152a1ef6a03a7a13586abdb8585fde0bfbbb346cb9e46aecf2c2a31abfc0543` |
 | `upstream/yamabiko-v314.72/linux-arm64/yamabiko-314.72-linux-arm64/yamabiko` | `14b10627dd8cdd8913a6aac0c664cff4047ec507a9db9785189a60ed152625c7` |
 
@@ -72,13 +72,15 @@
 | tsubasa_faketcp | `runners/tsubasa-yamabiko-full-stack.linux-arm64.faketcp.runner.json` | `245b80e152971eb68a51d80ba39ef827ce3b5a3e8d8260d2025aefbba1dcb7c9` |
 | xray | `runners/xray-vless-reality.linux-arm64.runner.json` | `078287ab8bbecb3ae4cbebe5fb930d7319359d54da38fa62d8e171a4b15db95e` |
 
+`runners/platform.runner.json` 使用与 W1 完全同字节的 product auto runner（runnerName `lingran-streamcore-v1-product-linux-arm64`，Linux 自动解析 platform TLS backend；SHA 9a2c... 未变）；W1 实测 runnerName 也是该值。
+
 `hy_multi` 的 runner 无 `bandwidth:` 块；HY 架构只有一个 UDP socket，`multiEndpoint=true` 仅放宽 shaper，W1 已实测实际 `clientEndpoints=1`。本包还保留 `hysteria2-v2.14.1-bbr-single.linux-arm64.runner.json` 作为可选拓扑对照，W2/W3 主矩阵不包含该额外臂。
 
 ### 3.3 包外二进制（A1 上校验后暂存）
 
 - **HY**：从 A1 共享 pinned cache 复制（不要修改源）：`/tmp/perf-fair-r5-final-20270101/benchroot/vendor/hysteria/hysteria-linux-arm64`，SHA-256 **01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18**，目的地 `$ROOT/tmp/fair/upstream/hysteria-linux-arm64`（HY runner 的 `exe` 名）。
 - **Xray 官方 v26.12.31（仅此文件）**：
-  - 本地来源：`C:/Codes/Lingran/tmp/xray-official-v26.12.31/extract/xray`，bytes **34406524**，SHA-256 **baa3c10832fd2c53b7a0c113c7130c3db373b7b1b9804bef9f82159cd9e76673**（本轮再次本地核对通过）；同目录有 `geoip.dat`、`geosite.dat`、`LICENSE`、`README.md`，zip SHA-256 `4ec39fc76592cc756f213157852600e2b973721367f84cae63015ddffa8b3b03`。
+  - 本地来源：lead 提供的官方文件 `C:/Codes/Lingran/tmp/xray-official-v26.12.31/extract/xray`（原件路径在未授权清理中丢失）；当前已核对的同字节副本为 `C:/Codes/Lingran/tmp/v1.0.0-run/reports/fasttcp-a1-20270102/pkg2-assets/upstream/linux-arm64/xray`，bytes **34406524**，SHA-256 **baa3c10832fd2c53b7a0c113c7130c3db373b7b1b9804bef9f82159cd9e76673**（本轮本地核对通过）。原官方目录还包含 `geoip.dat`、`geosite.dat`、`LICENSE`、`README.md`，zip SHA-256 `4ec39fc76592cc756f213157852600e2b973721367f84cae63015ddffa8b3b03`。
   - A1 目标：`$ROOT/tmp/xray-official/linux-arm64/xray`，对应 runner 的 `exe=linux-arm64/xray`、`--upstream-dir $ROOT/tmp/xray-official`。
   - **禁止**进入 git、禁止打进共享包；GO 后单独上传到自己的 root，远端先验证 size/hash 再移动到目标路径并 `chmod +x`。若 hash/size 不匹配，Xray 子窗记 **BLOCKED**，不要尝试旧 cache，也不要拿别的二进制替代来宣称 Xray 数据。
   - 旧 pinned cache `/tmp/perf-fair-r5-final-20270101/benchroot/vendor/xray/linux-arm64/xray` SHA-256 `8c93d7893cbd54510232fa30c3e0a53282b1b531bc949f077976f86ee473bd42` 是 v26.12.22，**禁止读取/复制/使用**。
@@ -95,15 +97,15 @@ mkdir -p "$ROOT/uploads" "$ROOT/out/matrix" "$ROOT/out/runs" "$ROOT/out/logs"
 { date -u; uname -a; nproc; free -m; df -BG /tmp; echo "ip_forward=$(cat /proc/sys/net/ipv4/ip_forward)"; ip netns list; ip -o link show | grep -E "lfair|lfh|lfn" || true; ip -4 rule show; ps -eo pid,user,args | grep -E "Lingran.FairBench|lingran|Lingran.ServerHost|tsubasa-tun|yamabiko|hysteria-linux-arm64|xray" | grep -v grep || true; } | tee "$ROOT/out/logs/pre-state.txt"
 ```
 
-上传到 `$ROOT/uploads/streamcore-gate-w23-20270102-linux-arm64.tar.gz` 和 `$ROOT/uploads/xray` 后，远端校验并解包（以下为 ubuntu 用户执行）：
+上传到 `$ROOT/uploads/streamcore-gate-w23-20270102-r2-linux-arm64.tar.gz` 和 `$ROOT/uploads/xray` 后，远端校验并解包（以下为 ubuntu 用户执行）：
 
 ```bash
 set -euo pipefail
 ROOT=/tmp/streamcore-gate-w23-<STAMP>
 cd "$ROOT"
-printf "%s  %s\n" 891d2c0da052144b67cd6b0736b8da81582d9cc3fd2e3ea34487d8d49af67c87 uploads/streamcore-gate-w23-20270102-linux-arm64.tar.gz | sha256sum -c -
+printf "%s  %s\n" 97a34055b23bee0544b9681fa8fdd73446d3c5afbb50b40ea0781966866b1f10 uploads/streamcore-gate-w23-20270102-r2-linux-arm64.tar.gz | sha256sum -c -
 printf "%s  %s\n" baa3c10832fd2c53b7a0c113c7130c3db373b7b1b9804bef9f82159cd9e76673 uploads/xray | sha256sum -c -
-tar -xzf uploads/streamcore-gate-w23-20270102-linux-arm64.tar.gz -C "$ROOT"
+tar -xzf uploads/streamcore-gate-w23-20270102-r2-linux-arm64.tar.gz -C "$ROOT"
 (cd "$ROOT" && sha256sum -c MANIFEST.sha256) > "$ROOT/out/logs/manifest-check.log"
 tail -n 3 "$ROOT/out/logs/manifest-check.log"
 mkdir -p "$ROOT/tmp/fair/upstream" "$ROOT/tmp/xray-official/linux-arm64"
@@ -122,7 +124,7 @@ chmod +x "$ROOT/tmp/fair/upstream/hysteria-linux-arm64"
 sha256sum "$ROOT/fairbench/Lingran.FairBench.dll" "$ROOT"/runners/*.runner.json "$ROOT/tmp/fair/upstream/hysteria-linux-arm64" "$ROOT/tmp/xray-official/linux-arm64/xray" | tee "$ROOT/out/logs/staged-sha256.txt"
 ```
 
-注意：`manifest-check.log` 应有 1708 行 OK；`staged-sha256.txt` 中的 runner/二进制值应与 §3 一致。解包后不要修改 FairBench DLL（评分必须保持同一版本）。
+注意：`manifest-check.log` 应有 1706 行 OK；`staged-sha256.txt` 中的 runner/二进制值应与 §3 一致。解包后不要修改 FairBench DLL（评分必须保持同一版本）。
 
 ## 5. 运行命令（GO 后在自己的 root 内执行）
 
@@ -341,7 +343,7 @@ POST=/tmp/streamcore-gate-w23-post-state-$(date -u +%H%M%SZ).txt
 
 ## 8. 本轮本地验证与未测边界
 
-- 本地已做：从已验证的 W1 Linux arm64 包提取 candidate42/cab62/fairbench；加入仓库当前 runner JSON；仅从 `fasttcp-a1-assets-v2.tar.gz` 提取 `tsubasa-v314.72` 与 `yamabiko-v314.72` 两个二进制（不取该 assets tar 内的 xray）；生成 LF manifest 并逐文件校验 **1708/1708**；最终 tar 内 xray/HY 二进制计数为 0；官方 Xray 本地文件 size/hash 复核通过；recipe JSON 通过语法校验。
+- 本地已做（重建后 r2）：未授权清理后，根据保留的提交对象重新发布：candidate42 来自 `42e16792805eb41afc72703cac564c73423de251`，cab62 来自 `cab62dd791a598b4128017c6e07108576e99c2e6`，均为 `dotnet publish -c Release -r linux-arm64 --self-contained true -p:NuGetAudit=false -p:PublishReadyToRun=false` 的 CLI+ServerHost；FairBench 来自恢复后的分支提交 `1b92d272`（framework-dependent linux-arm64 publish）。Tsubasa/Yamabiko 仅从保留的 `pkg2-assets/upstream` 复制两个已核对二进制（该目录虽含官方 Xray，但未复制进包；最终 tar 内 xray/HY 二进制计数 0）。生成 LF manifest 并逐文件校验 **1706/1706**；归档条目 1725；官方 Xray 副本 size/hash 复核通过；recipe JSON 通过解析；runbook 的 9 个 bash 代码块通过 `bash -n`。产品与 FairBench DLL 的 SHA-256 因清理后重新发布而不同于 W1 记录（commit 源码与功能未变，文件大小一致），本文件 §3.1 已改为 r2 实测值，W1 原始结果不改写。
 - 本地未做/不能做：W2/W3 的任何 A1 运行；Xray REALITY routed 冒烟；Tsubasa/T1 在最终包上的新运行；Linux netns/iptables/nft 运行时（本机 Windows）。本文件命令通过 `bash -n` 静态语法检查，但未在 A1 执行；窗口时间为外推/估计，不是 A1 实测。
 - Xray 的实际 REALITY 吞吐与路由行为、T1/Tsubasa 高丢包正式结果均待 lead GO 后获取；W1 收尾窗口只验证了 routed netem 的非 Xray 路径，不等于 Xray 已通过。
 - 本地与归档原始结果保持在共享报告目录，不提交 A1 原始 JSON（除非 lead 要求）；提交仓库仅包含 C#/JSON/文档，无外部二进制、无真实 IP/密钥/token。

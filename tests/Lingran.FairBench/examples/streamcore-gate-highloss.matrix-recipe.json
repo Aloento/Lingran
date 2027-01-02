@@ -2,15 +2,16 @@
   "kind": "lingran-fair-matrix-recipe",
   "version": 1,
   "status": "documentation manifest only; FairBench does not execute this file. A1 execution awaits lead GO; no A1 login during preparation.",
-  "updatedUtc": "2027-01-02T11:59:00Z",
+  "updatedUtc": "2027-01-02T12:18:00Z",
   "scope": "W2 (20 ms RTT) and W3 (120 ms RTT) formal high-loss 3-rep matrices: UDP-shaper StreamCore candidate42/cab62/HY fair-BBR over iid 10/15/20% and GE 5%/burst4; kernel tc-netem controls T1, Tsubasa full-stack UDP/fakeTCP over iid 10/15/20%; Xray VLESS/REALITY routed-veth-nat over iid 10/15/20% using only lead's official v26.12.31 binary.",
   "runbook": "docs/zh-CN/streamcore-gate-highloss-runbook-2027-01-02.md",
   "package": {
-    "filename": "streamcore-gate-w23-20270102-linux-arm64.tar.gz",
-    "tarBytes": 232880552,
-    "tarSha256": "891d2c0da052144b67cd6b0736b8da81582d9cc3fd2e3ea34487d8d49af67c87",
-    "manifestEntries": 1708,
-    "archiveEntries": 1729,
+    "filename": "streamcore-gate-w23-20270102-r2-linux-arm64.tar.gz",
+    "tarBytes": 235896404,
+    "tarSha256": "97a34055b23bee0544b9681fa8fdd73446d3c5afbb50b40ea0781966866b1f10",
+    "manifestEntries": 1706,
+    "archiveEntries": 1725,
+    "rebuildNote": "r2 rebuilt after unauthorized cleanup deleted original worktree, branch refs and tar. Old 891d2c0d... is invalid. candidate42/cab62 republished from the same source commits; FairBench republished from restored branch 1b92d272; DLL hashes differ from W1 due clean rebuild; runner bytes match W1.",
     "excludedBinaries": [
       "xray (upload official file separately at GO after SHA verify)",
       "hysteria-linux-arm64 (copy pinned A1 cache at GO after SHA verify)"
@@ -27,7 +28,9 @@
   },
   "officialXray": {
     "rule": "ONLY use lead's official v26.12.31 file; never read/copy old pinned caches; not committed, not included in package tar; upload separately at GO and verify remote SHA-256 before any Xray run.",
-    "localFile": "C:/Codes/Lingran/tmp/xray-official-v26.12.31/extract/xray",
+    "localFile": "C:/Codes/Lingran/tmp/v1.0.0-run/reports/fasttcp-a1-20270102/pkg2-assets/upstream/linux-arm64/xray",
+    "originalLocalPath": "C:/Codes/Lingran/tmp/xray-official-v26.12.31/extract/xray (lost in unauthorized cleanup)",
+    "note": "localFile is the verified byte-identical official copy; verify remote SHA-256 baa3c108... after separate upload before any Xray run",
     "remoteTarget": "$ROOT/tmp/xray-official/linux-arm64/xray",
     "bytes": 34406524,
     "sha256": "baa3c10832fd2c53b7a0c113c7130c3db373b7b1b9804bef9f82159cd9e76673",
@@ -52,14 +55,15 @@
       "includedInPackage": true,
       "tsubasaTunSha256": "d152a1ef6a03a7a13586abdb8585fde0bfbbb346cb9e46aecf2c2a31abfc0543",
       "yamabikoSha256": "14b10627dd8cdd8913a6aac0c664cff4047ec507a9db9785189a60ed152625c7",
-      "source": "shared local ignored fasttcp-a1-assets-v2.tar.gz (extracted only tsubasa-v314.72/yamabiko-v314.72; no xray copied)"
+      "source": "surviving reports/fasttcp-a1-20270102/pkg2-assets/upstream (copied only tsubasa-v314.72/yamabiko-v314.72; no xray copied into package)"
     }
   },
   "runners": {
     "platform": {
       "path": "runners/platform.runner.json",
       "sha256": "9a2c07a9f9a7c007ae5b203d91527596aae36ab949b796cf9f4a0763cc970f70",
-      "multiEndpoint": true
+      "multiEndpoint": true,
+      "note": "Exact auto product runner bytes used by W1 (runnerName lingran-streamcore-v1-product-linux-arm64; Linux auto platform TLS backend); SHA unchanged 9a2c...; W2/W3 use this same runner."
     },
     "hy_multi": {
       "path": "runners/hysteria2-v2.14.1-bbr.linux-arm64.runner.json",
