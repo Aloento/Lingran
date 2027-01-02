@@ -1,3 +1,4 @@
+// privacy-scan: allow-file ip.cgnat reason="Documentation-range CGNAT fixture proving bypassLan excludes 100.64.0.0/10 from capture; no network probing or real hosts."
 using System.Net;
 using System.Text;
 using System.Threading.Channels;
@@ -118,7 +119,7 @@ public sealed class ProxyTunHostTests
         var backend = new ProxyRecordingBackend();
         var device = new ProxyFakeDevice("ts-proxy-test");
         var harness = new ProxyFlowHarness();
-        ProxyTunHostOptions options = Options(backend, device, harness, capture: CaptureConfiguration.FullTunnel);
+        ProxyTunHostOptions options = Options(backend, device, harness, capture: CaptureConfiguration.FullTunnel) with { BypassLan = false };
         await using var host = new ProxyTunHost(options);
 
         await host.StartAsync();
@@ -161,7 +162,7 @@ public sealed class ProxyTunHostTests
         Assert.Null(plan.Interface.IPv6Address);
         Assert.All(plan.CaptureRoutes, static route => Assert.True(route.Prefix.IsIPv4));
         Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("8.8.8.8")));
-        Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("10.1.2.3")));
+        Assert.False(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("10.1.2.3")));
         Assert.False(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("198.51.100.10")));
         Assert.False(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("2001:4860:4860::8888")));
 
@@ -182,6 +183,70 @@ public sealed class ProxyTunHostTests
         Assert.True(options.EnableIpv6);
         Assert.Equal(1400, options.Mtu);
         Assert.Equal(IPAddress.Parse("10.77.0.1"), options.IPv4Address);
+        Assert.True(options.BypassLan);
+    }
+
+    [Fact]
+    public async Task Full_tunnel_bypasses_lan_by_default_and_relay_stays_protected()
+    {
+        var backend = new ProxyRecordingBackend();
+        var device = new ProxyFakeDevice("ts-proxy-test");
+        var harness = new ProxyFlowHarness();
+        ProxyTunHostOptions options = Options(backend, device, harness, capture: CaptureConfiguration.FullTunnel);
+        await using var host = new ProxyTunHost(options);
+
+        await host.StartAsync();
+
+        PlatformTunPlan plan = Assert.Single(backend.Plans);
+        Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("8.8.8.8")));
+        Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("2001:4860:4860::8888")));
+        foreach (string privateAddress in new[] { "10.1.2.3", "172.16.4.5", "192.168.1.20", "100.64.1.1", "fd00::99", "169.254.1.1", "224.0.0.1", "fe80::1", "ff02::1" })
+            Assert.False(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse(privateAddress)), privateAddress);
+        Assert.False(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("198.51.100.10")));
+        string[] bypass = plan.BypassRoutes.Select(static route => route.Prefix.ToString()).ToArray();
+        Assert.Contains("198.51.100.10/32", bypass);
+        Assert.Contains("169.254.0.0/16", bypass);
+        Assert.Contains("224.0.0.0/4", bypass);
+        Assert.Contains("fe80::/10", bypass);
+        Assert.Contains("ff00::/8", bypass);
+        Assert.Contains(plan.CaptureRoutes, static route => route.Prefix.IsIPv4);
+        await host.StopAsync();
+        Assert.Empty(backend.State);
+    }
+
+    [Fact]
+    public async Task Split_tunnel_with_only_private_routes_fails_closed_when_lan_is_bypassed()
+    {
+        var backend = new ProxyRecordingBackend();
+        var device = new ProxyFakeDevice("ts-proxy-test");
+        var harness = new ProxyFlowHarness();
+        ProxyTunHostOptions options = Options(backend, device, harness,
+            capture: CaptureConfiguration.Split(IpPrefix.Parse("10.0.0.0/8"), IpPrefix.Parse("192.168.0.0/16")));
+        await using var host = new ProxyTunHost(options);
+
+        ProxyTunHostException error = await Assert.ThrowsAsync<ProxyTunHostException>(() => host.StartAsync());
+        Assert.Equal("tun.no_effective_capture", error.Code);
+        Assert.Empty(backend.Plans);
+        Assert.Empty(backend.State);
+    }
+
+    [Fact]
+    public async Task Split_tunnel_can_opt_private_routes_in_explicitly()
+    {
+        var backend = new ProxyRecordingBackend();
+        var device = new ProxyFakeDevice("ts-proxy-test");
+        var harness = new ProxyFlowHarness();
+        ProxyTunHostOptions options = Options(backend, device, harness,
+            capture: CaptureConfiguration.Split(IpPrefix.Parse("10.0.0.0/8"), IpPrefix.Parse("203.0.113.0/24"))) with { BypassLan = false };
+        await using var host = new ProxyTunHost(options);
+
+        await host.StartAsync();
+
+        PlatformTunPlan plan = Assert.Single(backend.Plans);
+        Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("10.1.2.3")));
+        Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("203.0.113.9")));
+        await host.StopAsync();
+        Assert.Empty(backend.State);
     }
 
     [Fact]

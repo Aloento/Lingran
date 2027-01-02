@@ -171,6 +171,8 @@ internal static class DesktopRuntimeConfigLoader
             TunMode = config.Tun.Mode,
             TunIncludeIpv6 = config.Tun.IncludeIpv6,
             TunRoutes = config.Tun.Routes.ToArray(),
+            TunBypassLan = config.Tun.BypassLan,
+            TunMtu = config.Tun.Mtu,
         };
         IReadOnlyList<DesktopRuntimeDiagnostic> systemDnsWarnings = DesktopSystemDns.ValidateForLoad(config.Dns, frozen);
         IReadOnlyList<DesktopRuntimeDiagnostic> warnings = built.Warnings.Count == 0

@@ -15,7 +15,9 @@ internal sealed record CliTunPlan(
     string? WintunDllPath,
     CaptureConfiguration Capture,
     bool IncludeIpv6,
-    TunMode Mode);
+    TunMode Mode,
+    bool BypassLan = true,
+    int Mtu = ConfigDefaults.TunMtu);
 
 /// <summary>Test seam for composing the configured client host and the TUN host.</summary>
 internal sealed class CliTunRuntime
@@ -140,7 +142,7 @@ internal static class CliTun
         if (diagnostics.Count != 0 || capture is null)
             return new CliTunPreparation(null, diagnostics);
         return new CliTunPreparation(
-            new CliTunPlan(interfaceName, options.TunCreate, stateDirectory!, options.TunWintunDllPath, capture, config.IncludeIpv6, config.Mode),
+            new CliTunPlan(interfaceName, options.TunCreate, stateDirectory!, options.TunWintunDllPath, capture, config.IncludeIpv6, config.Mode, config.BypassLan, config.Mtu),
             []);
     }
 
@@ -193,7 +195,8 @@ internal static class CliTun
     {
         string ipv6 = plan.IncludeIpv6 ? "enabled" : "disabled";
         string icmp6 = plan.IncludeIpv6 ? "ICMPv6 echo" : "ICMPv6 echo inactive";
-        return $"tun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, {icmp6}; mode={ModeName(plan.Mode)}; IPv6={ipv6}; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback";
+        string lan = plan.BypassLan ? "LAN-bypass (RFC1918/CGNAT/ULA excluded)" : "LAN capture opted in";
+        return $"tun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, {icmp6}; mode={ModeName(plan.Mode)}; IPv6={ipv6}; mtu={plan.Mtu}; {lan}; all captured flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback";
     }
 
     internal static bool IsValidStateDirectory(string? directory)

@@ -1622,6 +1622,8 @@ public static class ConfigValidator
             return;
         }
 
+        ValidateBoundedInt(tun.Mtu, ConfigLimits.MinTunMtu, ConfigLimits.MaxTunMtu, "$.tun.mtu", bag);
+
         var count = Count(tun.Routes);
         if (tun.Mode == TunMode.Disabled)
         {

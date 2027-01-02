@@ -176,6 +176,26 @@ public sealed class CliTunTests
         Assert.Equal(CliTun.DefaultStateDirectory(), full.Plan.StateDirectory);
         Assert.True(CliTun.IsValidStateDirectory(full.Plan.StateDirectory));
         Assert.Equal("full", full.Plan.Capture.Mode == Lingran.SplitTun.Routing.CaptureMode.FullTunnel ? "full" : "unexpected");
+        Assert.True(full.Plan.BypassLan);
+        Assert.Equal(1400, full.Plan.Mtu);
+
+        JsonObject lanOptInDocument = CliTestConfig.SingleNode();
+        lanOptInDocument["tun"] = new JsonObject
+        {
+            ["mode"] = "full",
+            ["includeIpv6"] = false,
+            ["bypassLan"] = false,
+            ["mtu"] = 1300,
+        };
+        CliTunPreparation lanOptIn = CliTun.Prepare(RunOptions(adapter: null, stateDirectory: null), Load(lanOptInDocument, allowTun: true), windows: true);
+        Assert.True(lanOptIn.IsValid, Describe(lanOptIn));
+        Assert.False(lanOptIn.Plan!.BypassLan);
+        Assert.Equal(1300, lanOptIn.Plan.Mtu);
+        string tunLine = CliTun.DataPlaneLine(lanOptIn.Plan);
+        Assert.Contains("mtu=1300", tunLine);
+        Assert.Contains("LAN capture opted in", tunLine);
+        Assert.Contains("mtu=1400", CliTun.DataPlaneLine(full.Plan));
+        Assert.Contains("LAN-bypass", CliTun.DataPlaneLine(full.Plan));
 
         CliTunPreparation unix = CliTun.Prepare(RunOptions(adapter: null, stateDirectory: stateDirectory), splitConfig, windows: false);
         Assert.True(unix.IsValid, Describe(unix));
@@ -263,8 +283,8 @@ public sealed class CliTunTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("", result.StandardError);
         Assert.Contains("check-config: accepted", result.StandardOutput);
-        Assert.Contains($"tun: configured mode=split adapter={(OperatingSystem.IsWindows() ? CliTun.DefaultAdapterName : "platform-default")} capture=2 route(s) IPv6=enabled state-dir={defaultStateDirectory}", result.StandardOutput);
-        Assert.Contains("tun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback", result.StandardOutput);
+        Assert.Contains($"tun: configured mode=split adapter={(OperatingSystem.IsWindows() ? CliTun.DefaultAdapterName : "platform-default")} capture=2 route(s) IPv6=enabled mtu=1400 bypass-lan=true state-dir={defaultStateDirectory}", result.StandardOutput);
+        Assert.Contains("tun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; mtu=1400; LAN-bypass (RFC1918/CGNAT/ULA excluded); all captured flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback", result.StandardOutput);
         Assert.Equal(existedBefore, Directory.Exists(defaultStateDirectory));
     }
 
@@ -339,8 +359,8 @@ public sealed class CliTunTests
             string expectedAdapter = OperatingSystem.IsWindows() ? CliTun.DefaultAdapterName : "platform-default";
             Assert.Contains($"tun: starting adapter={expectedAdapter} mode=split adapter-mode=open-existing IPv6=enabled", result.StandardOutput);
             Assert.Contains("tun: ready adapter=ts-tun-test mtu=1400", result.StandardOutput);
-            Assert.Contains("mode=split IPv6=enabled transaction=", result.StandardOutput);
-            Assert.Contains("tun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback", result.StandardOutput);
+            Assert.Contains("mode=split IPv6=enabled bypass-lan=true transaction=", result.StandardOutput);
+            Assert.Contains("tun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; mtu=1400; LAN-bypass (RFC1918/CGNAT/ULA excluded); all captured flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback", result.StandardOutput);
             Assert.Contains("run: stopping", result.StandardOutput);
             Assert.Contains("run: stopped", result.StandardOutput);
 

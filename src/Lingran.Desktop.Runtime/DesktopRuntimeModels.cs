@@ -137,6 +137,10 @@ public sealed record DesktopRuntimeConfigSummary
     public TunMode TunMode { get; init; } = TunMode.Disabled;
     public bool TunIncludeIpv6 { get; init; }
     public IReadOnlyList<string> TunRoutes { get; init; } = [];
+    /// <summary>tun.bypassLan from the validated configuration (default true).</summary>
+    public bool TunBypassLan { get; init; } = true;
+    /// <summary>tun.mtu from the validated configuration (default 1400, 1280..1500).</summary>
+    public int TunMtu { get; init; } = ConfigDefaults.TunMtu;
 
     public override string ToString() => "nodes=" + NodeCount.ToString(CultureInfo.InvariantCulture)
         + " pools=" + PoolCount.ToString(CultureInfo.InvariantCulture)
@@ -387,9 +391,19 @@ public sealed record DesktopRuntimeTun
     public bool Active { get; init; }
     public string Mode { get; init; } = "disabled";
     public bool IncludeIpv6 { get; init; }
+    /// <summary>Configured TUN interface MTU (default 1400).</summary>
+    public int Mtu { get; init; } = ConfigDefaults.TunMtu;
+    /// <summary>When true, private LAN ranges (RFC1918/CGNAT/ULA) are excluded from TUN capture.</summary>
+    public bool BypassLan { get; init; } = true;
     public bool Tcp { get; init; }
     public bool Udp { get; init; }
     public bool Icmp { get; init; }
+    /// <summary>Effective capture routes actually installed by the running TUN host.</summary>
+    public IReadOnlyList<string> CaptureRoutes { get; init; } = [];
+    /// <summary>Effective bypass routes actually installed by the running TUN host.</summary>
+    public IReadOnlyList<string> BypassRoutes { get; init; } = [];
+    /// <summary>True when the TUN host intercepts UDP/53 and TCP/53 into the in-process DNS engine.</summary>
+    public bool DnsInterceptActive { get; init; }
     public string? InterfaceName { get; init; }
     public string? State { get; init; }
     public string? Message { get; init; }

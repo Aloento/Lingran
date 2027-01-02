@@ -198,9 +198,11 @@ internal static class DesktopTunRuntime
         return new ProxyTunHostOptions
         {
             InterfaceName = options.TunInterface,
+            Mtu = tun.Mtu,
             EnableIpv6 = tun.IncludeIpv6,
             Capture = capture,
             RelayEndpoints = relays,
+            BypassLan = tun.BypassLan,
             StateDirectory = ResolveStateDirectory(options),
             AdapterMode = OperatingSystem.IsWindows() ? WindowsTunAdapterMode.Create : WindowsTunAdapterMode.OpenExisting,
         };
@@ -346,10 +348,14 @@ internal sealed class DesktopTunSession
                 Active = true,
                 Mode = mode,
                 IncludeIpv6 = tun.IncludeIpv6,
+                Mtu = tun.Mtu,
+                BypassLan = tun.BypassLan,
                 Tcp = true,
                 Udp = true,
                 Icmp = true,
                 InterfaceName = status.InterfaceName,
+                CaptureRoutes = status.CaptureRoutes.Select(static route => route.ToString()).ToArray(),
+                BypassRoutes = status.BypassRoutes.Select(static route => route.ToString()).ToArray(),
                 State = "running",
                 ErrorCode = status.LastErrorCode,
             };
@@ -384,6 +390,8 @@ internal sealed class DesktopTunSession
             Active = false,
             Mode = mode,
             IncludeIpv6 = tun.IncludeIpv6,
+            Mtu = tun.Mtu,
+            BypassLan = tun.BypassLan,
             Tcp = true,
             Udp = true,
             Icmp = true,
@@ -407,6 +415,10 @@ internal sealed class DesktopTunSession
 
         string mode = _status?.Mode ?? "split";
         bool includeIpv6 = _status?.IncludeIpv6 ?? false;
+        int mtu = _status?.Mtu ?? ConfigDefaults.TunMtu;
+        bool bypassLan = _status?.BypassLan ?? true;
+        IReadOnlyList<string> captureRoutes = _status?.CaptureRoutes ?? [];
+        IReadOnlyList<string> bypassRoutes = _status?.BypassRoutes ?? [];
         string? interfaceName = _status?.InterfaceName;
         string? code = null;
         string? message = null;
@@ -456,10 +468,14 @@ internal sealed class DesktopTunSession
             Active = false,
             Mode = mode,
             IncludeIpv6 = includeIpv6,
+            Mtu = mtu,
+            BypassLan = bypassLan,
             Tcp = true,
             Udp = true,
             Icmp = true,
             InterfaceName = interfaceName,
+            CaptureRoutes = captureRoutes,
+            BypassRoutes = bypassRoutes,
             State = code is null ? "stopped" : "faulted",
             Message = message,
             ErrorCode = code,

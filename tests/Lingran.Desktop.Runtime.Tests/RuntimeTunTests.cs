@@ -96,6 +96,30 @@ public sealed class RuntimeTunTests
         Assert.Equal(TunMode.Split, split.Config!.Summary.TunMode);
         Assert.True(split.Config.Summary.TunIncludeIpv6);
         Assert.Equal(["10.0.0.0/8", "2001:db8::/32"], split.Config.Summary.TunRoutes);
+        Assert.True(defaults.Config.Summary.TunBypassLan);
+        Assert.Equal(1400, defaults.Config.Summary.TunMtu);
+        Assert.True(full.Config.Summary.TunBypassLan);
+        Assert.Equal(1400, full.Config.Summary.TunMtu);
+    }
+
+    [Fact]
+    public async Task Tun_bypass_lan_and_mtu_map_into_summary_and_host_options()
+    {
+        JsonObject tun = FullTun();
+        tun["bypassLan"] = false;
+        tun["mtu"] = 1300;
+        DesktopConfigLoadResult loaded = await LoadAsync(WithTun(tun));
+        Assert.True(loaded.IsValid, string.Join(Environment.NewLine, loaded.Diagnostics));
+        Assert.False(loaded.Config!.Summary.TunBypassLan);
+        Assert.Equal(1300, loaded.Config.Summary.TunMtu);
+        ProxyTunHostOptions options = DesktopTunRuntime.BuildOptions(loaded.Config.Config.Tun, loaded.Config.Options, Relays("198.51.100.10"));
+        Assert.False(options.BypassLan);
+        Assert.Equal(1300, options.Mtu);
+
+        DesktopConfigLoadResult defaults = await LoadAsync(WithTun(FullTun()));
+        ProxyTunHostOptions defaultOptions = DesktopTunRuntime.BuildOptions(defaults.Config!.Config.Tun, defaults.Config.Options, Relays("198.51.100.10"));
+        Assert.True(defaultOptions.BypassLan);
+        Assert.Equal(1400, defaultOptions.Mtu);
     }
 
     [Fact]

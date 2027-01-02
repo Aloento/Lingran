@@ -609,7 +609,12 @@ public sealed class ProxyTunHost : IAsyncDisposable
         IReadOnlyList<IpPrefix> captureIntent = capture.Mode is CaptureMode.Default or CaptureMode.FullTunnel
             ? (_options.EnableIpv6 ? [IpPrefix.IPv4All, IpPrefix.IPv6All] : [IpPrefix.IPv4All])
             : capture.IncludedRoutes ?? [];
-        var privateOptIns = IpPrefixMath.Intersect(captureIntent, PrivateCaptureRanges);
+        // BypassLan (default): private LAN ranges are never opted in, so full mode leaves them on the
+        // physical network and split routes covering them collapse to bypasses. Setting it false keeps
+        // the explicit remote-private opt-in while mandatory never-proxy protections still win.
+        IReadOnlyList<IpPrefix> privateOptIns = _options.BypassLan
+            ? []
+            : IpPrefixMath.Intersect(captureIntent, PrivateCaptureRanges);
         ProtectionPolicy protections = ProtectionPolicy.Create(
             remotePrivateOptIns: privateOptIns,
             relayEndpoints: relayEndpoints,

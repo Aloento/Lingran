@@ -221,6 +221,8 @@ With the default three-tier chain, if the admission key or raw device is unavail
 A `tun` section configures cross-platform TUN capture. There is no separate legacy raw-IP host: CLI, Desktop, Android and iOS all use the same TUN pipeline and the same three-carrier ClientHost composition.
 
 - `mode`: `disabled` (default; no `routes` and `includeIpv6` must be false), `split` (1–128 canonical unique CIDR `routes`), or `full` (no custom `routes`; captures all IPv4 and, when `includeIpv6` is true, IPv6). For an enabled `tun` section, `includeIpv6` defaults to `true`; IPv6 routes require it.
+- `bypassLan`: boolean, default `true`. Private LAN ranges (RFC1918 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, CGNAT `100.64.0.0/10`, IPv6 ULA `fc00::/7`) stay outside capture in full and split mode; loopback, link-local, multicast, broadcast, local hosts and relay endpoints are always excluded. `false` is the explicit opt-in for the previous remote-private capture behaviour. A split configuration whose only routes are private fails closed with `tun.no_effective_capture`.
+- `mtu`: integer `1280`–`1500`, default `1400`; applied to the TUN adapter and used as the packet boundary.
 - **CLI:** setting `mode` to `split` or `full` enters the TUN path automatically on `run` and does not require a separate opt-in flag. `check-config` validates the TUN configuration without opening a device, creating the state directory, changing routes or elevating. `run` still requires `--trust-root` and at least one connected direct relay endpoint (`cli.tun_relay_unavailable` otherwise). `--tun-state-dir` is optional on every platform and defaults to LocalApplicationData/Lingran/tun with a temporary fallback; `--tun-adapter` (default `Lingran`), `--tun-create` and `--tun-wintun-dll` are Windows-only optional controls, and Linux/macOS select the platform TUN device automatically. TUN rejects `systemProxy.enabled`, custom DNS, `--rule-set-store` and `--system-dns`; DNS sent to UDP/53 is ordinary tunneled UDP payload.
 - **Desktop, Android and iOS:** Desktop edits and runs the same full/split TUN path. Android and iOS load the standard client JSON from app-private storage or the iOS App Group and run a full-tunnel VPN over ProxyTunClient; both reject `tun.mode: split` with `mobile.config.tun_split_unsupported`.
 
@@ -228,11 +230,13 @@ A `tun` section configures cross-platform TUN capture. There is no separate lega
 "tun": {
   "mode": "split",
   "includeIpv6": false,
-  "routes": ["203.0.113.0/24"]
+  "routes": ["203.0.113.0/24"],
+  "bypassLan": true,
+  "mtu": 1400
 }
 ```
 
-In full mode all IPv4 is captured and IPv6 is captured whenever `includeIpv6` is true; split mode captures only the listed CIDRs. Protected destinations stay bypassed, resolved relay endpoints are protected, and a capture route that covers a private range is an explicit opt-in for that range. TCP, UDP and ICMPv4/ICMPv6 echo captured by TUN are dispatched through `ClientHost` with the same policy, fresh health and selected carrier as proxy flows; there is no direct fallback. See [TUN and VPN](tun.md) for the shared data path, platform permissions, journals and validation status.
+In full mode all public IPv4 is captured and public IPv6 is captured whenever `includeIpv6` is true; split mode captures only the listed CIDRs. With the default `bypassLan: true`, private LAN ranges, link-local and multicast traffic stay on the physical network; setting `bypassLan: false` explicitly opts RFC1918, CGNAT and IPv6 ULA ranges back into capture. Protected destinations stay bypassed and resolved relay endpoints are protected. TCP, UDP and ICMPv4/ICMPv6 echo captured by TUN are dispatched through `ClientHost` with the same policy, fresh health and selected carrier as proxy flows; there is no direct fallback. See [TUN and VPN](tun.md) for the shared data path, platform permissions, journals and validation status.
 
 ## System proxy
 

@@ -45,6 +45,9 @@ public static class ConfigDefaults
 
     /// <summary>Offset added to the StreamCore/TLS-TCP service port for the default dedicated FastTCP raw listener port.</summary>
     public const int FastTcpRawDefaultPortOffset = 1;
+
+    /// <summary>Default TUN interface MTU (leaves headroom for native FastTCP datagram encapsulation).</summary>
+    public const int TunMtu = 1400;
 }
 
 /// <summary>
@@ -73,6 +76,8 @@ public static class ConfigLimits
     public const int MaxDnsUpstreams = 8;
     public const int MaxFakeIpPrefixes = 8;
     public const int MaxTunRoutes = 128;
+    public const int MinTunMtu = 1280;
+    public const int MaxTunMtu = 1500;
     public const int MaxAllowedSources = 32;
     public const int MaxExitAllowRules = 32;
     public const int MaxExitAllowPorts = 64;

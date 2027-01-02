@@ -815,6 +815,8 @@ internal static class ConfigJsonWriter
         });
         writer.WriteBoolean("includeIpv6", tun.IncludeIpv6);
         WriteStringArray(writer, "routes", tun.Routes);
+        writer.WriteBoolean("bypassLan", tun.BypassLan);
+        writer.WriteNumber("mtu", tun.Mtu);
         writer.WriteEndObject();
     }
 
