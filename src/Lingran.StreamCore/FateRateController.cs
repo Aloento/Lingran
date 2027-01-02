@@ -82,6 +82,11 @@ internal sealed class FateRateController : IRateController
     private long _lossIgnoreUntilUs;
     private double _bestDeliveredBps;
     private const int HistoryCapacity = 512;
+    private const double ColdStartBoostTargetBps = 100_000_000.0;
+    private const long ColdStartBoostMaxRttUs = 60_000L;
+    private const double ColdStartBoostMinDeliveryRatio = 0.90;
+    private const double ColdStartBoostMaxLoss = 0.02;
+    private bool _coldStartBoostUsed;
     private readonly long[] _historyTimes = new long[HistoryCapacity];
     private readonly uint[] _historyPackets = new uint[HistoryCapacity];
     private int _historyHead;
@@ -466,6 +471,44 @@ internal sealed class FateRateController : IRateController
                 {
                     LastTransitionReason = "drain-saturation";
                     EnterDrain(_drainMinRounds, _drainMaxRounds);
+                    break;
+                }
+                // A low-RTT, low-loss path that delivered the initial probe at close to its pacing can safely try
+                // the 100 Mbps cold-start target. High-RTT paths, lossy paths, and links already showing RTT
+                // inflation keep the conservative 50 Mbps Startup and its bounded growth.
+                if (!_coldStartBoostUsed
+                    && !IsRttInflated()
+                    && _srttUs > 0 && _srttUs <= ColdStartBoostMaxRttUs
+                    && _latestRttUs > 0 && _latestRttUs <= ColdStartBoostMaxRttUs
+                    && startupReference >= PacingRateBps * ColdStartBoostMinDeliveryRatio
+                    && HighLoss <= ColdStartBoostMaxLoss
+                    && PacingRateBps < ColdStartBoostTargetBps)
+                {
+                    _coldStartBoostUsed = true;
+                    _startupPreviousReferenceBps = startupReference;
+                    PacingRateBps = ColdStartBoostTargetBps;
+                    _startupPhaseStartUs = nowUs;
+                    _startupFreshDeliveredMaxBps = 0;
+                    _startupHoldUntilUs = nowUs + Math.Max(_roundUs, (long)(_srttUs * 1.10) + 10_000);
+                    LastTransitionReason = "startup-cold-boost";
+                    break;
+                }
+                if (_coldStartBoostUsed && PacingRateBps >= ColdStartBoostTargetBps)
+                {
+                    if (startupSaturationReference >= PacingRateBps * _startupSaturationRatio)
+                    {
+                        State = RateControlState.Cruise;
+                        LastTransitionReason = "cruise-cold-boost";
+                        _stateRounds = 0;
+                        _cruiseRoundsSinceProbe = 0;
+                        _rttCongestedRounds = 0;
+                        PacingRateBps = CruiseRateBps();
+                    }
+                    else
+                    {
+                        LastTransitionReason = "drain-startup-boost-saturation";
+                        EnterDrain(_drainMinRounds, _drainMaxRounds);
+                    }
                     break;
                 }
                 // On a high-RTT path the fresh-delivery interval is hundreds of ms. Letting Startup jump from

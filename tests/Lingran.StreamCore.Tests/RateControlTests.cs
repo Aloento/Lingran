@@ -365,6 +365,43 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void Fate_LowRttConfirmedColdBoostEntersCruiseWithoutOvershoot()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; double maxPace = 0; bool sawBoost = false; bool sawBoostCruise = false;
+        for (int i = 0; i < 120; i++)
+        {
+            FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+            sawBoost |= c.LastTransitionReason == "startup-cold-boost";
+            sawBoostCruise |= c.LastTransitionReason == "cruise-cold-boost";
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        Assert.True(sawBoost, "20 ms / 100 Mbps delivery did not confirm the cold-start boost");
+        Assert.True(sawBoostCruise, "boosted Startup did not hand over to Cruise at the confirmed rate");
+        Assert.InRange(maxPace, 99e6, 115e6);
+        Assert.NotEqual(RateControlState.Startup, c.State);
+        Assert.True(c.PacingRateBps >= 85e6, $"pacing collapsed after cold boost: {c.PacingRateBps / 1e6:F1} Mbps");
+    }
+
+    [Fact]
+    public void Fate_HighRttNeverUsesColdBoost()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; bool sawBoost = false;
+        for (int i = 0; i < 240; i++)
+        {
+            FeedFateStep(c, ref now, ref packets, 100e6, 120_000);
+            sawBoost |= c.LastTransitionReason is "startup-cold-boost" or "cruise-cold-boost";
+        }
+        Assert.False(sawBoost, "120 ms RTT must not take the low-RTT cold-start boost");
+        Assert.NotEqual(RateControlState.Startup, c.State);
+    }
+
+    [Fact]
     public void Fate_DrainWithoutDeliveryEstimateAppliesDiscountOnce()
     {
         var cfg = FateConfig(initialMbps: 100.0);
