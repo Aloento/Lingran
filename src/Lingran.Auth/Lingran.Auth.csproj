@@ -12,6 +12,5 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.Auth.Tests" />
-    <InternalsVisibleTo Include="Lingran.QuicStreams" />
   </ItemGroup>
 </Project>

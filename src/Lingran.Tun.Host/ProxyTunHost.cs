@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
 using Lingran.Client.Net;
@@ -8,6 +9,7 @@ using Lingran.SplitTun.Platform;
 using Lingran.SplitTun.Protection;
 using Lingran.SplitTun.Routing;
 using Lingran.TcpStack;
+using Lingran.Tun.Host.Platforms.Windows;
 using Lingran.Tun.Platform;
 using Lingran.Tun.Primitives;
 using Lingran.Tun.Windows;
@@ -48,6 +50,7 @@ public sealed class ProxyTunHost : IAsyncDisposable
     private PlatformTunTransactionManager? _manager;
     private IPlatformJournalStore? _journalStore;
     private FilePlatformJournalStore? _ownedJournalStore;
+    private WindowsL3PowerShellSession? _windowsSession;
     private PlatformTransactionJournal? _journal;
     private TunPipeline? _pipeline;
     private VpnHoodTcpTerminator? _terminator;
@@ -137,7 +140,11 @@ public sealed class ProxyTunHost : IAsyncDisposable
             {
                 try
                 {
-                    _backend = _options.Backend ?? CreateDefaultBackend();
+                    _backend = _options.Backend ?? await CreateDefaultBackendAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception exception)
                 {
@@ -397,6 +404,7 @@ public sealed class ProxyTunHost : IAsyncDisposable
                 try { await _device.DisposeAsync().ConfigureAwait(false); }
                 catch (Exception exception) { cleanupFailure ??= new ProxyTunHostException("tun.cleanup_failed", "The TUN device did not dispose cleanly.", exception); }
             }
+            await DisposeOwnedWindowsSessionAsync().ConfigureAwait(false);
             DisposeOwnedJournalStore();
             _terminator = null;
             _pipeline = null;
@@ -463,6 +471,7 @@ public sealed class ProxyTunHost : IAsyncDisposable
             try { await _device.DisposeAsync().ConfigureAwait(false); }
             catch (Exception exception) { failure ??= new ProxyTunHostException("tun.cleanup_failed", "The TUN device did not dispose cleanly during startup cleanup.", exception); }
         }
+        await DisposeOwnedWindowsSessionAsync().ConfigureAwait(false);
         DisposeOwnedJournalStore();
         _terminator = null;
         _pipeline = null;
@@ -477,6 +486,16 @@ public sealed class ProxyTunHost : IAsyncDisposable
             _state = ProxyTunHostState.Faulted;
         }
         return failure;
+    }
+
+    private async ValueTask DisposeOwnedWindowsSessionAsync()
+    {
+        WindowsL3PowerShellSession? session = _windowsSession;
+        _windowsSession = null;
+        if (session is not null)
+        {
+            try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
     }
 
     private void DisposeOwnedJournalStore()
@@ -574,6 +593,8 @@ public sealed class ProxyTunHost : IAsyncDisposable
         var localInterfaces = new List<LocalInterface>(_options.LocalInterfaces);
         if (_backend is WindowsTunPlatformBackend windowsBackend)
             localInterfaces.AddRange(await windowsBackend.ReadLocalInterfacesAsync(cancellationToken).ConfigureAwait(false));
+        else if (_options.Backend is null && OperatingSystem.IsWindows())
+            localInterfaces.AddRange(ReadLocalInterfaces());
         IPAddress ipv4 = IpAddressNormalizer.Normalize(_options.IPv4Address);
         localInterfaces.Add(new LocalInterface(ipv4, 32));
         IPAddress? ipv6 = null;
@@ -690,8 +711,6 @@ public sealed class ProxyTunHost : IAsyncDisposable
         IPAddress? ipv4 = _options.IPv4Address;
         if (ipv4 is null || !IsUsableTunnelAddress(ipv4, AddressFamily.InterNetwork))
             throw new ProxyTunHostException("tun.invalid_options", "The TUN IPv4 address must be a unicast, non-loopback, non-broadcast, non-multicast IPv4 address.");
-        if (_options.EnableIpv6 && _options.Backend is null && OperatingSystem.IsWindows())
-            throw new ProxyTunHostException("tun.ipv6_unsupported", "The built-in Windows TUN route backend supports IPv4 only; set EnableIpv6 to false or inject a dual-stack backend.");
         if (_options.EnableIpv6)
         {
             IPAddress? ipv6 = _options.IPv6Address ?? DefaultIpv6Address;
@@ -750,6 +769,14 @@ public sealed class ProxyTunHost : IAsyncDisposable
                 throw new ProxyTunHostException("tun.invalid_options", "The TCP terminator limits are invalid; no device or route was touched.", exception);
             }
         }
+        if (_options.WindowsOptions is not null)
+        {
+            try { WindowsL3ClientTunPlanner.ValidateOptions(_options.WindowsOptions); }
+            catch (ArgumentException exception)
+            {
+                throw new ProxyTunHostException("tun.invalid_options", "The Windows TUN metric options are invalid; no device or route was touched.", exception);
+            }
+        }
         if (_options.NatOptions is not null)
         {
             UdpNatOptions nat = _options.NatOptions;
@@ -766,6 +793,27 @@ public sealed class ProxyTunHost : IAsyncDisposable
             throw new ProxyTunHostException("tun.invalid_options", "The UDP proxy flow and queue limits must be at least 1.");
         if (_options.FlowOpenTimeout <= TimeSpan.Zero)
             throw new ProxyTunHostException("tun.invalid_options", "The flow open timeout must be positive.");
+    }
+
+    private static IReadOnlyList<LocalInterface> ReadLocalInterfaces()
+    {
+        var interfaces = new List<LocalInterface>();
+        try
+        {
+            foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (adapter.OperationalStatus != OperationalStatus.Up || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                foreach (UnicastIPAddressInformation unicast in adapter.GetIPProperties().UnicastAddresses)
+                {
+                    if (unicast.Address.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)
+                        interfaces.Add(new LocalInterface(unicast.Address, unicast.PrefixLength));
+                }
+            }
+        }
+        catch (Exception exception) when (exception is NetworkInformationException or PlatformNotSupportedException)
+        {
+        }
+        return interfaces;
     }
 
     private static bool IsUsableTunnelAddress(IPAddress address, AddressFamily expectedFamily)
@@ -789,9 +837,28 @@ public sealed class ProxyTunHost : IAsyncDisposable
                 ? "The utun device could not be opened; root or the system networking entitlement is required."
                 : "The TUN device could not be opened; root or CAP_NET_ADMIN is required.";
 
-    private static ITunPlatformBackend CreateDefaultBackend()
+    private async ValueTask<ITunPlatformBackend> CreateDefaultBackendAsync(CancellationToken cancellationToken)
     {
-        if (OperatingSystem.IsWindows()) return new WindowsTunPlatformBackend();
+        if (OperatingSystem.IsWindows())
+        {
+            WindowsPlatformOptions windowsOptions = _options.WindowsOptions ?? new WindowsPlatformOptions();
+            WindowsL3ClientTunPlanner.ValidateOptions(windowsOptions);
+            var session = new WindowsL3PowerShellSession(WindowsL3ClientTunBackend.DefaultPowerShellExecutable, WindowsL3ClientTunBackend.PowerShellWorkerScript);
+            try
+            {
+                using var warmup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                warmup.CancelAfter(TimeSpan.FromSeconds(15));
+                await session.WarmupAsync(warmup.Token).ConfigureAwait(false);
+                var backend = new WindowsL3ClientTunBackend(session, windowsOptions);
+                _windowsSession = session;
+                return backend;
+            }
+            catch
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
         if (OperatingSystem.IsLinux()) return new LinuxTunPlatformBackend();
         if (OperatingSystem.IsMacOS()) return new Platforms.MacOsTunPlatformBackend();
         throw new PlatformNotSupportedException("No TUN platform backend is available for this operating system.");

@@ -125,10 +125,9 @@ public sealed record ProxyTunHostOptions
     public IPAddress IPv4Address { get; init; } = IPAddress.Parse("10.77.0.1");
 
     /// <summary>
-    /// Assign and capture IPv6. Defaults to enabled on Linux and macOS and disabled on Windows, whose
-    /// default route backend accepts IPv4 plans only. Set explicitly when injecting a backend/device.
+    /// Assign and capture IPv6. Enabled by default on every platform; set to false for an IPv4-only host.
     /// </summary>
-    public bool EnableIpv6 { get; init; } = !OperatingSystem.IsWindows();
+    public bool EnableIpv6 { get; init; } = true;
 
     /// <summary>IPv6 address assigned when <see cref="EnableIpv6"/> is true. Null uses fd00::1.</summary>
     public IPAddress? IPv6Address { get; init; }
@@ -198,4 +197,7 @@ public sealed record ProxyTunHostOptions
 
     /// <summary>Windows only: optional absolute path to wintun.dll; null searches only next to the process.</summary>
     public string? WintunDllPath { get; init; }
+
+    /// <summary>Windows only: interface and route metrics for the default NetTCPIP backend; null uses its defaults.</summary>
+    public WindowsPlatformOptions? WindowsOptions { get; init; }
 }

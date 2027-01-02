@@ -27,7 +27,7 @@ internal sealed class TestOnlyDirectExit : IClientHostDirectTcpExit, IClientHost
 
     public string NodeId { get; }
     public IPEndPoint? ConnectedRemoteEndPoint { get; set; } = new(IPAddress.Parse("198.51.100.10"), 4433);
-    public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
+    public ClientCarrierKind CarrierKind => ClientCarrierKind.StreamCore;
     public ClientRuntimeState State
     {
         get => (ClientRuntimeState)Volatile.Read(ref _state);
