@@ -24,7 +24,17 @@ public sealed class PortableTlsTcpStreamFactory : ITlsTcpStreamFactory
     /// pure-C# TLS 1.3 backend. Hosts that inject an explicit factory bypass this selection.
     /// </summary>
     public static ITlsTcpStreamFactory CreateForCurrentPlatform()
-        => PlatformSupportsNativeTls13() ? SslTcpStreamFactory.Instance : Instance;
+    {
+        // Opt-in feasibility path for T1 v3: use the system OpenSSL 3 backend (optionally with Linux kTLS).
+        // The default remains the platform SslStream / portable TLS 1.3 selection below.
+        string? requested = Environment.GetEnvironmentVariable("LINGRAN_T1_TLS_BACKEND")?.Trim();
+        if (string.Equals(requested, "openssl", StringComparison.OrdinalIgnoreCase))
+        {
+            if (NativeOpenSslTcpStreamFactory.IsAvailable(out string? error)) return NativeOpenSslTcpStreamFactory.Instance;
+            Console.Error.WriteLine("t1-native-tls: requested backend unavailable (" + error + "); using platform TLS.");
+        }
+        return PlatformSupportsNativeTls13() ? SslTcpStreamFactory.Instance : Instance;
+    }
 
     /// <summary>True when the platform SslStream is expected to negotiate TLS 1.3.</summary>
     public static bool PlatformSupportsNativeTls13()

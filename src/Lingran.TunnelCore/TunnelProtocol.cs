@@ -48,15 +48,26 @@ public static class TunnelProtocol
     /// <summary>Maximum DATA payload carried in one frame.</summary>
     public const int MaxDataPayload = 64 * 1024;
 
-    // Outbound DATA frames stop just short of the 64 KiB wire maximum so header+payload fits four
-    // whole TLS records. .NET 11 SslStream writes at most 16354 plaintext bytes per record, and
-    // 4 * 16354 = 65416 also fits in four 16384-byte BouncyCastle records. A 65536-byte payload used
-    // to spill one extra tiny fifth TLS record and an extra inner-stream write for every frame.
-    // Receivers still accept the full 65536-byte MaxDataPayload, so the wire protocol is unchanged.
-    internal const int OutboundDataPayload = 4 * 16354 - HeaderSize;
+    // Outbound DATA frames carry at most one TLS record worth of header+payload: .NET 11 SslStream
+    // writes at most 16354 plaintext bytes per record (16384 - 5 header - 16 tag - 9 nonce/inner type),
+    // and 16354 also fits one 16384-byte BouncyCastle portable record. One frame per record write makes
+    // every frame a single stream write, so the shared writer can put a queued control frame ahead of
+    // the next frame without ever splitting a frame, and limits how long a control frame can wait behind
+    // carrier backpressure to one TLS record. Receivers still accept the full 65536-byte MaxDataPayload;
+    // the wire protocol and framing are unchanged.
+    // The T1 multi-carrier striped stream adds a 12-byte sequence/length header per chunk; sizing the mux
+    // frame to 16354 - 12 keeps one DATA frame + its striped header equal to exactly one TLS record on one
+    // carrier (no tiny tail chunk, no extra record per frame). Non-striped T1 carriers simply see a frame
+    // that still fits one record.
+    internal const int StripedChunkHeaderSize = 12;
+    internal const int OutboundDataPayload = 16354 - StripedChunkHeaderSize - HeaderSize;
+
+    // One flow write is sliced into up to four one-record frames per writer hand-off so the single writer
+    // re-checks the control queue between frames without a producer round trip per record.
+    internal const int OutboundDataChunk = 4 * OutboundDataPayload;
 
     /// <summary>Upper bound on credit either side may grant to a single flow.</summary>
-    public const int MaxFlowWindowBytes = 16 * 1024 * 1024;
+    public const int MaxFlowWindowBytes = 32 * 1024 * 1024;
 
     /// <summary>Exact payload length of a WindowUpdate frame (u32 big-endian credit).</summary>
     public const int WindowUpdatePayloadLength = 4;

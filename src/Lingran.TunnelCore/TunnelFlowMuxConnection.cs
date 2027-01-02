@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using Lingran.Exit;
@@ -21,12 +22,30 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     private readonly TunnelServerOpenHandler? _openHandler;
     private readonly Action<Exception?>? _closed;
     private readonly Action _abortTransport;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly TunnelEffectiveWindowSettings _effectiveWindowSettings;
+    private readonly ITunnelCarrierHealth? _carrierHealth;
+    // Plaintext bytes that fit in one TLS 1.3 record on the platform SslStream backend (16384 - 5 - 16 - 9),
+    // matching the frame geometry the protocol constants were sized for. DATA writes are split at these
+    // boundaries so a queued control frame can be written between record-sized quanta instead of waiting for
+    // a whole 64 KiB frame or a multi-frame batch stuck behind socket backpressure.
+    internal const int TlsRecordPlaintextBytes = 16354;
     // Serializes client flow-id allocation with the OPEN frame write so concurrent opens reach the peer in
     // strictly sequential flow-id order (the server treats out-of-order Open frames as a protocol violation).
     private readonly SemaphoreSlim _openLock = new(1, 1);
-    private readonly byte[] _headerBuffer = new byte[TunnelProtocol.HeaderSize];
     private readonly byte[] _writeBuffer = new byte[TunnelProtocol.HeaderSize + TunnelProtocol.MaxDataPayload];
+    // Single-writer pump state. Control frames (WindowUpdate/OpenResult/Open/Fin/Reset) are queued separately
+    // from bulk DATA and are always written before the next DATA frame. Every frame is written atomically in
+    // a single stream write (outbound DATA is sized to one TLS record, see TunnelProtocol.OutboundDataPayload),
+    // so a control frame never waits behind a queued data frame or a split frame. Every operation completes
+    // only after its bytes were accepted by the carrier stream: flow backpressure and bounded buffering are
+    // unchanged.
+    private readonly Queue<ControlWrite> _controlWrites = new();
+    private readonly Queue<DataWrite> _dataWrites = new();
+    private readonly Dictionary<uint, uint> _pendingWindowCredits = new();
+    private readonly object _writeGate = new();
+    private TaskCompletionSource? _writePulse;
+    private DataWrite? _carry;
+    private Task? _writerTask;
     private readonly byte[] _readBuffer = new byte[128 * 1024];
     private int _readOffset;
     private int _readCount;
@@ -69,8 +88,14 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         _openHandler = openHandler;
         _closed = onClosed;
         _abortTransport = abortTransport ?? (() => stream.Dispose());
+        _effectiveWindowSettings = options.EffectiveSendWindow ?? TunnelEffectiveWindowTuning.Current;
+        _carrierHealth = stream as ITunnelCarrierHealth;
         _lifetimeToken = _lifetimeCts.Token;
     }
+
+    internal TunnelEffectiveWindowSettings EffectiveWindowSettings => _effectiveWindowSettings;
+
+    internal long ReorderStallCount => _carrierHealth?.ReorderStallCount ?? 0;
 
     /// <summary>Completes when the connection has closed for any reason (EOF, protocol violation, failure or dispose).</summary>
     public Task Completion => _completion.Task;
@@ -84,6 +109,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         Volatile.Write(ref _lastActivityTimestamp, Stopwatch.GetTimestamp());
         if (_options.IdleTimeout > TimeSpan.Zero)
             _idleTask = IdleWatchdogAsync();
+        _writerTask = Task.Run(WriteLoopAsync);
         _readerTask = Task.Run(ReadLoopAsync);
     }
 
@@ -275,7 +301,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
             }
             else
             {
-                flow = new TunnelFlow(this, frame.FlowId, _options.FlowReceiveWindowBytes, clientOpened: false);
+            flow = new TunnelFlow(this, frame.FlowId, _options.FlowReceiveWindowBytes, _options.WindowUpdateThresholdBytes, clientOpened: false);
                 _flows.Add(frame.FlowId, flow);
             }
         }
@@ -391,7 +417,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
                 if (_nextFlowId == uint.MaxValue) throw new IOException("The tunnel flow id space is exhausted.");
                 uint id = ++_nextFlowId;
                 _highestFlowId = id;
-                flow = new TunnelFlow(this, id, _options.FlowReceiveWindowBytes, clientOpened: true);
+            flow = new TunnelFlow(this, id, _options.FlowReceiveWindowBytes, _options.WindowUpdateThresholdBytes, clientOpened: true);
                 _flows.Add(id, flow);
             }
             try
@@ -469,55 +495,269 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         catch (Exception) { }
     }
 
-    internal async ValueTask WriteFrameAsync(TunnelFrameType type, uint flowId, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+    private class PendingWrite
     {
+        public readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class ControlWrite : PendingWrite
+    {
+        public readonly TunnelFrameType Type;
+        public readonly uint FlowId;
+        public readonly byte[] Payload;
+        public readonly CancellationToken CancellationToken;
+
+        public ControlWrite(TunnelFrameType type, uint flowId, byte[] payload, CancellationToken cancellationToken)
+        {
+            Type = type;
+            FlowId = flowId;
+            Payload = payload;
+            CancellationToken = cancellationToken;
+        }
+    }
+
+    private sealed class DataWrite : PendingWrite
+    {
+        public readonly uint FlowId;
+        public readonly ReadOnlyMemory<byte> Payload;
+        public int PayloadOffset;
+
+        public DataWrite(uint flowId, ReadOnlyMemory<byte> payload)
+        {
+            FlowId = flowId;
+            Payload = payload;
+        }
+    }
+
+    private void SignalWriterLocked()
+    {
+        TaskCompletionSource? pulse = _writePulse;
+        _writePulse = null;
+        pulse?.TrySetResult();
+    }
+
+    private Task EnsureWritePulseLocked()
+        => (_writePulse ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+    private Task? EnqueueWindowUpdateLocked(uint flowId, uint credit)
+    {
+        if (credit == 0) return null;
+        if (_pendingWindowCredits.TryGetValue(flowId, out uint pending))
+        {
+            // Coalesce credit returned while a WindowUpdate for this flow is already queued.
+            _pendingWindowCredits[flowId] = checked(pending + credit);
+            return null;
+        }
+        var operation = new ControlWrite(TunnelFrameType.WindowUpdate, flowId, [], CancellationToken.None);
+        _pendingWindowCredits[flowId] = credit;
+        _controlWrites.Enqueue(operation);
+        SignalWriterLocked();
+        return operation.Completion.Task;
+    }
+
+    /// <summary>
+    /// Queues a flow-credit return without waiting for the carrier write. Flow consumption must never block on
+    /// the shared stream writer (whose DATA writes can be held by socket backpressure); the single writer emits
+    /// the accumulated WindowUpdate ahead of the next DATA quantum. Delivery is lossless because it travels on
+    /// the same ordered carrier stream, and credit stays bounded by the receive window.
+    /// </summary>
+    internal void EnqueueWindowUpdate(uint flowId, uint credit)
+    {
+        if (credit == 0) return;
+        lock (_writeGate)
+        {
+            if (Volatile.Read(ref _transportClosed) != 0) return;
+            _ = EnqueueWindowUpdateLocked(flowId, credit);
+        }
+    }
+
+    /// <summary>
+    /// Queues a DATA payload (at most <see cref="TunnelProtocol.MaxDataPayload"/>) for the single writer. The writer
+    /// splits it into record-sized DATA frames, checking the control queue between frames, and completes the
+    /// operation after every byte was written.
+    /// </summary>
+    internal ValueTask WriteDataAsync(uint flowId, ReadOnlyMemory<byte> payload)
+    {
+        if (payload.IsEmpty) return ValueTask.CompletedTask;
+        if (payload.Length > TunnelProtocol.MaxDataPayload)
+            return ValueTask.FromException(new ArgumentOutOfRangeException(nameof(payload), "A tunnel DATA payload must be 1..65536 bytes."));
+        var operation = new DataWrite(flowId, payload);
+        lock (_writeGate)
+        {
+            if (Volatile.Read(ref _transportClosed) != 0)
+                return ValueTask.FromException(new IOException("The tunnel session is closed."));
+            _dataWrites.Enqueue(operation);
+            SignalWriterLocked();
+        }
+        return AwaitDataWriteAsync(operation);
+    }
+
+    private static async ValueTask AwaitDataWriteAsync(DataWrite operation)
+        => await operation.Completion.Task.ConfigureAwait(false);
+
+    /// <summary>
+    /// Queues a control frame (Open/OpenResult/WindowUpdate/Fin/Reset) ahead of queued DATA. Cancellation only
+    /// abandons the frame while it is still queued: once the writer starts it, the write uses the session
+    /// lifetime token exactly like the previous locked implementation.
+    /// </summary>
+    internal ValueTask WriteFrameAsync(TunnelFrameType type, uint flowId, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+    {
+        if (type == TunnelFrameType.Data) return WriteDataAsync(flowId, payload);
         cancellationToken.ThrowIfCancellationRequested();
-        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        Exception? failure = null;
+        if (type == TunnelFrameType.WindowUpdate)
+        {
+            uint credit = TunnelProtocol.DecodeWindowUpdate(payload.Span);
+            Task? completion;
+            lock (_writeGate)
+            {
+                if (Volatile.Read(ref _transportClosed) != 0)
+                    return ValueTask.FromException(new IOException("The tunnel session is closed."));
+                completion = EnqueueWindowUpdateLocked(flowId, credit);
+            }
+            return completion is null ? ValueTask.CompletedTask : new ValueTask(completion.WaitAsync(cancellationToken));
+        }
+        if (payload.Length > TlsRecordPlaintextBytes - TunnelProtocol.HeaderSize)
+            return ValueTask.FromException(new ArgumentOutOfRangeException(nameof(payload), "A tunnel control frame does not fit in one TLS record."));
+        var operation = new ControlWrite(type, flowId, payload.ToArray(), cancellationToken);
+        lock (_writeGate)
+        {
+            if (Volatile.Read(ref _transportClosed) != 0)
+                return ValueTask.FromException(new IOException("The tunnel session is closed."));
+            _controlWrites.Enqueue(operation);
+            SignalWriterLocked();
+        }
+        return AwaitControlWriteAsync(operation);
+    }
+
+    private static async ValueTask AwaitControlWriteAsync(ControlWrite operation)
+        => await operation.Completion.Task.ConfigureAwait(false);
+
+    private async Task WriteLoopAsync()
+    {
+        PendingWrite? currentOperation = null;
         try
         {
-            if (Volatile.Read(ref _transportClosed) != 0) throw new IOException("The tunnel session is closed.");
-            if (payload.IsEmpty)
+            while (true)
             {
-                TunnelProtocol.WriteHeader(_headerBuffer, type, flowId, 0);
-                await _stream.WriteAsync(_headerBuffer.AsMemory(0, TunnelProtocol.HeaderSize), _lifetimeToken).ConfigureAwait(false);
+                PendingWrite? operation = null;
+                Task? pulse = null;
+                lock (_writeGate)
+                {
+                    if (Volatile.Read(ref _transportClosed) != 0) break;
+                    while (_controlWrites.Count > 0)
+                    {
+                        ControlWrite candidate = _controlWrites.Dequeue();
+                        if (candidate.CancellationToken.IsCancellationRequested)
+                        {
+                            candidate.Completion.TrySetCanceled(candidate.CancellationToken);
+                            continue;
+                        }
+                        operation = candidate;
+                        break;
+                    }
+                    if (operation is null && _carry is null && _dataWrites.Count > 0)
+                        _carry = _dataWrites.Dequeue();
+                    if (operation is null && _carry is null)
+                        pulse = EnsureWritePulseLocked();
+                }
+                if (operation is null && _carry is null)
+                {
+                    await pulse!.ConfigureAwait(false);
+                    continue;
+                }
+                PendingWrite selected = operation ?? _carry!;
+                currentOperation = selected;
+                if (selected is ControlWrite control)
+                {
+                    await WriteControlCoreAsync(control).ConfigureAwait(false);
+                    currentOperation = null;
+                    control.Completion.TrySetResult();
+                }
+                else
+                {
+                    var data = (DataWrite)selected;
+                    bool done = await WriteDataFrameAsync(data).ConfigureAwait(false);
+                    if (done)
+                    {
+                        _carry = null;
+                        currentOperation = null;
+                        data.Completion.TrySetResult();
+                    }
+                }
             }
-            else
-            {
-                // Coalesce the header and payload into one stream write so each DATA frame becomes one
-                // caller-side TLS write instead of a tiny header record plus a payload write. The buffer
-                // is owned by this connection and protected by _writeLock, so no per-frame rent/return is
-                // needed; WriteAsync keeps it alive until it completes.
-                int frameLength = TunnelProtocol.HeaderSize + payload.Length;
-                TunnelProtocol.WriteHeader(_writeBuffer, type, flowId, payload.Length);
-                payload.Span.CopyTo(_writeBuffer.AsSpan(TunnelProtocol.HeaderSize, payload.Length));
-                await _stream.WriteAsync(_writeBuffer.AsMemory(0, frameLength), _lifetimeToken).ConfigureAwait(false);
-            }
-            // SslStream and the portable TLS record stream flush every record they write; the old
-            // extra FlushAsync per frame was an asynchronous no-op on the hot path.
-            MarkActivity();
         }
         catch (Exception exception)
         {
-            failure = new IOException("The tunnel write failed.", exception);
+            IOException failure = exception as IOException ?? new IOException("The tunnel write failed.", exception);
+            currentOperation?.Completion.TrySetException(failure);
+            if (_carry is not null && !ReferenceEquals(_carry, currentOperation))
+                _carry.Completion.TrySetException(failure);
+            currentOperation = null;
+            _carry = null;
+            FailTransport(failure);
         }
         finally
         {
-            _writeLock.Release();
+            var closed = new IOException("The tunnel session was closed.");
+            currentOperation?.Completion.TrySetException(closed);
+            if (_carry is not null && !ReferenceEquals(_carry, currentOperation))
+                _carry.Completion.TrySetException(closed);
+            _carry = null;
         }
-        if (failure is not null)
+    }
+
+    private async ValueTask WriteControlCoreAsync(ControlWrite control)
+    {
+        int length;
+        if (control.Type == TunnelFrameType.WindowUpdate)
         {
-            FailTransport(failure);
-            throw failure;
+            uint credit;
+            lock (_writeGate)
+            {
+                if (!_pendingWindowCredits.Remove(control.FlowId, out credit) || credit == 0) return;
+            }
+            TunnelProtocol.WriteHeader(_writeBuffer, TunnelFrameType.WindowUpdate, control.FlowId, TunnelProtocol.WindowUpdatePayloadLength);
+            BinaryPrimitives.WriteUInt32BigEndian(_writeBuffer.AsSpan(TunnelProtocol.HeaderSize, TunnelProtocol.WindowUpdatePayloadLength), credit);
+            length = TunnelProtocol.HeaderSize + TunnelProtocol.WindowUpdatePayloadLength;
         }
+        else
+        {
+            int payloadLength = control.Payload.Length;
+            TunnelProtocol.WriteHeader(_writeBuffer, control.Type, control.FlowId, payloadLength);
+            control.Payload.AsSpan().CopyTo(_writeBuffer.AsSpan(TunnelProtocol.HeaderSize, payloadLength));
+            length = TunnelProtocol.HeaderSize + payloadLength;
+        }
+        await _stream.WriteAsync(_writeBuffer.AsMemory(0, length), _lifetimeToken).ConfigureAwait(false);
+        MarkActivity();
+    }
+
+    /// <summary>Writes one record-sized DATA frame; returns true when every byte of the operation was written.</summary>
+    private async ValueTask<bool> WriteDataFrameAsync(DataWrite operation)
+    {
+        int remaining = operation.Payload.Length - operation.PayloadOffset;
+        int take = Math.Min(TunnelProtocol.OutboundDataPayload, remaining);
+        TunnelProtocol.WriteHeader(_writeBuffer, TunnelFrameType.Data, operation.FlowId, take);
+        operation.Payload.Span.Slice(operation.PayloadOffset, take).CopyTo(_writeBuffer.AsSpan(TunnelProtocol.HeaderSize, take));
+        operation.PayloadOffset += take;
+        await _stream.WriteAsync(_writeBuffer.AsMemory(0, TunnelProtocol.HeaderSize + take), _lifetimeToken).ConfigureAwait(false);
+        MarkActivity();
+        return operation.PayloadOffset >= operation.Payload.Length;
     }
 
     internal void DetachFlow(uint flowId, TunnelFlow flow)
     {
+        bool removed = false;
         lock (_gate)
         {
             if (_flows.TryGetValue(flowId, out TunnelFlow? existing) && ReferenceEquals(existing, flow))
+            {
                 _flows.Remove(flowId);
+                removed = true;
+            }
+        }
+        if (removed)
+        {
+            lock (_writeGate) { _pendingWindowCredits.Remove(flowId); }
         }
     }
 
@@ -587,14 +827,23 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     private void FailTransport(Exception? closeReason)
     {
         ArgumentNullException.ThrowIfNull(closeReason);
-        TunnelFlow[] flows;
-        lock (_gate)
+        List<PendingWrite> pending = new();
+        lock (_writeGate)
         {
             if (Volatile.Read(ref _transportClosed) != 0) return;
             Volatile.Write(ref _transportClosed, 1);
+            while (_controlWrites.Count > 0) pending.Add(_controlWrites.Dequeue());
+            while (_dataWrites.Count > 0) pending.Add(_dataWrites.Dequeue());
+            _pendingWindowCredits.Clear();
+            SignalWriterLocked();
+        }
+        TunnelFlow[] flows;
+        lock (_gate)
+        {
             _failure = closeReason;
             flows = _flows.Values.ToArray();
         }
+        foreach (PendingWrite operation in pending) operation.Completion.TrySetException(closeReason);
         foreach (TunnelFlow flow in flows)
         {
             try { flow.Fail(closeReason); } catch (Exception) { }
@@ -624,6 +873,11 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         if (reader is not null)
         {
             try { await reader.ConfigureAwait(false); } catch (Exception) { }
+        }
+        Task? writer = _writerTask;
+        if (writer is not null)
+        {
+            try { await writer.ConfigureAwait(false); } catch (Exception) { }
         }
         Task? idle = _idleTask;
         if (idle is not null)

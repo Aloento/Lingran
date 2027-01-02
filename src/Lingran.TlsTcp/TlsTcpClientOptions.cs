@@ -59,7 +59,7 @@ public sealed class TlsTcpClientOptions
         ValidateTimeout(FlowOpenTimeout, nameof(FlowOpenTimeout), TimeSpan.FromMinutes(10), allowZero: false);
         ValidateTimeout(IdleTimeout, nameof(IdleTimeout), TimeSpan.FromDays(1), allowZero: true);
         if (FlowReceiveWindowBytes is < 4096 or > TlsTcpProtocol.MaxFlowWindowBytes)
-            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The T1 flow receive window must be in 4096..16777216 bytes.");
+            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The T1 flow receive window must be in 4096..33554432 bytes.");
         if (MaxConcurrentFlows is < 1 or > 1024)
             throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlows), "The T1 per-session flow limit must be in 1..1024.");
         if (TimeProvider is null) throw new ArgumentNullException(nameof(TimeProvider));

@@ -21,6 +21,38 @@ public sealed class TunnelCoreSessionTests
 
     private static byte[] OpenPayload() => TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, 8080));
 
+    private static byte[] OpenPayload(int port) => TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, port));
+
+    private static async Task EchoRelayAsync(TunnelFlow flow, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[64 * 1024];
+        try
+        {
+            while (true)
+            {
+                int read = await flow.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                if (read == 0) { await flow.CompleteWritesAsync(cancellationToken).ConfigureAwait(false); return; }
+                await flow.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (IOException) { }
+        catch (OperationCanceledException) { }
+    }
+
+    private static async Task PushRelayAsync(TunnelFlow flow, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await flow.WriteAsync(new byte[12 * 1024], cancellationToken).ConfigureAwait(false);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        }
+        catch (IOException) { }
+        catch (OperationCanceledException) { }
+    }
+
+    private static ValueTask<TunnelServerOpenOutcome> TestOpenAsync(TunnelFlow flow, uint flowId, TcpExitRequest request)
+        => ValueTask.FromResult(new TunnelServerOpenOutcome(TcpExitStatus.Success, request.DestinationPort == 8081 ? PushRelayAsync : EchoRelayAsync));
+
     private static TunnelClientSession NewClient(Stream stream, TunnelFlowMuxOptions mux) => new(
         new StreamTunnelByteTransport(stream),
         new TunnelClientSessionOptions
@@ -238,6 +270,126 @@ public sealed class TunnelCoreSessionTests
         await server.Completion.WaitAsync(timeout.Token);
     }
 
+    private static TunnelFlowMuxOptions WriterOptions() => new()
+    {
+        FlowReceiveWindowBytes = 16 * 1024,
+        MaxConcurrentFlows = 8,
+        FlowOpenTimeout = TimeSpan.FromSeconds(5),
+        IdleTimeout = TimeSpan.FromSeconds(30),
+    };
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        long deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+        while (!condition())
+        {
+            if (Environment.TickCount64 > deadline) throw new TimeoutException("condition not reached");
+            await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    [Fact]
+    public async Task Control_frame_preempts_queued_data_frames_without_breaking_wire_order()
+    {
+        TunnelFlowMuxOptions options = WriterOptions();
+        (Stream a, Stream b) = DuplexStream.CreatePair();
+        var tap = new TapStream(a);
+        await using var server = new TunnelFlowMuxConnection(b, isClient: false, options, TestOpenAsync);
+        await using var client = new TunnelFlowMuxConnection(tap, isClient: true, options);
+        server.Start();
+        client.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        TunnelFlow flow1 = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
+        TunnelFlow flow2 = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
+        await WaitUntilAsync(() => tap.Writes.Length >= 4, TimeSpan.FromSeconds(5), timeout.Token);
+        int baseline = tap.Writes.Length;
+
+        byte[] first = Enumerable.Range(0, 4096).Select(static i => (byte)(i * 7 + 1)).ToArray();
+        byte[] second = Enumerable.Range(0, 4096).Select(static i => (byte)(i * 11 + 3)).ToArray();
+        tap.BlockNextWrite();
+        Task write1 = flow1.WriteAsync(first, timeout.Token).AsTask();
+        await tap.NextWriteEntered.WaitAsync(timeout.Token);
+        // flow1 DATA is now blocked inside the single writer. flow2 DATA queues behind it.
+        Task write2 = flow2.WriteAsync(second, timeout.Token).AsTask();
+        await Task.Delay(150, timeout.Token);
+        // A new flow OPEN is a control frame: it must be written before the queued flow2 DATA.
+        Task<TunnelFlow> open3 = client.OpenClientFlowAsync(OpenPayload(), timeout.Token).AsTask();
+        await Task.Delay(150, timeout.Token);
+        Assert.False(write1.IsCompleted);
+        Assert.False(write2.IsCompleted);
+        Assert.False(open3.IsCompleted);
+        tap.ReleaseBlockedWrite();
+        await write1;
+        await write2;
+        TunnelFlow flow3 = await open3;
+        Assert.Equal(flow2.FlowId + 1, flow3.FlowId);
+
+        var writes = tap.Writes;
+        Assert.True(writes.Length >= baseline + 3);
+        Assert.Equal(((byte)TunnelFrameType.Data, flow1.FlowId, 10 + 4096, 0u), writes[baseline]);
+        Assert.Equal(((byte)TunnelFrameType.Open, flow3.FlowId, 10 + OpenPayload().Length, 0u), writes[baseline + 1]);
+        Assert.Equal(((byte)TunnelFrameType.Data, flow2.FlowId, 10 + 4096, 0u), writes[baseline + 2]);
+
+        byte[] echoed1 = await ReadExactlyAsync(flow1, first.Length, timeout.Token);
+        byte[] echoed2 = await ReadExactlyAsync(flow2, second.Length, timeout.Token);
+        Assert.Equal(first, echoed1);
+        Assert.Equal(second, echoed2);
+        await flow3.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Flow_read_returns_consumed_bytes_while_writer_is_blocked_on_backpressure()
+    {
+        TunnelFlowMuxOptions options = WriterOptions();
+        (Stream a, Stream b) = DuplexStream.CreatePair();
+        var tap = new TapStream(a);
+        await using var server = new TunnelFlowMuxConnection(b, isClient: false, options, TestOpenAsync);
+        await using var client = new TunnelFlowMuxConnection(tap, isClient: true, options);
+        server.Start();
+        client.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        TunnelFlow upload = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
+        TunnelFlow pushed = await client.OpenClientFlowAsync(OpenPayload(8081), timeout.Token);
+
+        // The server pushes 12 KiB right after OPEN. Consume it only after the client writer is parked in a
+        // blocked DATA write, so returning credit would previously wait on the writer's semaphore.
+        tap.BlockNextWrite();
+        Task blocked = upload.WriteAsync(new byte[4096], timeout.Token).AsTask();
+        await tap.NextWriteEntered.WaitAsync(timeout.Token);
+        byte[] delivered = new byte[8 * 1024];
+        int read = await pushed.ReadAsync(delivered, timeout.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
+        Assert.Equal(delivered.Length, read);
+        Assert.All(delivered, static value => Assert.Equal(0, value));
+        Assert.False(blocked.IsCompleted);
+        tap.ReleaseBlockedWrite();
+        await blocked.WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
+        byte[] remainder = new byte[4 * 1024];
+        int rest = await pushed.ReadAsync(remainder, timeout.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
+        Assert.Equal(remainder.Length, rest);
+        await WaitUntilAsync(() => tap.Writes.Any(static w => w.Type == (byte)TunnelFrameType.WindowUpdate), TimeSpan.FromSeconds(5), timeout.Token);
+    }
+
+    [Fact]
+    public async Task Large_single_write_splits_into_record_sized_data_frames_and_echoes_exactly()
+    {
+        TunnelFlowMuxOptions options = WriterOptions();
+        (Stream a, Stream b) = DuplexStream.CreatePair();
+        await using var server = new TunnelFlowMuxConnection(b, isClient: false, options, TestOpenAsync);
+        await using var client = new TunnelFlowMuxConnection(a, isClient: true, options);
+        server.Start();
+        client.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        TunnelFlow flow = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
+        byte[] payload = new byte[200 * 1024 + 777];
+        for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((i * 131 + 17) & 0xff);
+        Task write = flow.WriteAsync(payload, timeout.Token).AsTask();
+        byte[] echoed = await ReadExactlyAsync(flow, payload.Length, timeout.Token);
+        await write;
+        Assert.Equal(payload, echoed);
+        await flow.CompleteWritesAsync(timeout.Token);
+        Assert.Equal(0, await flow.ReadAsync(new byte[1], timeout.Token));
+    }
+
     private sealed class CountingAuthorizer : ITcpExitAuthorizer
     {
         public int Calls;
@@ -378,4 +530,95 @@ internal sealed class DuplexStream : Stream
         await Task.CompletedTask.ConfigureAwait(false);
         GC.SuppressFinalize(this);
     }
+}
+
+/// <summary>Test-only stream tap that records each write's frame header and can park one write to simulate carrier backpressure.</summary>
+internal sealed class TapStream : Stream
+{
+    private readonly Stream _inner;
+    private readonly object _gate = new();
+    private readonly List<(byte Type, uint FlowId, int Length, uint Credit)> _writes = new();
+    private TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _blockNext;
+
+    public TapStream(Stream inner) => _inner = inner;
+
+    public (byte Type, uint FlowId, int Length, uint Credit)[] Writes
+    {
+        get { lock (_gate) return _writes.ToArray(); }
+    }
+
+    public Task NextWriteEntered => Volatile.Read(ref _entered).Task;
+
+    public void BlockNextWrite()
+    {
+        lock (_gate)
+        {
+            _entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _blockNext, 1);
+        }
+    }
+
+    public void ReleaseBlockedWrite()
+    {
+        TaskCompletionSource release;
+        lock (_gate) release = _release;
+        release.TrySetResult();
+    }
+
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> source, CancellationToken cancellationToken = default)
+    {
+        TaskCompletionSource? entered = null;
+        TaskCompletionSource? release = null;
+        lock (_gate)
+        {
+            if (_blockNext != 0)
+            {
+                Volatile.Write(ref _blockNext, 0);
+                entered = _entered;
+                release = _release;
+            }
+        }
+        if (entered is not null)
+        {
+            entered.TrySetResult();
+            await release!.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        byte type = source.Length > 0 ? source.Span[0] : (byte)0;
+        uint flowId = 0;
+        if (source.Length >= TunnelProtocol.HeaderSize)
+        {
+            flowId = ((uint)source.Span[2] << 24) | ((uint)source.Span[3] << 16) | ((uint)source.Span[4] << 8) | source.Span[5];
+        }
+        uint credit = 0;
+        if (type == (byte)TunnelFrameType.WindowUpdate && source.Length >= TunnelProtocol.HeaderSize + 4)
+        {
+            credit = ((uint)source.Span[10] << 24) | ((uint)source.Span[11] << 16) | ((uint)source.Span[12] << 8) | source.Span[13];
+        }
+        lock (_gate) _writes.Add((type, flowId, source.Length, credit));
+        await _inner.WriteAsync(source, cancellationToken).ConfigureAwait(false);
+    }
+
+    public override bool CanRead => true;
+    public override bool CanWrite => true;
+    public override bool CanSeek => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() => _inner.Flush();
+    public override Task FlushAsync(CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+    public override void Write(byte[] buffer, int offset, int count) => _inner.Write(buffer, offset, count);
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => _inner.ReadAsync(buffer, cancellationToken);
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _inner.Dispose();
+        base.Dispose(disposing);
+    }
+
+    public override ValueTask DisposeAsync() => _inner.DisposeAsync();
 }

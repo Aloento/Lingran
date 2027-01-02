@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Security;
 using Lingran.Entry;
 using Lingran.Exit;
@@ -15,10 +16,53 @@ namespace Lingran.TunnelCore;
 public sealed class TunnelFlow : IEntryTcpFlow
 {
     private readonly record struct Segment(byte[] Buffer, int Offset, int Length);
+    private sealed class SendStamp(long ticks, long bytes)
+    {
+        public long Ticks { get; } = ticks;
+        public long Bytes { get; set; } = bytes;
+    }
     private readonly TunnelFlowMuxConnection _owner;
     private readonly uint _id;
     private readonly int _windowBytes;
     private readonly int _creditThreshold;
+    private const double AdaptiveBdpMultiplier = 2.0;
+    private readonly bool _effectiveWindowEnabled;
+    private readonly bool _adaptiveWindow;
+    private readonly int _effectiveWindowCap;
+    private readonly int _effectiveWindowFloor;
+    private int _effectiveWindow;
+    private int _effectiveBaseWindow;
+    private int _effectiveInitialWindow;
+    private int _effectiveMinObserved;
+    private int _effectiveMaxObserved;
+    private bool _recoveryActive;
+    private bool _recoveryJustOpened;
+    private int _recoveryHeadroomBytes;
+    private int _recoveryHeadroomPeak;
+    private long _lastRecoveryDecayTicks;
+    private long _recoveryDecayCount;
+    private readonly int _headroomPercent;
+    private readonly int _minHeadroomBytes;
+    private readonly int _deadbandPercent;
+    private long _inFlightBytes;
+    private bool _initialCreditSeen;
+    private readonly Queue<SendStamp> _sendStamps = new();
+    private long _rateWindowStartTicks;
+    private long _lastCreditReturnTicks;
+    private long _rateWindowBytes;
+    private double _rateEstimate;
+    private double _srttSeconds;
+    private double _minRttSeconds;
+    private bool _effectiveLimitedSinceCredit;
+    private long _effectiveWaitStartTicks;
+    private long _lastObservedReorderStalls;
+    private long _effectiveGrowCount;
+    private long _effectiveShrinkCount;
+    private long _recoveryTriggerCount;
+    private long _recoveryWithdrawCount;
+    private long _creditStarvationCount;
+    private long _reorderRecoveryCount;
+    private int _effectiveWindowLogged;
     private readonly object _gate = new();
     private readonly Queue<Segment> _recvQueue = new();
     private int _headOffset;
@@ -44,14 +88,56 @@ public sealed class TunnelFlow : IEntryTcpFlow
     private Action? _onClosed;
     private int _disposed;
 
-    internal TunnelFlow(TunnelFlowMuxConnection owner, uint id, int windowBytes, bool clientOpened)
+    internal TunnelFlow(TunnelFlowMuxConnection owner, uint id, int windowBytes, int windowUpdateThresholdBytes, bool clientOpened)
     {
         _owner = owner;
         _id = id;
         _windowBytes = windowBytes;
-        _creditThreshold = Math.Max(1, windowBytes / 4);
+        // Opt-in threshold: smaller values return credit sooner (more control frames); larger values batch it
+        // more (up to the window). Zero keeps the historical window/4 batch.
+        _creditThreshold = windowUpdateThresholdBytes > 0
+            ? Math.Min(windowUpdateThresholdBytes, windowBytes)
+            : Math.Max(1, windowBytes / 4);
         _recvWindowRemaining = windowBytes;
         _openResultPending = clientOpened;
+        TunnelEffectiveWindowSettings settings = owner.EffectiveWindowSettings;
+        _effectiveWindowCap = Math.Min(windowBytes, TunnelProtocol.MaxFlowWindowBytes);
+        if (settings.Mode == TunnelEffectiveWindowMode.Fixed)
+        {
+            _effectiveWindowEnabled = true;
+            _adaptiveWindow = false;
+            _headroomPercent = 0;
+            _minHeadroomBytes = 0;
+            _deadbandPercent = 0;
+            _effectiveWindowFloor = _effectiveWindowCap;
+            _effectiveBaseWindow = Math.Clamp(settings.FixedBytes, 1, _effectiveWindowCap);
+            _effectiveWindow = _effectiveBaseWindow;
+        }
+        else if (settings.Mode == TunnelEffectiveWindowMode.Adaptive)
+        {
+            _effectiveWindowEnabled = true;
+            _adaptiveWindow = true;
+            _headroomPercent = settings.HeadroomPercent;
+            _minHeadroomBytes = settings.MinHeadroomBytes;
+            _deadbandPercent = settings.DeadbandPercent;
+            _effectiveWindowFloor = Math.Max(1, Math.Min(settings.FloorBytes, _effectiveWindowCap));
+            _effectiveBaseWindow = Math.Clamp(settings.StartBytes, _effectiveWindowFloor, _effectiveWindowCap);
+            _effectiveWindow = _effectiveBaseWindow;
+        }
+        else
+        {
+            _effectiveWindowEnabled = false;
+            _adaptiveWindow = false;
+            _headroomPercent = 0;
+            _minHeadroomBytes = 0;
+            _deadbandPercent = 0;
+            _effectiveWindowFloor = 0;
+            _effectiveBaseWindow = windowBytes;
+            _effectiveWindow = windowBytes;
+        }
+        _effectiveInitialWindow = _effectiveWindow;
+        _effectiveMinObserved = _effectiveWindow;
+        _effectiveMaxObserved = _effectiveWindow;
     }
 
     /// <summary>The peer-visible flow identifier (never reused on this TLS session).</summary>
@@ -59,6 +145,12 @@ public sealed class TunnelFlow : IEntryTcpFlow
 
     /// <summary>Per-flow receive window in bytes.</summary>
     public int FlowReceiveWindowBytes => _windowBytes;
+
+    internal int EffectiveSendWindowBytes { get { lock (_gate) return _effectiveWindow; } }
+    internal int EffectiveBaseWindowBytes { get { lock (_gate) return _effectiveBaseWindow; } }
+    internal long EffectiveWindowGrowthCount { get { lock (_gate) return _effectiveGrowCount; } }
+    internal long EffectiveWindowRecoveryCount { get { lock (_gate) return _recoveryTriggerCount; } }
+    internal long EffectiveWindowWithdrawCount { get { lock (_gate) return _recoveryWithdrawCount; } }
 
     /// <summary>Cancelled when this flow is reset, failed or removed; server relays link it to their cancellation.</summary>
     internal CancellationToken ClosedToken => _closedCts.Token;
@@ -121,6 +213,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
         {
             _owner.DetachFlow(_id, this);
             CompleteClose();
+            LogEffectiveWindowStats();
         }
         return changed;
     }
@@ -237,6 +330,29 @@ public sealed class TunnelFlow : IEntryTcpFlow
             if (credit > TunnelProtocol.MaxFlowWindowBytes || _sendWindow + credit > TunnelProtocol.MaxFlowWindowBytes)
                 throw Violation("flow.window_overflow", "The tunnel peer granted send credit above the protocol maximum.");
             _sendWindow += credit;
+            if (_effectiveWindowEnabled)
+            {
+                if (_adaptiveWindow)
+                {
+                    if (!_initialCreditSeen)
+                    {
+                        _initialCreditSeen = true;
+                        long now = Stopwatch.GetTimestamp();
+                        _rateWindowStartTicks = now;
+                        _lastCreditReturnTicks = now;
+                        _rateWindowBytes = 0;
+                    }
+                    else
+                    {
+                        AccountReturnedCreditLocked(credit);
+                        UpdateAdaptiveWindowLocked();
+                    }
+                }
+                else
+                {
+                    _inFlightBytes = Math.Max(0, _inFlightBytes - credit);
+                }
+            }
             PulseLocked();
         }
     }
@@ -255,6 +371,183 @@ public sealed class TunnelFlow : IEntryTcpFlow
     }
 
     internal void OnPeerReset() => Fail(new IOException("The tunnel flow was reset by the peer."));
+
+    private void AccountReturnedCreditLocked(uint credit)
+    {
+        long now = Stopwatch.GetTimestamp();
+        bool starved = _srttSeconds > 0 && _effectiveWaitStartTicks != 0
+            && Stopwatch.GetElapsedTime(_effectiveWaitStartTicks, now).TotalSeconds >= StarvationThresholdSeconds();
+        if (_sendStamps.Count > 0)
+        {
+            long firstTicks = _sendStamps.Peek().Ticks;
+            long remaining = credit;
+            while (remaining > 0 && _sendStamps.Count > 0)
+            {
+                SendStamp head = _sendStamps.Peek();
+                long used = Math.Min(remaining, head.Bytes);
+                head.Bytes -= used;
+                remaining -= used;
+                if (head.Bytes == 0) _sendStamps.Dequeue();
+            }
+            double sample = Stopwatch.GetElapsedTime(firstTicks, now).TotalSeconds;
+            if (sample > 0)
+            {
+                _srttSeconds = _srttSeconds <= 0 ? sample : (_srttSeconds * 0.75 + sample * 0.25);
+                if (_minRttSeconds <= 0 || sample < _minRttSeconds) _minRttSeconds = sample;
+            }
+        }
+        _inFlightBytes = Math.Max(0, _inFlightBytes - credit);
+        if (_rateWindowStartTicks == 0) _rateWindowStartTicks = now;
+        _rateWindowBytes += credit;
+        double elapsed = Stopwatch.GetElapsedTime(_rateWindowStartTicks, now).TotalSeconds;
+        if (elapsed >= 0.05)
+        {
+            double instant = _rateWindowBytes / elapsed;
+            _rateEstimate = _rateEstimate <= 0 ? instant : (_rateEstimate * 0.5 + instant * 0.5);
+            _rateWindowStartTicks = now;
+            _rateWindowBytes = 0;
+        }
+        _effectiveWaitStartTicks = 0;
+        _lastCreditReturnTicks = now;
+        if (starved && OpenRecoveryHeadroomLocked(true))
+        {
+            _recoveryJustOpened = true;
+        }
+    }
+
+    private double StarvationThresholdSeconds() => _srttSeconds > 0 ? Math.Max(0.05, _srttSeconds * 1.5) : 0.25;
+
+    private void UpdateAdaptiveWindowLocked()
+    {
+        long observed = _owner.ReorderStallCount;
+        bool reorderNew = observed > _lastObservedReorderStalls;
+        if (reorderNew) _lastObservedReorderStalls = observed;
+        bool opened = false;
+        if (reorderNew)
+        {
+            _reorderRecoveryCount++;
+            // Reorder stalls only justify recovery headroom when the sender was actually
+            // effective-window limited (or is still inside an open recovery episode).
+            if (_effectiveLimitedSinceCredit || _recoveryActive)
+            {
+                opened = OpenRecoveryHeadroomLocked(false);
+                if (opened) _recoveryJustOpened = true;
+            }
+        }
+        if (_recoveryActive && !_recoveryJustOpened)
+        {
+            long now = Stopwatch.GetTimestamp();
+            double interval = Math.Max(0.02, _srttSeconds > 0 ? _srttSeconds * 0.5 : 0.05);
+            if (_lastRecoveryDecayTicks == 0
+                || Stopwatch.GetElapsedTime(_lastRecoveryDecayTicks, now).TotalSeconds >= interval)
+            {
+                DecayRecoveryHeadroomLocked();
+                _lastRecoveryDecayTicks = now;
+            }
+        }
+        _recoveryJustOpened = false;
+        if (_minRttSeconds > 0 && _rateEstimate > 0)
+        {
+            double bdpBytes = _rateEstimate * _minRttSeconds;
+            long target = (long)Math.Round(bdpBytes * AdaptiveBdpMultiplier);
+            target = Math.Clamp(target, _effectiveWindowFloor, _effectiveWindowCap);
+            long deadband = (long)_effectiveBaseWindow * _deadbandPercent / 100;
+            if (_effectiveLimitedSinceCredit && !_recoveryActive && target > _effectiveBaseWindow + deadband)
+            {
+                long step = Math.Max(32L * 1024L, _effectiveBaseWindow / 2L);
+                _effectiveBaseWindow = (int)Math.Min(target, _effectiveBaseWindow + step);
+                _effectiveGrowCount++;
+            }
+            if (target + deadband < _effectiveBaseWindow)
+            {
+                long step = Math.Max(16L * 1024L, _effectiveBaseWindow / 16L);
+                _effectiveBaseWindow = (int)Math.Max(target, _effectiveBaseWindow - step);
+                _effectiveShrinkCount++;
+            }
+        }
+        _effectiveBaseWindow = Math.Clamp(_effectiveBaseWindow, _effectiveWindowFloor, _effectiveWindowCap);
+        SetEffectiveWindowLocked(_recoveryActive
+            ? Math.Min(_effectiveWindowCap, _effectiveBaseWindow + _recoveryHeadroomBytes)
+            : _effectiveBaseWindow);
+        _effectiveLimitedSinceCredit = false;
+    }
+
+    private bool OpenRecoveryHeadroomLocked(bool starvation)
+    {
+        if (_effectiveBaseWindow >= _effectiveWindowCap) return false;
+        long percentBytes = (long)_effectiveBaseWindow * _headroomPercent / 100;
+        long desired = Math.Max(_minHeadroomBytes, percentBytes);
+        int capRoom = _effectiveWindowCap - _effectiveBaseWindow;
+        if (desired > capRoom) desired = capRoom;
+        if (desired <= 0) return false;
+        int desiredBytes = (int)desired;
+        if (_recoveryActive && desiredBytes <= _recoveryHeadroomBytes) return false;
+        bool wasActive = _recoveryActive;
+        _recoveryActive = true;
+        _recoveryHeadroomBytes = Math.Max(_recoveryHeadroomBytes, desiredBytes);
+        if (_recoveryHeadroomBytes > _recoveryHeadroomPeak) _recoveryHeadroomPeak = _recoveryHeadroomBytes;
+        if (!wasActive) _recoveryTriggerCount++;
+        if (starvation) _creditStarvationCount++;
+        _lastRecoveryDecayTicks = Stopwatch.GetTimestamp();
+        SetEffectiveWindowLocked(Math.Min(_effectiveWindowCap, _effectiveBaseWindow + _recoveryHeadroomBytes));
+        return true;
+    }
+
+    private void DecayRecoveryHeadroomLocked()
+    {
+        int next = _recoveryHeadroomBytes / 2;
+        int floor = Math.Max(64 * 1024, _effectiveBaseWindow / 32);
+        if (next < floor) next = 0;
+        _recoveryHeadroomBytes = next;
+        _recoveryDecayCount++;
+        if (next == 0)
+        {
+            _recoveryActive = false;
+            _recoveryWithdrawCount++;
+            SetEffectiveWindowLocked(_effectiveBaseWindow);
+        }
+        else
+        {
+            SetEffectiveWindowLocked(Math.Min(_effectiveWindowCap, _effectiveBaseWindow + next));
+        }
+    }
+
+    private void SetEffectiveWindowLocked(int bytes)
+    {
+        _effectiveWindow = bytes;
+        if (bytes < _effectiveMinObserved) _effectiveMinObserved = bytes;
+        if (bytes > _effectiveMaxObserved) _effectiveMaxObserved = bytes;
+    }
+
+    private void LogEffectiveWindowStats()
+    {
+        if (!_effectiveWindowEnabled) return;
+        if (Interlocked.Exchange(ref _effectiveWindowLogged, 1) != 0) return;
+        string text;
+        lock (_gate)
+        {
+            text = "t1-effective-window-stats: mode=" + (_adaptiveWindow ? "adaptive" : "fixed")
+                + " peerWindow=" + _windowBytes.ToString(CultureInfo.InvariantCulture)
+                + " start=" + _effectiveInitialWindow.ToString(CultureInfo.InvariantCulture)
+                + " final=" + _effectiveWindow.ToString(CultureInfo.InvariantCulture)
+                + " min=" + _effectiveMinObserved.ToString(CultureInfo.InvariantCulture)
+                + " max=" + _effectiveMaxObserved.ToString(CultureInfo.InvariantCulture)
+                + " grows=" + _effectiveGrowCount.ToString(CultureInfo.InvariantCulture)
+                + " shrinks=" + _effectiveShrinkCount.ToString(CultureInfo.InvariantCulture)
+                + " recoveryTriggers=" + _recoveryTriggerCount.ToString(CultureInfo.InvariantCulture)
+                + " withdraws=" + _recoveryWithdrawCount.ToString(CultureInfo.InvariantCulture)
+                + " decays=" + _recoveryDecayCount.ToString(CultureInfo.InvariantCulture)
+                + " headroomPeak=" + _recoveryHeadroomPeak.ToString(CultureInfo.InvariantCulture)
+                + " creditStarvations=" + _creditStarvationCount.ToString(CultureInfo.InvariantCulture)
+                + " reorderRecoveries=" + _reorderRecoveryCount.ToString(CultureInfo.InvariantCulture)
+                + " rateMbps=" + (_rateEstimate * 8.0 / 1_000_000.0).ToString("F1", CultureInfo.InvariantCulture)
+                + " srttMs=" + (_srttSeconds * 1000.0).ToString("F1", CultureInfo.InvariantCulture)
+                + " minRttMs=" + (_minRttSeconds * 1000.0).ToString("F1", CultureInfo.InvariantCulture)
+                + " windowStalls=" + _owner.FlowWindowStalls.ToString(CultureInfo.InvariantCulture)
+                + " windowStallMs=" + _owner.FlowWindowStallMilliseconds.ToString("F1", CultureInfo.InvariantCulture);
+        }
+        Console.Error.WriteLine(text);
+    }
 
     /// <inheritdoc />
     public async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken = default)
@@ -321,15 +614,10 @@ public sealed class TunnelFlow : IEntryTcpFlow
             {
                 if (creditToSend > 0)
                 {
-                    try
-                    {
-                        await _owner.WriteFrameAsync(TunnelFrameType.WindowUpdate, _id,
-                            TunnelProtocol.EncodeWindowUpdate(creditToSend), CancellationToken.None).ConfigureAwait(false);
-                    }
-                    catch (Exception exception) when (exception is IOException or ObjectDisposedException)
-                    {
-                        throw new IOException("The tunnel window update could not be sent.", exception);
-                    }
+                    // Credit return is queued for the single mux writer ahead of bulk DATA instead of being
+                    // written inline. The consumer therefore never blocks on a data write held up by carrier
+                    // backpressure, and the credit still travels on the same ordered stream.
+                    _owner.EnqueueWindowUpdate(_id, creditToSend);
                 }
                 return read;
             }
@@ -351,6 +639,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
                 cancellationToken.ThrowIfCancellationRequested();
                 int take = 0;
                 TaskCompletionSource? wait = null;
+                bool limitedByEffective = false;
                 lock (_gate)
                 {
                     if (_failed)
@@ -364,12 +653,77 @@ public sealed class TunnelFlow : IEntryTcpFlow
                     }
                     else
                     {
-                        take = (int)Math.Min(Math.Min(source.Length - offset, _sendWindow), TunnelProtocol.OutboundDataPayload);
-                        _sendWindow -= take;
+                        long available = _sendWindow;
+                        if (_effectiveWindowEnabled)
+                        {
+                            long effectiveAvailable = (long)_effectiveWindow - _inFlightBytes;
+                            if (effectiveAvailable <= 0)
+                            {
+                                limitedByEffective = true;
+                                wait = EnsurePulseLocked(ref _pulse);
+                            }
+                            else if (effectiveAvailable < available)
+                            {
+                                available = effectiveAvailable;
+                            }
+                        }
+                        if (wait is null)
+                        {
+                            take = (int)Math.Min(Math.Min(source.Length - offset, available), TunnelProtocol.OutboundDataChunk);
+                            _sendWindow -= take;
+                            if (_effectiveWindowEnabled)
+                            {
+                                _inFlightBytes += take;
+                                if (_adaptiveWindow)
+                                {
+                                    long stampTicks = Stopwatch.GetTimestamp();
+                                    if (_sendStamps.Count == 0
+                                        && (_rateWindowStartTicks == 0
+                                            || Stopwatch.GetElapsedTime(_lastCreditReturnTicks, stampTicks).TotalSeconds >= 0.05))
+                                    {
+                                        _rateWindowStartTicks = stampTicks;
+                                        _rateWindowBytes = 0;
+                                    }
+                                    _sendStamps.Enqueue(new SendStamp(stampTicks, take));
+                                }
+                            }
+                        }
                     }
                 }
                 if (wait is not null)
                 {
+                    if (limitedByEffective && _adaptiveWindow)
+                    {
+                        bool retryNow = false;
+                        lock (_gate)
+                        {
+                            _effectiveLimitedSinceCredit = true;
+                            long now = Stopwatch.GetTimestamp();
+                            if (_effectiveWaitStartTicks == 0) _effectiveWaitStartTicks = now;
+                            long observed = _owner.ReorderStallCount;
+                            bool reorderNew = observed > _lastObservedReorderStalls;
+                            if (reorderNew)
+                            {
+                                _lastObservedReorderStalls = observed;
+                                _reorderRecoveryCount++;
+                            }
+                            bool starvation = _srttSeconds > 0 && Stopwatch.GetElapsedTime(_effectiveWaitStartTicks, now).TotalSeconds >= StarvationThresholdSeconds();
+                            if ((reorderNew || starvation) && OpenRecoveryHeadroomLocked(starvation))
+                            {
+                                _effectiveWaitStartTicks = 0;
+                                retryNow = true;
+                            }
+                            else if (!_recoveryActive && starvation && _effectiveBaseWindow >= _effectiveWindowCap)
+                            {
+                                if (_effectiveWaitStartTicks != 0)
+                                {
+                                    _creditStarvationCount++;
+                                    _effectiveWaitStartTicks = now;
+                                }
+                            }
+                        }
+                        if (retryNow) continue;
+                    }
                     long stallStarted = Stopwatch.GetTimestamp();
                     _owner.RecordWindowStallStarted();
                     try
@@ -382,7 +736,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
                     }
                     continue;
                 }
-                await _owner.WriteFrameAsync(TunnelFrameType.Data, _id, source.Slice(offset, take), CancellationToken.None).ConfigureAwait(false);
+                await _owner.WriteDataAsync(_id, source.Slice(offset, take)).ConfigureAwait(false);
                 offset += take;
             }
         }
