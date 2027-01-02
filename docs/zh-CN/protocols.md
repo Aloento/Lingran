@@ -4,6 +4,8 @@
 
 Lingran 默认单节点配置使用三级链：基于 UDP 与 TLS 1.3 的 **StreamCore**、使用独立端口的 **FastTCP raw**，以及 **TLS-TCP** 回退。`tlsTcp` 直接选择 TLS-TCP，`http3Exit` 启用 HTTP/3 cover 配置，`l3` 配置段启用原始 IP 的 QUIC-L3 隧道。默认 `streamCore` 配置会为单个节点自动启用 FastTCP raw 中间层及下方两级；`fastTcpFallback: false` 跳过中间层，`tcpFallback: false` 禁用 TLS-TCP（raw-only 仍是显式遗留模式）。
 
+> **v1 目标契约（2027-01-02 修订；当前实现尚未完全满足）：** v1 只保留 **StreamCore、FastTCP raw、TLS-TCP** 三个高速承载；每个承载都必须正确且高速地承载 **TCP、UDP 与 PING（IPv4/IPv6 ICMP）**，并复用现有 FEC/HARQ、公平拥塞控制、窗口、批处理与 L3/PMTU/TUN 能力，不接受慢速通道。所有客户端（Windows/Linux/macOS 的 CLI 与桌面、Android/iOS）都必须具备完整的 **TUN 全局 VPN** 模式，正确且高速转发 TCP/UDP/PING；三个承载 × 三种流量的全部组合都必须保持高抗检测性。**QUIC-L3/HTTP3 不再是独立第四数据承载**：HTTP/3 与 u2Look 仅作为真实 TLS cover 前门保留，QUIC-L3 的 L3 能力将并入三承载共享的统一 L3/TUN 层。本文下文中的“仅 TCP”“显式 opt-in”“平台限制”等只描述当前实现差距，不构成 v1 可接受终态。
+
 ## 一览
 
 | 模式 / profile | ALPN | 传输 | 出口 | 可用性 |

@@ -4,6 +4,8 @@
 
 Lingran's default single-node configuration uses three tiers: **StreamCore** over UDP and TLS 1.3, **FastTCP raw** on a dedicated port, and **TLS-TCP** fallback. `tlsTcp` selects TLS-TCP directly, `http3Exit` enables the HTTP/3 cover profile, and the `l3` section enables the raw-IP QUIC-L3 tunnel. On the default `streamCore` profile, the FastTCP raw middle tier and both lower tiers are enabled automatically for one node; `fastTcpFallback: false` removes the middle tier, and `tcpFallback: false` removes TLS-TCP (raw-only remains an explicit legacy mode).
 
+> **v1 target contract (revised 2027-01-02; current implementation does not yet satisfy it):** v1 keeps only three high-speed carriers: **StreamCore, FastTCP raw, and TLS-TCP**. Every carrier must carry **TCP, UDP, and PING (IPv4/IPv6 ICMP)** correctly and at high speed, reusing the existing FEC/HARQ, fair congestion control, window, batching, and L3/PMTU/TUN mechanisms rather than adding slow paths. Every client (CLI and desktop on Windows/Linux/macOS, plus Android and iOS) must provide a complete **TUN global VPN** mode that carries TCP, UDP, and PING correctly and at high speed. All combinations of the three carriers and three traffic types must maintain strong anti-detection. **QUIC-L3/HTTP3 is no longer an independent fourth data carrier**: HTTP/3 and u2Look remain only as a real-TLS cover front door, while QUIC-L3's L3 capabilities will move into the unified L3/TUN layer shared by the three carriers. Statements below such as "TCP only", "explicit opt-in", and platform limitations describe current implementation gaps only and are not acceptable v1 endpoints.
+
 ## At a glance
 
 | Mode / profile | ALPN | Transport | Exits | Availability |
