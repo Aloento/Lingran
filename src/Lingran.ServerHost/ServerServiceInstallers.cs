@@ -3,7 +3,7 @@ using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
-using Lingran.L3.Hosts;
+
 
 namespace Lingran.ServerHost;
 
@@ -150,8 +150,8 @@ internal static class ServerServiceFileOperations
 
 internal static class ServerServiceProcess
 {
-    internal static async Task<L3CommandResult> RunAsync(
-        IL3CommandRunner runner, string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    internal static async Task<ServiceCommandResult> RunAsync(
+        IServiceCommandRunner runner, string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
         try
         {
@@ -179,13 +179,13 @@ internal sealed class LinuxSystemdServiceInstaller
 {
     private enum SystemdUnitActivity { Active, Inactive, Unknown }
     private readonly record struct SystemdUnitActivityResult(SystemdUnitActivity Activity, int ExitCode);
-    private readonly IL3CommandRunner _runner;
+    private readonly IServiceCommandRunner _runner;
     private readonly IServerServiceFileSystem _files;
     private readonly LinuxSystemdLayout _layout;
     private readonly bool _enforceHost;
 
     internal LinuxSystemdServiceInstaller(
-        IL3CommandRunner runner, IServerServiceFileSystem files, LinuxSystemdLayout layout, bool enforceHost = true)
+        IServiceCommandRunner runner, IServerServiceFileSystem files, LinuxSystemdLayout layout, bool enforceHost = true)
     {
         ArgumentNullException.ThrowIfNull(runner);
         ArgumentNullException.ThrowIfNull(files);
@@ -265,7 +265,7 @@ internal sealed class LinuxSystemdServiceInstaller
         return ServerServiceUninstallOutcome.Uninstalled;
     }
 
-    internal async Task<L3CommandResult> StatusAsync(string serviceName, CancellationToken cancellationToken = default)
+    internal async Task<ServiceCommandResult> StatusAsync(string serviceName, CancellationToken cancellationToken = default)
     {
         ServerServiceNames.ValidateServiceName(serviceName);
         string systemctl = EnsureHost(requireRoot: false);
@@ -300,7 +300,7 @@ internal sealed class LinuxSystemdServiceInstaller
 
     private async Task<SystemdUnitActivityResult> GetUnitActivityAsync(string systemctl, string unitName, CancellationToken cancellationToken)
     {
-        L3CommandResult result = await RunSystemctlAsync(systemctl, ["is-active", unitName], cancellationToken).ConfigureAwait(false);
+        ServiceCommandResult result = await RunSystemctlAsync(systemctl, ["is-active", unitName], cancellationToken).ConfigureAwait(false);
         string state = result.StandardOutput.Trim().ToLowerInvariant();
         if (result.Succeeded)
         {
@@ -314,13 +314,13 @@ internal sealed class LinuxSystemdServiceInstaller
 
     private async Task RequireSystemctlAsync(string systemctl, IReadOnlyList<string> arguments, string message, CancellationToken cancellationToken)
     {
-        L3CommandResult result = await RunSystemctlAsync(systemctl, arguments, cancellationToken).ConfigureAwait(false);
+        ServiceCommandResult result = await RunSystemctlAsync(systemctl, arguments, cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded)
             throw new ServerServiceException(ServerServiceErrorCodes.CommandFailed,
                 message + " (exit " + ServerServiceProcess.FormatExit(result.ExitCode) + ").");
     }
 
-    private Task<L3CommandResult> RunSystemctlAsync(string systemctl, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    private Task<ServiceCommandResult> RunSystemctlAsync(string systemctl, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
         => ServerServiceProcess.RunAsync(_runner, systemctl, arguments, cancellationToken);
 }
 
@@ -332,13 +332,13 @@ internal sealed class LinuxSystemdServiceInstaller
 internal sealed class MacOsLaunchdServiceInstaller
 {
     private const int LoadedStateExit = 0;
-    private readonly IL3CommandRunner _runner;
+    private readonly IServiceCommandRunner _runner;
     private readonly IServerServiceFileSystem _files;
     private readonly MacOsLaunchdLayout _layout;
     private readonly bool _enforceHost;
 
     internal MacOsLaunchdServiceInstaller(
-        IL3CommandRunner runner, IServerServiceFileSystem files, MacOsLaunchdLayout layout, bool enforceHost = true)
+        IServiceCommandRunner runner, IServerServiceFileSystem files, MacOsLaunchdLayout layout, bool enforceHost = true)
     {
         ArgumentNullException.ThrowIfNull(runner);
         ArgumentNullException.ThrowIfNull(files);
@@ -412,7 +412,7 @@ internal sealed class MacOsLaunchdServiceInstaller
         return ServerServiceUninstallOutcome.Uninstalled;
     }
 
-    internal async Task<L3CommandResult> StatusAsync(string serviceName, CancellationToken cancellationToken = default)
+    internal async Task<ServiceCommandResult> StatusAsync(string serviceName, CancellationToken cancellationToken = default)
     {
         ServerServiceNames.ValidateServiceName(serviceName);
         EnsureHost(requireRoot: false, requireInstallTools: false);
@@ -448,14 +448,14 @@ internal sealed class MacOsLaunchdServiceInstaller
 
     private async Task<bool> IsLoadedAsync(string domainTarget, CancellationToken cancellationToken)
     {
-        L3CommandResult result = await RunLaunchctlAsync(["print", domainTarget], cancellationToken).ConfigureAwait(false);
+        ServiceCommandResult result = await RunLaunchctlAsync(["print", domainTarget], cancellationToken).ConfigureAwait(false);
         if (result.ExitCode == LoadedStateExit) return true;
         if (IsNotLoaded(result)) return false;
         throw new ServerServiceException(ServerServiceErrorCodes.CommandFailed,
             "launchctl print failed (exit " + ServerServiceProcess.FormatExit(result.ExitCode) + ").");
     }
 
-    private static bool IsNotLoaded(L3CommandResult result)
+    private static bool IsNotLoaded(ServiceCommandResult result)
     {
         string text = (result.StandardError + "\n" + result.StandardOutput).ToLowerInvariant();
         return text.Contains("could not find service", StringComparison.Ordinal)
@@ -470,13 +470,13 @@ internal sealed class MacOsLaunchdServiceInstaller
 
     private async Task RequireProcessAsync(string executable, IReadOnlyList<string> arguments, string message, CancellationToken cancellationToken)
     {
-        L3CommandResult result = await ServerServiceProcess.RunAsync(_runner, executable, arguments, cancellationToken).ConfigureAwait(false);
+        ServiceCommandResult result = await ServerServiceProcess.RunAsync(_runner, executable, arguments, cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded)
             throw new ServerServiceException(ServerServiceErrorCodes.CommandFailed,
                 message + " (exit " + ServerServiceProcess.FormatExit(result.ExitCode) + ").");
     }
 
-    private Task<L3CommandResult> RunLaunchctlAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    private Task<ServiceCommandResult> RunLaunchctlAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
         => ServerServiceProcess.RunAsync(_runner, _layout.LaunchctlPath, arguments, cancellationToken);
 }
 
@@ -492,7 +492,7 @@ internal sealed class WindowsScmServiceInstaller
     private const int RunningState = 4;
     private static readonly Regex StatePattern = new(@"(?im)^\s*STATE\s*:\s*(\d+)\b", RegexOptions.CultureInvariant);
 
-    private readonly IL3CommandRunner _runner;
+    private readonly IServiceCommandRunner _runner;
     private readonly IServerServiceFileSystem _files;
     private readonly WindowsScmLayout _layout;
     private readonly bool _enforceHost;
@@ -502,7 +502,7 @@ internal sealed class WindowsScmServiceInstaller
     private readonly TimeSpan _pollInterval;
 
     internal WindowsScmServiceInstaller(
-        IL3CommandRunner runner,
+        IServiceCommandRunner runner,
         IServerServiceFileSystem files,
         WindowsScmLayout layout,
         bool enforceHost = true,
@@ -538,21 +538,21 @@ internal sealed class WindowsScmServiceInstaller
         EnsureHost(requireAdministrator: true);
         EnsureProgram(definition);
         string name = definition.ServiceName;
-        L3CommandResult existing = await RunScAsync(["query", name], cancellationToken).ConfigureAwait(false);
+        ServiceCommandResult existing = await RunScAsync(["query", name], cancellationToken).ConfigureAwait(false);
         if (existing.Succeeded)
             throw new ServerServiceException(ServerServiceErrorCodes.AlreadyInstalled,
                 "Windows service '" + name + "' already exists; remove it with 'ServerHost service uninstall --name " + name + "' before reinstalling.");
         if (existing.ExitCode != ServiceDoesNotExistExit)
             throw CommandFailed("sc.exe query failed before install", existing.ExitCode);
-        L3CommandResult create = await RunScAsync(definition.BuildScCreateArguments(), cancellationToken).ConfigureAwait(false);
+        ServiceCommandResult create = await RunScAsync(definition.BuildScCreateArguments(), cancellationToken).ConfigureAwait(false);
         if (!create.Succeeded)
             throw CommandFailed("sc.exe create failed; no service start was attempted", create.ExitCode);
-        L3CommandResult failure = await RunScAsync(definition.BuildScFailureArguments(), cancellationToken).ConfigureAwait(false);
+        ServiceCommandResult failure = await RunScAsync(definition.BuildScFailureArguments(), cancellationToken).ConfigureAwait(false);
         if (!failure.Succeeded)
             throw CommandFailed("sc.exe failure failed; service '" + name + "' was created but failure recovery was not configured; remove it with 'ServerHost service uninstall --name " + name + "'", failure.ExitCode);
         if (startService)
         {
-            L3CommandResult start = await RunScAsync(["start", name], cancellationToken).ConfigureAwait(false);
+            ServiceCommandResult start = await RunScAsync(["start", name], cancellationToken).ConfigureAwait(false);
             if (!start.Succeeded)
                 throw CommandFailed("sc.exe start failed; service '" + name + "' was created but did not start; inspect " + definition.WindowsLogPath + " and remove it with 'ServerHost service uninstall --name " + name + "'", start.ExitCode);
             bool running = await WaitForStateAsync(name, RunningState, cancellationToken).ConfigureAwait(false);
@@ -561,7 +561,7 @@ internal sealed class WindowsScmServiceInstaller
                     "sc.exe query did not report Windows service '" + name + "' RUNNING after start; inspect " + definition.WindowsLogPath + ".");
             return ServerServiceInstallOutcome.Started;
         }
-        L3CommandResult readback = await RunScAsync(["query", name], cancellationToken).ConfigureAwait(false);
+        ServiceCommandResult readback = await RunScAsync(["query", name], cancellationToken).ConfigureAwait(false);
         if (!readback.Succeeded)
             throw new ServerServiceException(ServerServiceErrorCodes.ReadbackFailed,
                 "sc.exe query could not confirm installed Windows service '" + name + "' after create (exit " + ServerServiceProcess.FormatExit(readback.ExitCode) + ").");
@@ -573,7 +573,7 @@ internal sealed class WindowsScmServiceInstaller
     {
         ServerServiceNames.ValidateServiceName(serviceName);
         EnsureHost(requireAdministrator: true);
-        L3CommandResult query = await RunScAsync(["query", serviceName], cancellationToken).ConfigureAwait(false);
+        ServiceCommandResult query = await RunScAsync(["query", serviceName], cancellationToken).ConfigureAwait(false);
         if (!query.Succeeded)
         {
             if (query.ExitCode == ServiceDoesNotExistExit) return ServerServiceUninstallOutcome.NotInstalled;
@@ -585,7 +585,7 @@ internal sealed class WindowsScmServiceInstaller
                 "sc.exe query output did not report a Windows service state for '" + serviceName + "'; service was not removed.");
         if (state != StoppedState)
         {
-            L3CommandResult stop = await RunScAsync(["stop", serviceName], cancellationToken).ConfigureAwait(false);
+            ServiceCommandResult stop = await RunScAsync(["stop", serviceName], cancellationToken).ConfigureAwait(false);
             if (!stop.Succeeded)
                 throw CommandFailed("sc.exe stop failed; Windows service '" + serviceName + "' was not removed", stop.ExitCode);
             bool stopped = await WaitForStateAsync(serviceName, StoppedState, cancellationToken).ConfigureAwait(false);
@@ -593,12 +593,12 @@ internal sealed class WindowsScmServiceInstaller
                 throw new ServerServiceException(ServerServiceErrorCodes.ReadbackFailed,
                     "Windows service '" + serviceName + "' did not report STOPPED after stop; service was not removed.");
         }
-        L3CommandResult delete = await RunScAsync(["delete", serviceName], cancellationToken).ConfigureAwait(false);
+        ServiceCommandResult delete = await RunScAsync(["delete", serviceName], cancellationToken).ConfigureAwait(false);
         if (!delete.Succeeded)
             throw CommandFailed("sc.exe delete failed for Windows service '" + serviceName + "'", delete.ExitCode);
         for (int attempt = 0; attempt < _maxPollAttempts; attempt++)
         {
-            L3CommandResult verify = await RunScAsync(["query", serviceName], cancellationToken).ConfigureAwait(false);
+            ServiceCommandResult verify = await RunScAsync(["query", serviceName], cancellationToken).ConfigureAwait(false);
             if (!verify.Succeeded)
             {
                 if (verify.ExitCode == ServiceDoesNotExistExit) return ServerServiceUninstallOutcome.Uninstalled;
@@ -610,7 +610,7 @@ internal sealed class WindowsScmServiceInstaller
             "Windows service '" + serviceName + "' still exists after sc.exe delete.");
     }
 
-    internal async Task<L3CommandResult> StatusAsync(string serviceName, CancellationToken cancellationToken = default)
+    internal async Task<ServiceCommandResult> StatusAsync(string serviceName, CancellationToken cancellationToken = default)
     {
         ServerServiceNames.ValidateServiceName(serviceName);
         EnsureHost(requireAdministrator: false);
@@ -645,7 +645,7 @@ internal sealed class WindowsScmServiceInstaller
     {
         for (int attempt = 0; attempt < _maxPollAttempts; attempt++)
         {
-            L3CommandResult query = await RunScAsync(["query", serviceName], cancellationToken).ConfigureAwait(false);
+            ServiceCommandResult query = await RunScAsync(["query", serviceName], cancellationToken).ConfigureAwait(false);
             if (!query.Succeeded)
                 throw new ServerServiceException(ServerServiceErrorCodes.ReadbackFailed,
                     "sc.exe query failed while waiting for Windows service '" + serviceName + "' state (exit " + ServerServiceProcess.FormatExit(query.ExitCode) + ").");
@@ -670,7 +670,7 @@ internal sealed class WindowsScmServiceInstaller
     private static ServerServiceException CommandFailed(string message, int exitCode)
         => new(ServerServiceErrorCodes.CommandFailed, message + " (exit " + ServerServiceProcess.FormatExit(exitCode) + ").");
 
-    private Task<L3CommandResult> RunScAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    private Task<ServiceCommandResult> RunScAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
         => ServerServiceProcess.RunAsync(_runner, _layout.ScExePath, arguments, cancellationToken);
 
     private static bool IsAdministrator()

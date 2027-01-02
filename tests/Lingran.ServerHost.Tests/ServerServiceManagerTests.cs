@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
-using Lingran.L3.Hosts;
+using Lingran.ServerHost;
 
 namespace Lingran.ServerHost.Tests;
 
@@ -51,20 +51,20 @@ public sealed class ServerServiceManagerTests
         public string Joined => string.Join(" ", Arguments);
     }
 
-    private sealed class ScriptedRunner : IL3CommandRunner
+    private sealed class ScriptedRunner : IServiceCommandRunner
     {
-        private readonly Func<string, IReadOnlyList<string>, L3CommandResult> _handler;
-        public ScriptedRunner(Func<string, IReadOnlyList<string>, L3CommandResult> handler) => _handler = handler;
+        private readonly Func<string, IReadOnlyList<string>, ServiceCommandResult> _handler;
+        public ScriptedRunner(Func<string, IReadOnlyList<string>, ServiceCommandResult> handler) => _handler = handler;
         public List<Call> Calls { get; } = [];
-        public ValueTask<L3CommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
+        public ValueTask<ServiceCommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
         {
             Calls.Add(new Call(executable, arguments.ToArray()));
             return ValueTask.FromResult(_handler(executable, arguments));
         }
     }
 
-    private static L3CommandResult Ok(string output = "") => new(0, output, string.Empty);
-    private static L3CommandResult Fail(int exitCode, string output = "", string error = "") => new(exitCode, output, error);
+    private static ServiceCommandResult Ok(string output = "") => new(0, output, string.Empty);
+    private static ServiceCommandResult Fail(int exitCode, string output = "", string error = "") => new(exitCode, output, error);
 
     private static LinuxSystemdLayout MakeLinuxLayout() => new()
     {
@@ -130,16 +130,16 @@ public sealed class ServerServiceManagerTests
         UserName = "root",
     };
 
-    private static L3CommandResult LaunchdNotLoaded() => Fail(113, "Could not find service \"" + ServiceName + "\" in domain for system", string.Empty);
+    private static ServiceCommandResult LaunchdNotLoaded() => Fail(113, "Could not find service \"" + ServiceName + "\" in domain for system", string.Empty);
 
-    private static L3CommandResult ScQuery(int state)
+    private static ServiceCommandResult ScQuery(int state)
     {
         string label = state switch { 1 => "STOPPED", 2 => "START_PENDING", 3 => "STOP_PENDING", 4 => "RUNNING", _ => "UNKNOWN" };
         return Ok("SERVICE_NAME: " + ServiceName + "\n        TYPE               : 10  WIN32_OWN_PROCESS\n        STATE              : " +
             state.ToString(CultureInfo.InvariantCulture) + "  " + label + "\n        WIN32_EXIT_CODE    : 0  (0x0)\n");
     }
 
-    private static L3CommandResult ServiceAbsent() => Fail(1060, string.Empty, "[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\n\nThe specified service does not exist as an installed service.\n");
+    private static ServiceCommandResult ServiceAbsent() => Fail(1060, string.Empty, "[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\n\nThe specified service does not exist as an installed service.\n");
 
     private static ServerServiceDefinition MakeWindowsDefinition() => new()
     {
@@ -389,7 +389,7 @@ public sealed class ServerServiceManagerTests
     {
         var files = MakeLinuxFiles();
         var runner = new ScriptedRunner((_, _) => Fail(3, "inactive\n"));
-        L3CommandResult result = await MakeLinuxInstaller(runner, files).StatusAsync(ServiceName);
+        ServiceCommandResult result = await MakeLinuxInstaller(runner, files).StatusAsync(ServiceName);
         Assert.Equal(3, result.ExitCode);
         Assert.Equal("inactive\n", result.StandardOutput);
         Assert.Equal("--no-pager --full status " + ServiceName + ".service", runner.Calls[0].Joined);
@@ -644,7 +644,7 @@ public sealed class ServerServiceManagerTests
     {
         var files = MakeMacFiles();
         var runner = new ScriptedRunner((_, _) => LaunchdNotLoaded());
-        L3CommandResult result = await MakeMacInstaller(runner, files).StatusAsync(ServiceName);
+        ServiceCommandResult result = await MakeMacInstaller(runner, files).StatusAsync(ServiceName);
         Assert.Equal(113, result.ExitCode);
         Assert.Equal("print system/" + ServiceName, runner.Calls[0].Joined);
     }
@@ -878,8 +878,8 @@ public sealed class ServerServiceManagerTests
             "delete" => SetAndDelete(),
             _ => Fail(99),
         });
-        L3CommandResult SetAndOk(Action action) { action(); return Ok(); }
-        L3CommandResult SetAndDelete() { deleted = true; return Ok(); }
+        ServiceCommandResult SetAndOk(Action action) { action(); return Ok(); }
+        ServiceCommandResult SetAndDelete() { deleted = true; return Ok(); }
         ServerServiceUninstallOutcome outcome = await MakeWindowsInstaller(runner, files).UninstallAsync(ServiceName);
         Assert.Equal(ServerServiceUninstallOutcome.Uninstalled, outcome);
         Assert.Equal(
@@ -899,7 +899,7 @@ public sealed class ServerServiceManagerTests
         var files = MakeWindowsFiles();
         bool deleted = false;
         var runner = new ScriptedRunner((_, arguments) => arguments[0] == "query" ? (deleted ? ServiceAbsent() : ScQuery(1)) : arguments[0] == "delete" ? SetDeleted() : Fail(99));
-        L3CommandResult SetDeleted() { deleted = true; return Ok(); }
+        ServiceCommandResult SetDeleted() { deleted = true; return Ok(); }
         ServerServiceUninstallOutcome outcome = await MakeWindowsInstaller(runner, files).UninstallAsync(ServiceName);
         Assert.Equal(ServerServiceUninstallOutcome.Uninstalled, outcome);
         Assert.Equal(["query " + ServiceName, "delete " + ServiceName, "query " + ServiceName], runner.Calls.Select(call => call.Joined).ToArray());
@@ -922,7 +922,7 @@ public sealed class ServerServiceManagerTests
     {
         var files = MakeWindowsFiles();
         var runner = new ScriptedRunner((_, _) => Fail(1060, "SC output\n", "SC error\n"));
-        L3CommandResult result = await MakeWindowsInstaller(runner, files).StatusAsync(ServiceName);
+        ServiceCommandResult result = await MakeWindowsInstaller(runner, files).StatusAsync(ServiceName);
         Assert.Equal(1060, result.ExitCode);
         Assert.Equal("SC output\n", result.StandardOutput);
         Assert.Equal("SC error\n", result.StandardError);
@@ -943,9 +943,9 @@ public sealed class ServerServiceManagerTests
     [Fact]
     public void CommandRunner_DefaultTimeoutIs15SecondsAndServiceCommandsUse45Seconds()
     {
-        Assert.Equal(TimeSpan.FromSeconds(15), L3ProcessCommandRunner.DefaultTimeout);
-        Assert.Equal(TimeSpan.FromSeconds(15), new L3ProcessCommandRunner().Timeout);
-        Assert.Equal(TimeSpan.FromSeconds(45), new L3ProcessCommandRunner(TimeSpan.FromSeconds(45)).Timeout);
+        Assert.Equal(TimeSpan.FromSeconds(15), ServiceProcessCommandRunner.DefaultTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(15), new ServiceProcessCommandRunner().Timeout);
+        Assert.Equal(TimeSpan.FromSeconds(45), new ServiceProcessCommandRunner(TimeSpan.FromSeconds(45)).Timeout);
         Assert.Equal(45, ServerServiceCommandLine.ServiceCommandTimeoutSeconds);
     }
 

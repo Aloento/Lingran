@@ -5,8 +5,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Lingran.L3.Hosts" />
-    <InternalsVisibleTo Include="Lingran.L3.Hosts.Tests" />
+
+
     <InternalsVisibleTo Include="Lingran.Tun.Host.Tests" />
   </ItemGroup>
 

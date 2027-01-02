@@ -22,7 +22,7 @@ REMOVED_PROJECTS = (
     "Gateway", "KernelGateway", "Relay", "Firewall",
     "Socks5", "Identity", "Rollout", "Qr",
     "H3Bridge", "H3Client", "ClientHost.H3", "ServerHost.H3Probe",
-    "QuicStreams", "QuicLook", "L3.Quic",
+    "QuicStreams", "QuicLook", "L3.Quic", "L3.Hosts",
 )
 
 REMOVED_DIRECTORIES = (
@@ -69,6 +69,7 @@ REMOVED_DIRECTORIES = (
     "src/Lingran.QuicStreams", "tests/Lingran.QuicStreams.Tests",
     "src/Lingran.QuicLook", "tests/Lingran.QuicLook.Tests",
     "src/Lingran.L3.Quic", "tests/Lingran.L3.Quic.Tests",
+    "src/Lingran.L3.Hosts", "tests/Lingran.L3.Hosts.Tests",
 )
 
 
