@@ -5,10 +5,9 @@ using Lingran.Mobile.iOS.Core;
 namespace Lingran.Mobile.iOS.Platforms.Ios;
 
 /// <summary>
-/// Production app-side controller: validates the shared App Group L3 configuration, installs a
-/// NETunnelProviderManager pointing at the packet-tunnel extension, and starts/stops its session.
-/// The extension process independently loads the same config, trust roots and secret files from the
-/// App Group container. No server address, trust root or credential is fabricated in code.
+/// App-side controller for the packet-tunnel extension. This build has no iOS VPN client, so
+/// StartAsync fails closed before touching NetworkExtension; StopAsync still requests that an
+/// existing NetworkExtension tunnel stop.
 /// </summary>
 public sealed class IosVpnProviderController : IIosVpnController
 {
@@ -42,52 +41,10 @@ public sealed class IosVpnProviderController : IIosVpnController
     }
 
     /// <inheritdoc />
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    public Task StartAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string containerRoot = GetContainerRoot();
-        // Fail closed in the app before touching NetworkExtension: the same strict loader the
-        // extension uses validates config, trust roots and credentials here. Disposed after use;
-        // the extension reads the shared files again in its own process.
-        IosTunnelCapture capture;
-        using (IosL3Configuration configuration = await IosL3ConfigStore.LoadAsync(
-            IosL3AppGroup.CreatePaths(containerRoot), cancellationToken: cancellationToken).ConfigureAwait(false))
-        {
-            capture = configuration.Profile.Capture;
-        }
-        IosTunnelBypassGuard bypassGuard = IosTunnelBypassGuard.ForCapture(capture);
-
-        NETunnelProviderManager manager = await FindManagerAsync(cancellationToken).ConfigureAwait(false);
-        await manager.LoadFromPreferencesAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        var protocol = new NETunnelProviderProtocol
-        {
-            ProviderBundleIdentifier = ProviderBundleIdentifier,
-            ServerAddress = "lingran-l3",
-        };
-        // Full capture opts into include-all-networks + enforced routes (no fallback outside the
-        // tunnel); split capture keeps NetworkExtension's split-routing behavior.
-        protocol.IncludeAllNetworks = bypassGuard.IncludeAllNetworks;
-        if (bypassGuard.ExcludeLocalNetworks is bool excludeLocalNetworks)
-            protocol.ExcludeLocalNetworks = excludeLocalNetworks;
-        if (bypassGuard.EnforceRoutes is bool enforceRoutes && OperatingSystem.IsIOSVersionAtLeast(16, 4))
-            protocol.EnforceRoutes = enforceRoutes;
-        protocol.ProviderConfiguration = new NSDictionary<NSString, NSObject>(new NSString("l3"), new NSString("v1"));
-        manager.ProtocolConfiguration = protocol;
-        manager.LocalizedDescription = "Lingran L3";
-        manager.Enabled = true;
-        manager.OnDemandEnabled = false;
-        await manager.SaveToPreferencesAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        await manager.LoadFromPreferencesAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (manager.Connection is not NETunnelProviderSession session)
-            throw new InvalidOperationException("NetworkExtension did not create a NETunnelProviderSession for the packet-tunnel provider.");
-        bool accepted = session.StartTunnel(new NSDictionary<NSString, NSObject>(), out NSError? error);
-        if (!accepted)
-            throw new InvalidOperationException("NetworkExtension refused to start the packet tunnel: " + (error?.LocalizedDescription ?? "unknown error"));
-        lock (_gate)
-        {
-            _manager = manager;
-            _status = new IosTunnelStatus(IosTunnelPhase.Starting, "NetworkExtension accepted the start request; waiting for the provider.");
-        }
+        throw new InvalidOperationException("No iOS VPN client is available in this build.");
     }
 
     /// <inheritdoc />
@@ -101,15 +58,6 @@ public sealed class IosVpnProviderController : IIosVpnController
             _manager = manager;
             _status = new IosTunnelStatus(IosTunnelPhase.Stopping, "Requested that NetworkExtension stop the packet tunnel.");
         }
-    }
-
-    private static string GetContainerRoot()
-    {
-        NSUrl? container = NSFileManager.DefaultManager.GetContainerUrl(IosL3AppGroup.Identifier);
-        string? root = container?.Path;
-        if (string.IsNullOrWhiteSpace(root))
-            throw new IosL3ConfigurationException(["App Group container " + IosL3AppGroup.Identifier + " is unavailable; the app must be signed with the application-groups entitlement and installed with a matching provisioning profile."]);
-        return root;
     }
 
     private static async Task<NETunnelProviderManager> FindManagerAsync(CancellationToken cancellationToken)

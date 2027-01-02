@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using Lingran.Auth;
-using Lingran.QuicStreams;
 using Lingran.ClientHost;
 using Lingran.Config;
 using Lingran.Exit;
@@ -187,7 +186,6 @@ public sealed class TlsTcpFallbackConfigTests
 
     [Theory]
     [InlineData("\"tlsTcp\"")]
-    [InlineData("\"http3Exit\"")]
     public void TcpFallback_is_rejected_for_non_streamcore_profiles(string profile)
     {
         string json = WithQuicStream("{ \"profile\": " + profile + ", \"tcpFallback\": true }");
@@ -269,7 +267,6 @@ public sealed class TlsTcpFallbackConfigTests
 
     [Theory]
     [InlineData("\"tlsTcp\"")]
-    [InlineData("\"http3Exit\"")]
     public void Server_tcpFallback_is_rejected_for_non_streamcore_profiles(string profile)
     {
         ConfigResult<ServerConfig> result = ConfigCodec.ParseServer(

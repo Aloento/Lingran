@@ -1,5 +1,8 @@
 namespace Lingran.Mobile.iOS.Core;
 
+/// <summary>Explicit file locations for the mobile configuration inside the shared App Group container.</summary>
+public sealed record IosL3ConfigPaths(string ConfigPath, string SecretFileRoot, string TrustRootPemPath);
+
 /// <summary>App Group and file layout shared by the containing app and the packet-tunnel extension.</summary>
 public static class IosL3AppGroup
 {

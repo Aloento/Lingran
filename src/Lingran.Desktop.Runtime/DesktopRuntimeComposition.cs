@@ -1,9 +1,7 @@
 using Lingran.ClientHost;
 using Lingran.Config;
 using Lingran.FastTcp.Raw;
-using Lingran.MsQuic.Hosting;
 using Lingran.Policy;
-using Lingran.QuicStreams;
 using Lingran.SystemDns.Host;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
@@ -21,7 +19,7 @@ internal sealed record DesktopCompositionResult(DesktopRuntimeComposition? Compo
 /// <summary>
 /// Owns everything created for one host: trust anchors, explicit DNS host, resolved secrets (via the host),
 /// and the real ClientHost bound by the configured carrier composer (default StreamCore with FastTCP raw and TLS-TCP
-/// fallback, explicit tlsTcp, or explicit opt-in http3Exit). Disposal stops the ClientHost first
+/// fallback or explicit tlsTcp). Disposal stops the ClientHost first
 /// (which stops EntryServer and its runtimes), then releases the DNS host and trust anchors.
 /// </summary>
 internal sealed class DesktopRuntimeComposition : IAsyncDisposable
@@ -34,18 +32,16 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
     private readonly IReadOnlyList<IClientHostDirectTcpExit> _exits;
     private int _disposed;
 
-    private DesktopRuntimeComposition(global::Lingran.ClientHost.ClientHost host, DesktopDnsRuntime? dns, DesktopTrustRootStore? httpTrust, DesktopTrustRootStore? dnsTrust, QuicStreamClientOptions? quicOptions, IReadOnlyList<IClientHostDirectTcpExit> exits)
+    private DesktopRuntimeComposition(global::Lingran.ClientHost.ClientHost host, DesktopDnsRuntime? dns, DesktopTrustRootStore? httpTrust, DesktopTrustRootStore? dnsTrust, IReadOnlyList<IClientHostDirectTcpExit> exits)
     {
         _host = host;
         _dns = dns;
         _httpTrust = httpTrust;
         _dnsTrust = dnsTrust;
-        QuicOptions = quicOptions;
         _exits = exits;
     }
 
     internal global::Lingran.ClientHost.ClientHost Host => _host ?? throw new ObjectDisposedException(nameof(DesktopRuntimeComposition));
-    internal QuicStreamClientOptions? QuicOptions { get; }
     internal bool SystemDnsEnabled => _systemDns is { IsRunning: true };
 
     /// <summary>
@@ -114,19 +110,6 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             new DesktopRuntimeDiagnostic(DesktopSystemDns.UnavailableCode, "$.systemDns", failureMessage, DesktopRuntimeDiagnosticSeverity.Warning));
     }
     internal bool IsUdpAssociateAvailable => _exits.Any(static exit => exit is IClientHostDirectUdpExit { IsUdpEnabled: true });
-
-    internal static QuicStreamClientOptions BuildHttp3ExitOptions(ClientConfig config, IReadOnlyList<System.Security.Cryptography.X509Certificates.X509Certificate2> trustRoots)
-    {
-        ArgumentNullException.ThrowIfNull(config);
-        ArgumentNullException.ThrowIfNull(trustRoots);
-        ClientQuicStreamConfig configured = config.QuicStream ?? new ClientQuicStreamConfig();
-        return new QuicStreamClientOptions
-        {
-            Profile = QuicStreamProfile.Http3Exit,
-            LookProfile = configured.LookProfile,
-            TrustRoots = trustRoots,
-        };
-    }
 
     internal static async ValueTask<DesktopCompositionResult> CreateAsync(DesktopLoadedConfig loaded, CancellationToken cancellationToken)
     {
@@ -200,7 +183,6 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<System.Security.Cryptography.X509Certificates.X509Certificate2> trustRoots = httpTrust?.Certificates ?? [];
             ClientQuicStreamConfig configured = loaded.Config.QuicStream ?? new ClientQuicStreamConfig();
-            QuicStreamClientOptions? quicOptions = null;
             var hostOptions = new ClientHostOptions
             {
                 PolicyContext = new PolicyEvaluationContext { Sticky = new ExitStickyState() },
@@ -331,12 +313,6 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                         exits = TlsTcpClientHostComposer.Bind(loaded.Plan, secrets, tlsTcpOptions)
                             .Select(static binding => binding.Exit).ToArray();
                     }
-                    else if (configured.Profile == QuicStreamProfile.Http3Exit)
-                    {
-                        quicOptions = BuildHttp3ExitOptions(loaded.Config, trustRoots);
-                        exits = QuicStreamClientHostComposer.Bind(loaded.Plan, secrets, quicOptions)
-                            .Select(static binding => binding.Exit).ToArray();
-                    }
                     else
                     {
                         return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
@@ -348,11 +324,6 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 host = global::Lingran.ClientHost.ClientHost.Create(
                     loaded.Plan, loaded.PolicySnapshot, exits, secrets, hostOptions);
                 secrets = null; // Ownership transferred to the real ClientHost.
-            }
-            catch (MsQuicHostBindingException exception)
-            {
-                return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
-                    exception.Code, "$", exception.Message)]);
             }
             catch (StreamCoreClientHostBindingException exception)
             {
@@ -384,7 +355,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                     "desktop_runtime.host_composition_failed", "$", "The client host could not be composed.")]);
             }
 
-            var composition = new DesktopRuntimeComposition(host, dnsRuntime, httpTrust, dnsTrust, quicOptions, composedExits!);
+            var composition = new DesktopRuntimeComposition(host, dnsRuntime, httpTrust, dnsTrust, composedExits!);
             transferred = true;
             return new DesktopCompositionResult(composition, compositionDiagnostics);
         }

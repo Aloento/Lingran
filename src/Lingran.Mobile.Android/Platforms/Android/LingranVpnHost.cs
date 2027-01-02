@@ -19,15 +19,14 @@ public sealed record VpnServiceStatus(VpnPhase Phase, string Message)
 }
 
 /// <summary>
-/// Process-local Android VPN control point. Holds the real <see cref="L3QuicTunClient"/>
-/// loaded by <c>AndroidL3ClientRuntime</c> from the shared client v1 document under the app's
-/// private files directory, together with its capture plan and owned certificate configuration.
-/// Null is the explicit fail-closed/unconfigured state: MainActivity never requests consent or
-/// starts the service for a null client, and the service never establishes a TUN without one.
+/// Process-local Android VPN control point. Holds the installed shared tunnel client
+/// (<see cref="IL3TunClient"/>), its capture plan and any owned configuration. Null is the explicit
+/// fail-closed/unconfigured state: MainActivity never requests consent or starts the service for a
+/// null client, and the service never establishes a TUN without one.
 /// </summary>
 public static class LingranVpnHost
 {
-    /// <summary>Non-secret message shown when no L3 client configuration has been installed.</summary>
+    /// <summary>Non-secret message shown when no tunnel client has been installed.</summary>
     public const string NotConfiguredMessage = VpnServiceController.NotConfiguredMessage;
 
     private static readonly object Gate = new();

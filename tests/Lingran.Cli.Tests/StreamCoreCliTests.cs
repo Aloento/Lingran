@@ -24,9 +24,7 @@ public sealed class StreamCoreCliTests
         Assert.Equal(string.Empty, result.StandardError);
         Assert.Contains("check-config: accepted", result.StandardOutput);
         Assert.Contains("carrier: StreamCore", result.StandardOutput);
-        Assert.DoesNotContain("carrier: HTTP/3 exit", result.StandardOutput);
         Assert.DoesNotContain("quic-fec:", result.StandardOutput);
-        Assert.DoesNotContain("http3-exit:", result.StandardOutput);
         Assert.DoesNotContain("secrets: resolved", result.StandardOutput);
     }
 
@@ -49,7 +47,6 @@ public sealed class StreamCoreCliTests
         Assert.Contains("carrier: StreamCore", result.StandardOutput);
         Assert.Contains("secrets: resolved", result.StandardOutput);
         Assert.Contains("composition: accepted", result.StandardOutput);
-        Assert.DoesNotContain("carrier: HTTP/3 exit", result.StandardOutput);
         Assert.DoesNotContain(token, result.AllOutput);
         Assert.DoesNotContain("quic-fec:", result.StandardOutput);
     }

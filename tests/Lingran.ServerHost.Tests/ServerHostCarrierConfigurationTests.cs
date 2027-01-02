@@ -2,7 +2,6 @@ using System.Text.Json.Nodes;
 using Lingran.Auth;
 using Lingran.Config;
 using Lingran.Exit;
-using Lingran.QuicStreams;
 
 namespace Lingran.ServerHost.Tests;
 
@@ -69,7 +68,7 @@ public sealed class ServerHostCarrierConfigurationTests
     }
 
     [Fact]
-    public async Task TlsTcp_and_http3_profiles_are_explicit_and_map_only_to_their_own_host()
+    public async Task TlsTcp_profile_is_explicit_and_maps_only_to_tls_tcp_host()
     {
         using var workspace = new TestDirectory();
         string store = Store(workspace);
@@ -84,19 +83,5 @@ public sealed class ServerHostCarrierConfigurationTests
         StreamCoreConfiguredSettings wrongPrimary = await StreamCoreServerConfiguration.CreateAsync(
             tlsTcpConfig, new ServerHostOptions(), CancellationToken.None);
         Assert.False(wrongPrimary.Succeeded);
-        QuicStreamConfiguredOptions wrongHttp3 = await QuicStreamServerConfiguration.CreateAsync(
-            tlsTcpConfig, new ServerHostOptions(), CancellationToken.None);
-        Assert.False(wrongHttp3.Succeeded);
-
-        JsonObject http3Document = ServerHostCarrierTestSupport.WithQuicStream(
-            HostConfigJson.SelfSigned(port: 18443), store, port: 18443);
-        http3Document["quicStream"]!["profile"] = "http3Exit";
-        ServerConfig http3Config = HostConfigJson.Parse(http3Document);
-        QuicStreamConfiguredOptions http3 = await QuicStreamServerConfiguration.CreateAsync(
-            http3Config, new ServerHostOptions(), CancellationToken.None);
-        Assert.True(http3.Succeeded, HostConfigJson.Describe(http3.Diagnostics));
-        Assert.Equal(QuicStreamProfile.Http3Exit, http3.Options!.Profile);
-        Assert.False((await StreamCoreServerConfiguration.CreateAsync(
-            http3Config, new ServerHostOptions(), CancellationToken.None)).Succeeded);
     }
 }

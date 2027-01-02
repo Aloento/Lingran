@@ -62,7 +62,6 @@ public sealed class SettingsPageViewModel : PageViewModel
     private CarrierDocumentError _carrierError = CarrierDocumentError.Empty;
     private IReadOnlyList<CarrierOption> _carrierProfileOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierTlsBackendOptions = Array.Empty<CarrierOption>();
-    private IReadOnlyList<CarrierOption> _carrierLookProfileOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierTcpFallbackOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierFastTcpModeOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierRawProtocolOptions = Array.Empty<CarrierOption>();
@@ -273,12 +272,6 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Help text of the TLS backend selector.</summary>
     public string CarrierTlsBackendHelp => Text["settings.carrier.tlsBackend.help"];
 
-    /// <summary>Label of the HTTP/3 look profile selector.</summary>
-    public string CarrierLookProfileLabel => Text["settings.carrier.lookProfile.label"];
-
-    /// <summary>Help text of the look profile selector.</summary>
-    public string CarrierLookProfileHelp => Text["settings.carrier.lookProfile.help"];
-
     /// <summary>Label of the TLS-TCP flow window field.</summary>
     public string CarrierWindowLabel => Text["settings.carrier.window.label"];
 
@@ -448,14 +441,8 @@ public sealed class SettingsPageViewModel : PageViewModel
                 return Text["settings.carrier.hint.tlsBackendProfile"];
             }
 
-            if (state.LookProfile != QuicStreamLookProfile.Default && state.Profile != QuicStreamProfile.Http3Exit)
-            {
-                return Text["settings.carrier.hint.lookProfileProfile"];
-            }
-
             if (state.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes
-                && (state.Profile == QuicStreamProfile.Http3Exit
-                    || (state.Profile == QuicStreamProfile.StreamCore && !state.TcpFallbackEnabled)))
+                && state.Profile == QuicStreamProfile.StreamCore && !state.TcpFallbackEnabled)
             {
                 return Text["settings.carrier.hint.windowProfile"];
             }
@@ -473,8 +460,6 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Localized options for the StreamCore TLS backend selector.</summary>
     public IReadOnlyList<CarrierOption> CarrierTlsBackendOptions => _carrierTlsBackendOptions;
 
-    /// <summary>Localized options for the HTTP/3 look selector.</summary>
-    public IReadOnlyList<CarrierOption> CarrierLookProfileOptions => _carrierLookProfileOptions;
 
     /// <summary>Localized options for the tcpFallback selector.</summary>
     public IReadOnlyList<CarrierOption> CarrierTcpFallbackOptions => _carrierTcpFallbackOptions;
@@ -506,18 +491,6 @@ public sealed class SettingsPageViewModel : PageViewModel
             if (_carrierState is not { } state || value is null || TlsBackendKey(state.TlsBackend) == value.Key)
                 return;
             ChangeTlsBackend(value.Key);
-        }
-    }
-
-    /// <summary>Currently selected HTTP/3 look profile option.</summary>
-    public CarrierOption? SelectedCarrierLookProfile
-    {
-        get => FindOption(_carrierLookProfileOptions, _carrierState is { } s ? LookProfileKey(s.LookProfile) : null);
-        set
-        {
-            if (_carrierState is not { } state || value is null || LookProfileKey(state.LookProfile) == value.Key)
-                return;
-            ChangeLookProfile(value.Key);
         }
     }
 
@@ -563,9 +536,6 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Whether the TLS backend selector accepts edits for the current profile.</summary>
     public bool IsCarrierTlsBackendEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCore };
-
-    /// <summary>Whether the look profile selector accepts edits for the current profile.</summary>
-    public bool IsCarrierLookProfileEnabled => _carrierState is { Profile: QuicStreamProfile.Http3Exit };
 
     /// <summary>Whether the tcpFallback selector accepts edits for the current profile.</summary>
     public bool IsCarrierTcpFallbackEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCore };
@@ -1546,18 +1516,12 @@ public sealed class SettingsPageViewModel : PageViewModel
         [
             new("streamCore", Text["enum.carrier.profile.streamCore"]),
             new("tlsTcp", Text["enum.carrier.profile.tlsTcp"]),
-            new("http3Exit", Text["enum.carrier.profile.http3Exit"]),
         ];
         _carrierTlsBackendOptions =
         [
             new("auto", Text["enum.carrier.tlsBackend.auto"]),
             new("platform", Text["enum.carrier.tlsBackend.platform"]),
             new("portable", Text["enum.carrier.tlsBackend.portable"]),
-        ];
-        _carrierLookProfileOptions =
-        [
-            new("default", Text["enum.carrier.lookProfile.default"]),
-            new("u2Look", Text["enum.carrier.lookProfile.u2Look"]),
         ];
         _carrierTcpFallbackOptions =
         [
@@ -1584,7 +1548,6 @@ public sealed class SettingsPageViewModel : PageViewModel
     private static string ProfileKey(QuicStreamProfile profile) => profile switch
     {
         QuicStreamProfile.TlsTcp => "tlsTcp",
-        QuicStreamProfile.Http3Exit => "http3Exit",
         _ => "streamCore",
     };
 
@@ -1594,9 +1557,6 @@ public sealed class SettingsPageViewModel : PageViewModel
         QuicStreamTlsBackend.Portable => "portable",
         _ => "auto",
     };
-
-    private static string LookProfileKey(QuicStreamLookProfile profile) =>
-        profile == QuicStreamLookProfile.U2Look ? "u2Look" : "default";
 
     private static string TcpFallbackKey(bool? value) => value switch
     {
@@ -1652,10 +1612,6 @@ public sealed class SettingsPageViewModel : PageViewModel
         ApplyCarrierEdit(quic =>
         {
             quic["profile"] = key;
-            if (key != "http3Exit")
-            {
-                quic.Remove("lookProfile");
-            }
 
             if (key == "streamCore")
             {
@@ -1665,10 +1621,6 @@ public sealed class SettingsPageViewModel : PageViewModel
             quic.Remove("tlsBackend");
             quic.Remove("tcpFallback");
             quic.Remove("fastTcpFallback");
-            if (key == "http3Exit")
-            {
-                quic.Remove("tlsTcpFlowWindowBytes");
-            }
         });
     }
 
@@ -1688,26 +1640,6 @@ public sealed class SettingsPageViewModel : PageViewModel
             else
             {
                 quic["tlsBackend"] = key;
-            }
-        });
-    }
-
-    private void ChangeLookProfile(string key)
-    {
-        if (_carrierState is not { Profile: QuicStreamProfile.Http3Exit })
-        {
-            return;
-        }
-
-        ApplyCarrierEdit(quic =>
-        {
-            if (key == "default")
-            {
-                quic.Remove("lookProfile");
-            }
-            else
-            {
-                quic["lookProfile"] = "u2Look";
             }
         });
     }

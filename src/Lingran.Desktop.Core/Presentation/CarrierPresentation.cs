@@ -24,7 +24,6 @@ public static class CarrierPresentation
             "streamcore" => "StreamCore",
             "tls-tcp" => "TLS-TCP",
             "fasttcp-raw" => "FastTCP raw",
-            "http3-exit" => "HTTP/3 exit",
             _ => name,
         };
     }
@@ -43,7 +42,6 @@ public static class CarrierPresentation
     {
         DesktopRuntimeCarrierMode.StreamCoreOnly => "carrier.mode.streamCoreOnly",
         DesktopRuntimeCarrierMode.TlsTcpOnly => "carrier.mode.tlsTcp",
-        DesktopRuntimeCarrierMode.Http3Exit => "carrier.mode.http3Exit",
         DesktopRuntimeCarrierMode.ThreeTier => "carrier.mode.threeTier",
         DesktopRuntimeCarrierMode.FastTcpRawOnly => "carrier.mode.fastTcpRawOnly",
         _ => "carrier.mode.streamCoreTlsTcp",
@@ -69,7 +67,7 @@ public static class CarrierPresentation
         };
     }
 
-    /// <summary>One-line carrier mode with the TLS backend or look profile when relevant.</summary>
+    /// <summary>One-line carrier mode with the TLS backend when relevant.</summary>
     public static string Compact(AppLocalizer text, DesktopRuntimeCarrierPlan plan)
     {
         string mode = ModeName(text, plan.Mode);
@@ -78,9 +76,7 @@ public static class CarrierPresentation
             return text.Format("carrier.plan.compactTls", mode, EnumText.ForTlsBackend(text, plan.TlsBackend));
         }
 
-        return plan.Profile == QuicStreamProfile.Http3Exit && plan.LookProfile != QuicStreamLookProfile.Default
-            ? text.Format("carrier.plan.compactLook", mode, EnumText.ForLookProfile(text, plan.LookProfile))
-            : mode;
+        return mode;
     }
 
     /// <summary>All non-secret plan lines for cards: mode, profile, TCP fallback, window and raw FastTCP status.</summary>
@@ -91,11 +87,6 @@ public static class CarrierPresentation
             text.Format("carrier.plan.mode", ModeName(text, plan.Mode)),
             text.Format("carrier.plan.profile", EnumText.ForCarrierProfile(text, plan.Profile), EnumText.ForTlsBackend(text, plan.TlsBackend)),
         };
-        if (plan.Profile == QuicStreamProfile.Http3Exit)
-        {
-            lines.Add(text.Format("carrier.plan.lookProfile", EnumText.ForLookProfile(text, plan.LookProfile)));
-        }
-
         lines.Add(text.Format("carrier.plan.tcpFallback", TcpFallbackState(text, plan)));
         if (UsesTlsTcpFlowWindow(plan))
         {
@@ -153,7 +144,6 @@ public static class CarrierPresentation
             },
             DesktopRuntimeCarrierMode.StreamCoreOnly => kind == CarrierKind.StreamCore ? true : null,
             DesktopRuntimeCarrierMode.TlsTcpOnly => kind == CarrierKind.TlsTcp ? true : null,
-            DesktopRuntimeCarrierMode.Http3Exit => kind == CarrierKind.Http3 ? true : null,
             DesktopRuntimeCarrierMode.FastTcpRawOnly => kind == CarrierKind.FastTcpRaw ? true : null,
             DesktopRuntimeCarrierMode.ThreeTier => kind switch
             {
@@ -178,7 +168,6 @@ public static class CarrierPresentation
         StreamCore,
         TlsTcp,
         FastTcpRaw,
-        Http3,
     }
 
     private static CarrierKind Kind(string? name) => name?.ToLowerInvariant() switch
@@ -186,7 +175,6 @@ public static class CarrierPresentation
         "streamcore" => CarrierKind.StreamCore,
         "tls-tcp" => CarrierKind.TlsTcp,
         "fasttcp-raw" => CarrierKind.FastTcpRaw,
-        "http3-exit" => CarrierKind.Http3,
         _ => CarrierKind.Unknown,
     };
 }

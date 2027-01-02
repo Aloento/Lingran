@@ -113,8 +113,7 @@ public sealed class MobileBrandIdentityTests
         Assert.Contains("public const string Identifier = \"group.to.aloen.lingran\"", Read("src/Lingran.Mobile.iOS.Core/IosL3AppGroup.cs"));
         string controller = Read("src/Lingran.Mobile.iOS/Platforms/Ios/IosVpnProviderController.cs");
         Assert.Contains("ProviderBundleIdentifier = \"to.aloen.lingran.tunnel\"", controller);
-        Assert.Contains("IosTunnelBypassGuard.ForCapture(capture)", controller);
-        Assert.Contains("protocol.IncludeAllNetworks = bypassGuard.IncludeAllNetworks", controller);
+        Assert.Contains("throw new InvalidOperationException(\"No iOS VPN client is available in this build.\")", controller);
         Assert.Contains("public static class LingranVpnHost", Read("src/Lingran.Mobile.iOS/Platforms/Ios/LingranVpnHost.cs"));
 
         string provider = Read("src/Lingran.Mobile.iOS.Tunnel/LingranTunnelProvider.cs");

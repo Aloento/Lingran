@@ -217,22 +217,6 @@
                             <TextBlock Classes="small" Text="{Binding CarrierTlsBackendHelp}" TextWrapping="Wrap" />
                         </StackPanel>
                         <StackPanel Grid.Row="1" Grid.Column="0" Spacing="4">
-                            <TextBlock x:Name="CarrierLookProfileLabel" Classes="h4" Text="{Binding CarrierLookProfileLabel}" />
-                            <ComboBox ItemsSource="{Binding CarrierLookProfileOptions}"
-                                      SelectedItem="{Binding SelectedCarrierLookProfile, Mode=TwoWay}" IsEnabled="{Binding IsCarrierLookProfileEnabled}"
-                                      AutomationProperties.Name="{Binding CarrierLookProfileLabel}"
-                                      AutomationProperties.HelpText="{Binding CarrierLookProfileHelp}"
-                                      AutomationProperties.LabeledBy="{Binding #CarrierLookProfileLabel}"
-                                      AutomationProperties.AutomationId="settings.carrier.CarrierLookProfileLabel">
-                                <ComboBox.ItemTemplate>
-                                    <DataTemplate x:DataType="pres:CarrierOption">
-                                        <TextBlock Text="{Binding Label}" />
-                                    </DataTemplate>
-                                </ComboBox.ItemTemplate>
-                            </ComboBox>
-                            <TextBlock Classes="small" Text="{Binding CarrierLookProfileHelp}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
                             <TextBlock x:Name="CarrierWindowLabel" Classes="h4" Text="{Binding CarrierWindowLabel}" />
                             <TextBox Classes="field" Text="{Binding CarrierWindowText, Mode=TwoWay}" IsEnabled="{Binding IsCarrierWindowEnabled}"
                                      AutomationProperties.Name="{Binding CarrierWindowLabel}"

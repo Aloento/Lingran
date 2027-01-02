@@ -38,7 +38,6 @@ public enum CarrierDocumentError
 public sealed record CarrierDocumentState(
     QuicStreamProfile Profile,
     QuicStreamTlsBackend TlsBackend,
-    QuicStreamLookProfile LookProfile,
     bool? TcpFallback,
     int TlsTcpFlowWindowBytes,
     bool FastTcpRawConfigured,
@@ -205,7 +204,6 @@ public static class CarrierSettingsDocument
             {
                 "streamCore" => QuicStreamProfile.StreamCore,
                 "tlsTcp" => QuicStreamProfile.TlsTcp,
-                "http3Exit" => QuicStreamProfile.Http3Exit,
                 _ => (QuicStreamProfile)(-1),
             };
             if (!Enum.IsDefined(profile))
@@ -228,20 +226,6 @@ public static class CarrierSettingsDocument
                 return false;
         }
 
-        QuicStreamLookProfile lookProfile = QuicStreamLookProfile.Default;
-        if (!TryString(quic, "lookProfile", allowNull: false, out string? lookText))
-            return false;
-        if (lookText is not null)
-        {
-            lookProfile = lookText switch
-            {
-                "default" => QuicStreamLookProfile.Default,
-                "u2Look" => QuicStreamLookProfile.U2Look,
-                _ => (QuicStreamLookProfile)(-1),
-            };
-            if (!Enum.IsDefined(lookProfile))
-                return false;
-        }
 
         if (!TryBool(quic, "tcpFallback", out bool? tcpFallback))
             return false;
@@ -341,7 +325,6 @@ public static class CarrierSettingsDocument
         state = new CarrierDocumentState(
             profile,
             tlsBackend,
-            lookProfile,
             tcpFallback,
             windowBytes ?? ConfigDefaults.TlsTcpFlowWindowBytes,
             raw is not null,

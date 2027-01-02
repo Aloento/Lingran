@@ -7,7 +7,9 @@ using Lingran.ClientHost;
 using Lingran.Config;
 using Lingran.Entry;
 using Lingran.Exit;
+using Lingran.Nodes;
 using Lingran.TlsTcp;
+using Lingran.TlsTcp.Portable;
 
 namespace Lingran.ServerHost.Tests;
 
@@ -33,7 +35,7 @@ public sealed class ServerHostDatagramWiringTests
                 while (!_cts.IsCancellationRequested)
                 {
                     UdpReceiveResult received = await _server.ReceiveAsync(_cts.Token).ConfigureAwait(false);
-                    await _server.SendAsync(received.Buffer, received.Buffer.Length, received.RemoteEndPoint, _cts.Token).ConfigureAwait(false);
+                    await _server.SendAsync(received.Buffer.AsMemory(), received.RemoteEndPoint, _cts.Token).ConfigureAwait(false);
                 }
             }
             catch (Exception exception) when (exception is OperationCanceledException or SocketException or ObjectDisposedException) { }
@@ -48,11 +50,13 @@ public sealed class ServerHostDatagramWiringTests
         }
     }
 
-    private static int ReserveLoopbackTcpPort()
+    private static (int First, int Second) ReserveTwoLoopbackTcpPorts()
     {
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)socket.LocalEndPoint!).Port;
+        using var first = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using var second = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        first.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        second.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        return (((IPEndPoint)first.LocalEndPoint!).Port, ((IPEndPoint)second.LocalEndPoint!).Port);
     }
 
     private static async Task<(string Store, string Bearer)> CreateStoreAsync(TestDirectory workspace)
@@ -69,7 +73,7 @@ public sealed class ServerHostDatagramWiringTests
         using var workspace = new TestDirectory();
         (string store, _) = await CreateStoreAsync(workspace);
         JsonObject streamCoreDocument = ServerHostCarrierTestSupport.WithQuicStream(
-            HostConfigJson.SelfSigned(port: 18443), store, port: 4443, exitPort: 5353);
+            HostConfigJson.SelfSigned(port: 18443), store, "127.0.0.1", 4443, 5353);
         ServerConfig streamCoreConfig = HostConfigJson.Parse(streamCoreDocument);
         StreamCoreConfiguredSettings streamCore = await StreamCoreServerConfiguration.CreateAsync(
             streamCoreConfig, new ServerHostOptions(), CancellationToken.None);
@@ -99,13 +103,11 @@ public sealed class ServerHostDatagramWiringTests
         using var authority = TestCertificateAuthority.CreateRoot();
         using IssuedTestCertificate leaf = authority.IssueLeaf([HostConfigJson.Domain]);
         TestPkiFiles pki = TestPkiFilesFactory.Write(workspace, authority, leaf);
-        int coverPort = ReserveLoopbackTcpPort();
-        int tlsPort = ReserveLoopbackTcpPort();
+        (int coverPort, int tlsPort) = ReserveTwoLoopbackTcpPorts();
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: coverPort), store, "127.0.0.1", tlsPort, udpEcho.Port);
         JsonObject quic = document["quicStream"]!.AsObject();
         quic["profile"] = "tlsTcp";
-        quic["tlsBackend"] = "portable";
         quic["maxConcurrentSessions"] = 2;
         quic["maxConcurrentFlowsPerConnection"] = 8;
         quic["maxConcurrentFlows"] = 8;
@@ -123,6 +125,7 @@ public sealed class ServerHostDatagramWiringTests
             LingranCredential.FromToken("node-tls-datagram", bearer), new TlsTcpClientOptions
             {
                 TrustRoots = [authority.Certificate],
+                StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
                 FlowReceiveWindowBytes = 64 * 1024,
                 MaxConcurrentFlows = 8,
             });
@@ -140,6 +143,12 @@ public sealed class ServerHostDatagramWiringTests
             Assert.NotNull(reply);
             Assert.Equal(probe, reply!.Value.Payload.ToArray());
             await flow.DisposeAsync();
+            await using IEntryIcmpFlow icmp = await session.OpenIcmpExitAsync(
+                new IcmpExitRequest(IPAddress.Loopback), cts.Token);
+            byte[] ping = RandomNumberGenerator.GetBytes(64);
+            ReadOnlyMemory<byte>? pong = await icmp.EchoAsync(ping, cts.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
+            Assert.NotNull(pong);
+            Assert.Equal(ping, pong!.Value.ToArray());
             TlsTcpServerStats stats = host.GetStats();
             Assert.True(stats.FlowsOpened >= 1);
         }
