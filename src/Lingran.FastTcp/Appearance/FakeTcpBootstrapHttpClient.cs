@@ -3,6 +3,8 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 
 namespace Lingran.FastTcp.Appearance;
@@ -22,12 +24,13 @@ public sealed class FakeTcpBootstrapHttpException : Exception
 
 /// <summary>
 /// Fetches a FastTCP bootstrap token over the standard HTTPS cover surface using a Bearer credential. The default
-/// handler requires TLS 1.3, system certificate validation, no redirects, no cookies and no compression. The
+/// handler requires TLS 1.3, system certificate validation (or caller-supplied explicit trust roots), no redirects, no cookies and no compression. The
 /// short-lived FastTCP token returned in the JSON body is distinct from the Bearer credential used for the call.
 /// </summary>
 public sealed class FakeTcpBootstrapHttpClient : IDisposable
 {
     public const string DefaultPath = "/api/fasttcp/bootstrap";
+    public const int MaxTrustRoots = 64;
     private const int MaximumResponseBytes = 4096;
     private readonly HttpClient _http;
     private readonly Uri _bootstrapUri;
@@ -36,7 +39,7 @@ public sealed class FakeTcpBootstrapHttpClient : IDisposable
     private int _disposed;
 
     public FakeTcpBootstrapHttpClient(Uri coverBaseUri, string bearerToken, int expectedTargetPort,
-        HttpMessageHandler? handler = null, string bootstrapPath = DefaultPath)
+        HttpMessageHandler? handler = null, string bootstrapPath = DefaultPath, IReadOnlyList<X509Certificate2>? trustRoots = null)
     {
         ArgumentNullException.ThrowIfNull(coverBaseUri);
         if (!coverBaseUri.IsAbsoluteUri || coverBaseUri.Scheme != Uri.UriSchemeHttps)
@@ -49,18 +52,37 @@ public sealed class FakeTcpBootstrapHttpClient : IDisposable
             throw new ArgumentException("The resolved bootstrap URI must use HTTPS.", nameof(bootstrapPath));
         _bearerToken = bearerToken;
         _expectedTargetPort = expectedTargetPort;
+        if (trustRoots is not null)
+        {
+            if (trustRoots.Count > MaxTrustRoots) throw new ArgumentOutOfRangeException(nameof(trustRoots), "At most " + MaxTrustRoots + " trust roots are supported.");
+            foreach (X509Certificate2? root in trustRoots)
+            {
+                if (root is null) throw new ArgumentException("TrustRoots must not contain null entries.", nameof(trustRoots));
+            }
+        }
+        if (handler is not null && trustRoots is { Count: > 0 })
+            throw new ArgumentException("TrustRoots applies only to the built-in TLS handler; configure certificate validation on the injected handler instead.", nameof(trustRoots));
         if (handler is null)
         {
+            var sslOptions = new SslClientAuthenticationOptions
+            {
+                EnabledSslProtocols = SslProtocols.Tls13,
+            };
+            if (trustRoots is { Count: > 0 })
+            {
+                string expectedHost = coverBaseUri.HostNameType == UriHostNameType.IPv6
+                    ? coverBaseUri.Host.Trim('[', ']')
+                    : coverBaseUri.DnsSafeHost;
+                var validator = new FakeTcpBootstrapCertificateValidator(trustRoots, expectedHost);
+                sslOptions.RemoteCertificateValidationCallback = validator.Validate;
+            }
             handler = new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
                 UseCookies = false,
                 AutomaticDecompression = DecompressionMethods.None,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-                SslOptions = new SslClientAuthenticationOptions
-                {
-                    EnabledSslProtocols = SslProtocols.Tls13,
-                },
+                SslOptions = sslOptions,
             };
         }
         _http = new HttpClient(handler, disposeHandler: true);

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography.X509Certificates;
 using Lingran.FastTcp.Appearance;
 
 namespace Lingran.ClientHost;
@@ -26,6 +27,14 @@ public sealed class ClientHostFastTcpBootstrapOptions
 
     /// <summary>Optional HTTP handler injection for tests or a custom TLS 1.3 transport. Null uses the built-in TLS 1.3-only handler.</summary>
     public HttpMessageHandler? HttpHandler { get; init; }
+
+    /// <summary>
+    /// Optional caller-supplied certificate trust anchors for the built-in bootstrap HTTPS handler (for example the
+    /// CLI --trust-root certificates). When non-empty, system trust is replaced by these roots and the server
+    /// certificate must also match the CoverBaseUri host name and carry serverAuth usage. When empty, the built-in
+    /// handler keeps system certificate validation. Cannot be combined with an injected <see cref="HttpHandler"/>.
+    /// </summary>
+    public IReadOnlyList<X509Certificate2> TrustRoots { get; init; } = [];
 
     /// <summary>Local address used by the future raw-packet FastTCP carrier.</summary>
     public IPAddress LocalAddress { get; init; } = null!;
@@ -61,6 +70,14 @@ public sealed class ClientHostFastTcpBootstrapOptions
         ArgumentNullException.ThrowIfNull(ServerEndPoint);
         ArgumentNullException.ThrowIfNull(AdmissionKey);
         if (AdmissionKey.Length < 16) throw new ArgumentException("AdmissionKey must be at least 16 bytes.", nameof(AdmissionKey));
+        if (TrustRoots is null || TrustRoots.Count > FakeTcpBootstrapHttpClient.MaxTrustRoots)
+            throw new ArgumentException("TrustRoots must contain at most " + FakeTcpBootstrapHttpClient.MaxTrustRoots + " certificates.", nameof(TrustRoots));
+        foreach (X509Certificate2? root in TrustRoots)
+        {
+            if (root is null) throw new ArgumentException("TrustRoots must not contain null entries.", nameof(TrustRoots));
+        }
+        if (HttpHandler is not null && TrustRoots.Count > 0)
+            throw new ArgumentException("TrustRoots applies only to the built-in TLS handler; configure certificate validation on HttpHandler instead.", nameof(TrustRoots));
         if (LocalAddress.AddressFamily != ServerEndPoint.Address.AddressFamily)
             throw new ArgumentException("LocalAddress and ServerEndPoint must use the same address family.");
         if (MtuBytes is < 576 or > 65535) throw new ArgumentOutOfRangeException(nameof(MtuBytes));
@@ -97,7 +114,7 @@ public static class ClientHostFastTcpBootstrap
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         using var client = new FakeTcpBootstrapHttpClient(options.CoverBaseUri, options.BearerToken, options.TargetPort,
-            options.HttpHandler, options.BootstrapPath);
+            options.HttpHandler, options.BootstrapPath, options.TrustRoots);
         FakeTcpBootstrapLease lease = await client.FetchAsync(cancellationToken).ConfigureAwait(false);
         FakeTcpAppearanceClientOptions appearance = FakeTcpAppearancePublicProfile.CreateClientOptions(
             options.LocalAddress, options.ServerEndPoint, options.AdmissionKey, options.OsTemplate,
