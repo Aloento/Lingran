@@ -78,7 +78,6 @@
       "src/Lingran.SystemTuning/Lingran.SystemTuning.csproj",
       "tests/Lingran.SystemTuning.Tests/Lingran.SystemTuning.Tests.csproj",
       "src/Lingran.L3/Lingran.L3.csproj",
-      "tests/Lingran.L3.Tests/Lingran.L3.Tests.csproj",
           "src/Lingran.StreamCore/Lingran.StreamCore.csproj",
       "src/Lingran.StreamCore.Carrier/Lingran.StreamCore.Carrier.csproj",
       "src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj",

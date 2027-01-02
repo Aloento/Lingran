@@ -407,66 +407,6 @@
       "reason": "Documents the same pinned public Microsoft package-feed URLs for official MsQuic 2.6.5 Linux runtime provenance; no private endpoint or deployment data"
     },
     {
-      "rule": "ip.cgnat",
-      "path": "src/Lingran.L3/L3LeaseManager.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "src/Lingran.L3/L3SpecialAddresses.cs",
-      "reason": "IANA special-use IPv6 boundary constants and synthetic L3 classifier fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/ControlCodecTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/FuzzTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/PmtuSignalTests.cs",
-      "reason": "Synthetic shared-address-space L3 lease pool fixtures for downstream PMTU signal unit tests; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/IpPacketTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/LeaseManagerTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
-      "reason": "IANA special-use IPv6 boundary constants and synthetic L3 classifier fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
-      "reason": "Synthetic L3 IPv6 unique-local protocol/classifier fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
-      "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Tests/TestHelpers.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
       "rule": "email.address",
       "value": "dev@lingran.local",
       "reason": "Synthetic project-local .local worktree identity; not a personal mailbox and the .local domain is non-routable."

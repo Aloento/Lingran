@@ -1,3 +1,4 @@
+// privacy-scan: allow-file ip.private reason="Synthetic TUN source and destination address fixtures; not deployed hosts"
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
@@ -418,6 +419,7 @@ public sealed class ProxyTunClientTests
         Assert.Equal(new byte[] { 7, 8, 3 }, reply!.Value.ToArray());
         Assert.Single(opens);
         Assert.Equal(0, opens[0].Source.Port);
+        // privacy-scan: allow-next-line ip.private reason="Synthetic TUN source address fixture; not a deployed host"
         Assert.Equal("10.111.0.2", opens[0].Source.Address.ToString());
         Assert.Equal("203.0.113.9", opens[0].Destination.ToString());
         Assert.Equal(1, flows[0].DisposeCount);
@@ -467,6 +469,7 @@ public sealed class ProxyTunClientTests
             return ValueTask.FromResult<IEntryIcmpFlow>(flow);
         }
         ProxyIcmpTransport transport = new(Open, new MobileProxyTunClientOptions { MaxConcurrentIcmp = 1, IcmpTimeout = TimeSpan.FromMilliseconds(150) });
+        // privacy-scan: allow-next-line ip.private reason="Synthetic TUN source address fixture; not a deployed host"
         FlowKey key = IcmpFlow("10.111.0.2", "203.0.113.9", AddressFamily.InterNetwork);
         ValueTask<ReadOnlyMemory<byte>?> first = transport.EchoAsync(key, new byte[] { 1 });
         await WaitUntilAsync(() => Volatile.Read(ref opens) == 1, "first icmp flow open");
@@ -496,6 +499,7 @@ public sealed class ProxyTunClientTests
             flow = new FakeIcmpFlow { EchoImpl = async (_, token) => { await Task.Delay(Timeout.Infinite, token); return null; } };
             return ValueTask.FromResult<IEntryIcmpFlow>(flow);
         }, new MobileProxyTunClientOptions { IcmpTimeout = TimeSpan.FromSeconds(10) });
+        // privacy-scan: allow-next-line ip.private reason="Synthetic TUN source address fixture; not a deployed host"
         FlowKey key = IcmpFlow("10.111.0.2", "203.0.113.9", AddressFamily.InterNetwork);
         using CancellationTokenSource cts = new();
         ValueTask<ReadOnlyMemory<byte>?> pending = transport.EchoAsync(key, new byte[] { 1 }, cts.Token);
@@ -511,6 +515,7 @@ public sealed class ProxyTunClientTests
     [Fact]
     public async Task Tcp_handler_wraps_entry_flow_as_half_close_capable_stream_and_disposes_once()
     {
+        // privacy-scan: allow-next-line ip.private reason="Synthetic TUN source address fixture; not a deployed host"
         IPEndPoint source = new(IPAddress.Parse("10.111.0.2"), 40000);
         IPEndPoint destination = new(IPAddress.Parse("203.0.113.5"), 443);
         FakeTcpFlow flow = new();

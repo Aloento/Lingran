@@ -1,3 +1,4 @@
+// privacy-scan: allow-file secret.assignment reason="Synthetic malformed token fixture used to exercise validation; not a credential"
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Lingran.ClientHost;

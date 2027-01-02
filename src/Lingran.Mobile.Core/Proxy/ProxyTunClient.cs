@@ -41,6 +41,7 @@ public sealed class MobileProxyTunClientOptions
     public int Mtu { get; init; } = 1500;
 
     /// <summary>Stable local IPv4 address of the full-tunnel interface.</summary>
+    // privacy-scan: allow-next-line ip.private reason="Local TUN interface address fixture; never routed outside the device"
     public IPAddress Ipv4Address { get; init; } = IPAddress.Parse("10.111.0.2");
 
     /// <summary>Stable local IPv6 address of the full-tunnel interface.</summary>

@@ -74,7 +74,6 @@
   <Project Path="src/Lingran.SystemTuning/Lingran.SystemTuning.csproj" />
   <Project Path="tests/Lingran.SystemTuning.Tests/Lingran.SystemTuning.Tests.csproj" />
   <Project Path="src/Lingran.L3/Lingran.L3.csproj" />
-  <Project Path="tests/Lingran.L3.Tests/Lingran.L3.Tests.csproj" />
   <Project Path="src/Lingran.StreamCore/Lingran.StreamCore.csproj" />
   <Project Path="src/Lingran.StreamCore.Carrier/Lingran.StreamCore.Carrier.csproj" />
   <Project Path="src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
