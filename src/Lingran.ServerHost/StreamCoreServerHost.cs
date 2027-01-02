@@ -322,27 +322,8 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                     mtuBytes: rawOptions.MtuBytes,
                     enableTcpTimestamps: rawOptions.EnableTcpTimestamps,
                     bootstrapTokens: rawOptions.Authority);
-                ProtocolConfig rawProtocol = appearanceOptions.CreateSessionProtocolConfig(symbolBytes => new ProtocolConfig
-                {
-                    RateControlMode = baseProtocol.RateControlMode,
-                    BrutalRateMbps = baseProtocol.BrutalRateMbps,
-                    K = baseProtocol.K,
-                    SymbolBytes = symbolBytes,
-                    MtuBytes = rawOptions.MtuBytes,
-                    EnableWireV3 = baseProtocol.EnableWireV3,
-                    EnableSharedBatchReceive = baseProtocol.EnableSharedBatchReceive,
-                    BaseParityRows = baseProtocol.BaseParityRows,
-                    MaxExtraRepairRows = baseProtocol.MaxExtraRepairRows,
-                    WindowBlocks = baseProtocol.WindowBlocks,
-                    FlowWindowBytes = baseProtocol.FlowWindowBytes,
-                    FlowWindowMinBytes = baseProtocol.FlowWindowMinBytes,
-                    FlowWindowRttFactor = baseProtocol.FlowWindowRttFactor,
-                    PrequeuePackets = baseProtocol.PrequeuePackets,
-                    BurstPackets = baseProtocol.BurstPackets,
-                    ReportIntervalMs = baseProtocol.ReportIntervalMs,
-                    AdaptiveMaxBaseParityRows = baseProtocol.AdaptiveMaxBaseParityRows,
-                    InitialRateMbps = baseProtocol.InitialRateMbps,
-                });
+                ProtocolConfig rawProtocol = appearanceOptions.CreateSessionProtocolConfig(symbolBytes =>
+                    BuildRawProtocolConfig(baseProtocol, rawOptions.MtuBytes, rawOptions.ProtocolProfile, symbolBytes));
                 IFastTcpPacketDevice rawDevice;
                 try { rawDevice = rawOptions.Device.Open(); }
                 catch (FastTcpRawDeviceException exception)
@@ -866,5 +847,53 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         {
             internal int ExitIoError;
         }
+    }
+
+    /// <summary>Maps the server StreamCore base protocol and the explicit raw profile into the raw FastTCP session protocol. Default preserves the previous raw mapping; lossyWan overlays BBR, initial 100 Mbps and the measured lossy FEC profile only.</summary>
+    internal static ProtocolConfig BuildRawProtocolConfig(ProtocolConfig baseProtocol, int mtuBytes,
+        FastTcpRawProtocolProfile profile, int symbolBytes)
+    {
+        ArgumentNullException.ThrowIfNull(baseProtocol);
+        if (!Enum.IsDefined(profile)) throw new ArgumentOutOfRangeException(nameof(profile));
+        bool lossy = profile == FastTcpRawProtocolProfile.LossyWan;
+        if (lossy && baseProtocol.RateControlMode == RateControlMode.Brutal)
+            throw new ArgumentException("The raw FastTCP lossyWan protocol profile selects BBR and cannot be combined with brutal base rate control.", nameof(baseProtocol));
+        int maxBaseRows = baseProtocol.AdaptiveMaxBaseParityRows;
+        var config = new ProtocolConfig
+        {
+            RateControlMode = lossy ? RateControlMode.Bbr : baseProtocol.RateControlMode,
+            BrutalRateMbps = lossy ? 0.0 : baseProtocol.BrutalRateMbps,
+            K = baseProtocol.K,
+            SymbolBytes = symbolBytes,
+            MtuBytes = mtuBytes,
+            EnableWireV3 = baseProtocol.EnableWireV3,
+            EnableSharedBatchReceive = baseProtocol.EnableSharedBatchReceive,
+            BaseParityRows = baseProtocol.BaseParityRows,
+            MaxExtraRepairRows = baseProtocol.MaxExtraRepairRows,
+            WindowBlocks = baseProtocol.WindowBlocks,
+            FlowWindowBytes = baseProtocol.FlowWindowBytes,
+            FlowWindowMinBytes = baseProtocol.FlowWindowMinBytes,
+            FlowWindowRttFactor = baseProtocol.FlowWindowRttFactor,
+            PrequeuePackets = baseProtocol.PrequeuePackets,
+            BurstPackets = baseProtocol.BurstPackets,
+            ReportIntervalMs = baseProtocol.ReportIntervalMs,
+            AdaptiveParity = baseProtocol.AdaptiveParity,
+            AdaptiveMaxBaseParityRows = maxBaseRows,
+            AdaptiveInitialLossEstimate = lossy ? 0.05 : baseProtocol.AdaptiveInitialLossEstimate,
+            AdaptiveLossEwmaAlpha = lossy ? 0.10 : baseProtocol.AdaptiveLossEwmaAlpha,
+            AdaptiveMinDeltaPackets = baseProtocol.AdaptiveMinDeltaPackets,
+            AdaptiveZeroLossBelow = baseProtocol.AdaptiveZeroLossBelow,
+            AdaptiveLowLossBelow = baseProtocol.AdaptiveLowLossBelow,
+            AdaptiveMidLossBelow = baseProtocol.AdaptiveMidLossBelow,
+            AdaptiveHighLossBelow = baseProtocol.AdaptiveHighLossBelow,
+            AdaptiveBlockFailureTarget = lossy ? 0.02 : baseProtocol.AdaptiveBlockFailureTarget,
+            AdaptiveLowLossMaxBaseRows = Math.Min(baseProtocol.AdaptiveLowLossMaxBaseRows, maxBaseRows),
+            AdaptiveMidLossMaxBaseRows = lossy ? Math.Min(20, maxBaseRows) : Math.Min(baseProtocol.AdaptiveMidLossMaxBaseRows, maxBaseRows),
+            AdaptiveProbeBaseParityRows = Math.Min(baseProtocol.AdaptiveProbeBaseParityRows, maxBaseRows),
+            AdaptiveZeroLossPacingMargin = baseProtocol.AdaptiveZeroLossPacingMargin,
+            InitialRateMbps = lossy ? 100.0 : baseProtocol.InitialRateMbps,
+        };
+        config.Validate();
+        return config;
     }
 }

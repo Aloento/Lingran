@@ -1058,6 +1058,7 @@ internal static class ConfigJsonReader
         string bootstrapPath = ClientFastTcpRawConfig.DefaultBootstrapPath;
         int mtuBytes = 1500;
         bool timestamps = false;
+        FastTcpRawProtocolProfile protocolProfile = FastTcpRawProtocolProfile.Default;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -1113,6 +1114,12 @@ internal static class ConfigJsonReader
                 case "enableTcpTimestamps":
                     timestamps = ReadBoolean(field.Value, field.Path, bag);
                     break;
+                case "protocolProfile":
+                    string profileText = ReadString(field.Value, field.Path, bag);
+                    if (profileText == "default") protocolProfile = FastTcpRawProtocolProfile.Default;
+                    else if (profileText == "lossyWan") protocolProfile = FastTcpRawProtocolProfile.LossyWan;
+                    else bag.Add(ConfigErrorCodes.InvalidEnum, field.Path);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -1135,6 +1142,7 @@ internal static class ConfigJsonReader
             BootstrapPath = bootstrapPath,
             MtuBytes = mtuBytes,
             EnableTcpTimestamps = timestamps,
+            ProtocolProfile = protocolProfile,
         };
     }
 

@@ -128,6 +128,7 @@ public static class FastTcpRawClientHostComposer
             BearerToken = bearer,
             Device = device,
             TlsBackend = tlsBackend,
+            ProtocolProfile = raw.ProtocolProfile,
         };
         FastTcpRawExitSession session;
         try { session = new FastTcpRawExitSession(binding.NodeId, rawOptions); }

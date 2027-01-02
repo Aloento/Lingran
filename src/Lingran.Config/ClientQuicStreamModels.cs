@@ -62,6 +62,16 @@ public sealed record ClientQuicStreamConfig
     public override int GetHashCode() => HashCode.Combine(Profile, TlsBackend, LookProfile, TlsTcpFlowWindowBytes, TcpFallback, FastTcpRaw);
 }
 
+/// <summary>Explicit opt-in raw FastTCP protocol tuning profiles. Default preserves the existing product defaults.</summary>
+public enum FastTcpRawProtocolProfile
+{
+    /// <summary>Existing raw FastTCP protocol defaults (Fate, initial rate 50 Mbps, mid-loss base parity cap 3).</summary>
+    Default = 0,
+
+    /// <summary>Lossy/high-RTT WAN opt-in: BBR rate control, initial pacing 100 Mbps, failure target 0.02, initial loss estimate 0.05, loss EWMA alpha 0.10 and mid-loss base-row cap 20 (clamped to AdaptiveMaxBaseParityRows).</summary>
+    LossyWan = 1,
+}
+
 /// <summary>Explicit opt-in raw-packet FastTCP client configuration (Linux TUN or operator-supplied WinDivert).</summary>
 public sealed record ClientFastTcpRawConfig
 {
@@ -109,4 +119,7 @@ public sealed record ClientFastTcpRawConfig
 
     /// <summary>Offer TCP timestamps on the raw FastTCP carrier (IPv6 record-look symbol budget becomes 1396).</summary>
     public bool EnableTcpTimestamps { get; init; }
+
+    /// <summary>Explicit opt-in protocol tuning profile. Default preserves existing behavior; lossyWan requires the matching server-side raw profile. Unknown values are rejected.</summary>
+    public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.Default;
 }

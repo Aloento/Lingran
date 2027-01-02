@@ -380,6 +380,8 @@ public static class ConfigValidator
         ValidateBoundedInt(raw.WinDivertQueueCapacity, 1, 65536, rawPath + ".winDivertQueueCapacity", bag);
         ValidateBoundedInt(raw.ReceiveBatchSize, 1, 4096, rawPath + ".receiveBatchSize", bag);
         ValidateBoundedInt(raw.PollMilliseconds, 1, 60000, rawPath + ".pollMilliseconds", bag);
+        if (!Enum.IsDefined(raw.ProtocolProfile))
+            bag.Add(ConfigErrorCodes.InvalidEnum, rawPath + ".protocolProfile");
         string? linux = raw.LinuxTunInterface;
         string? winDir = raw.WinDivertDllPath;
         string? winFilter = raw.WinDivertFilter;

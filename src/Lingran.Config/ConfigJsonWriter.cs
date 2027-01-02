@@ -199,6 +199,8 @@ internal static class ConfigJsonWriter
             writer.WriteString("bootstrapPath", raw.BootstrapPath);
         if (raw.MtuBytes != 1500) writer.WriteNumber("mtuBytes", raw.MtuBytes);
         if (raw.EnableTcpTimestamps) writer.WriteBoolean("enableTcpTimestamps", true);
+        if (raw.ProtocolProfile != FastTcpRawProtocolProfile.Default)
+            writer.WriteString("protocolProfile", raw.ProtocolProfile == FastTcpRawProtocolProfile.LossyWan ? "lossyWan" : raw.ProtocolProfile.ToString());
         writer.WriteEndObject();
     }
 

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using Lingran.ClientHost;
+using Lingran.Config;
 using Lingran.Entry;
 using Lingran.Exit;
 using Lingran.FastTcp.Appearance;
@@ -43,6 +44,9 @@ public sealed class FastTcpRawExitOptions
     /// <summary>Optional StreamCore protocol config factory receiving the MTU-geometry symbol budget.</summary>
     public Func<int, ProtocolConfig>? ProtocolConfigFactory { get; init; }
 
+    /// <summary>Explicit opt-in protocol tuning profile. Ignored only when no factory is supplied; a non-default profile and a custom factory are mutually exclusive.</summary>
+    public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.Default;
+
     internal void Validate()
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(NodeId);
@@ -53,6 +57,9 @@ public sealed class FastTcpRawExitOptions
         ArgumentNullException.ThrowIfNull(TimeProvider);
         if (HandshakeTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(HandshakeTimeout));
         if (AdmissionTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(AdmissionTimeout));
+        if (!Enum.IsDefined(ProtocolProfile)) throw new ArgumentOutOfRangeException(nameof(ProtocolProfile));
+        if (ProtocolProfile != FastTcpRawProtocolProfile.Default && ProtocolConfigFactory is not null)
+            throw new ArgumentException("A non-default ProtocolProfile cannot be combined with ProtocolConfigFactory; the factory must supply complete tuning.", nameof(ProtocolConfigFactory));
     }
 }
 
@@ -195,9 +202,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
                 throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a supported numeric unicast endpoint.", exception);
             }
             ProtocolConfig protocol = appearance.CreateSessionProtocolConfig(symbolBytes =>
-                _options.ProtocolConfigFactory is { } factory
-                    ? factory(symbolBytes)
-                    : new ProtocolConfig { K = 64, SymbolBytes = symbolBytes, MtuBytes = appearance.MtuBytes });
+                CreateRawProtocol(symbolBytes, appearance.MtuBytes, _options.ProtocolProfile, _options.ProtocolConfigFactory));
             StreamCoreTlsSession? session = null;
             FakeTcpAppearanceSessionTransport? transport = null;
             try
@@ -314,5 +319,35 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
     {
         if (Volatile.Read(ref _closing) != 0 && state is not (ClientRuntimeState.Closed or ClientRuntimeState.Faulted)) return;
         Volatile.Write(ref _state, (int)state);
+    }
+
+    /// <summary>Builds the raw FastTCP protocol config from the geometry symbol budget and the explicit profile; default preserves legacy defaults exactly.</summary>
+    internal static ProtocolConfig CreateRawProtocol(int symbolBytes, int mtuBytes, FastTcpRawProtocolProfile profile,
+        Func<int, ProtocolConfig>? factory = null)
+    {
+        if (!Enum.IsDefined(profile)) throw new ArgumentOutOfRangeException(nameof(profile));
+        if (factory is not null)
+        {
+            if (profile != FastTcpRawProtocolProfile.Default)
+                throw new ArgumentException("A non-default ProtocolProfile cannot be combined with ProtocolConfigFactory.", nameof(factory));
+            return factory(symbolBytes);
+        }
+        if (profile == FastTcpRawProtocolProfile.Default)
+            return new ProtocolConfig { K = 64, SymbolBytes = symbolBytes, MtuBytes = mtuBytes };
+        if (profile != FastTcpRawProtocolProfile.LossyWan)
+            throw new ArgumentOutOfRangeException(nameof(profile));
+        var defaults = new ProtocolConfig();
+        return new ProtocolConfig
+        {
+            K = 64,
+            SymbolBytes = symbolBytes,
+            MtuBytes = mtuBytes,
+            RateControlMode = RateControlMode.Bbr,
+            InitialRateMbps = 100.0,
+            AdaptiveMidLossMaxBaseRows = Math.Min(20, defaults.AdaptiveMaxBaseParityRows),
+            AdaptiveBlockFailureTarget = 0.02,
+            AdaptiveInitialLossEstimate = 0.05,
+            AdaptiveLossEwmaAlpha = 0.10,
+        };
     }
 }

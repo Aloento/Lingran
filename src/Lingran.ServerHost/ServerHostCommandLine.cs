@@ -43,6 +43,7 @@ public static class ServerHostCommandLine
         "  --fasttcp-raw-windivert-dir <path>  Opt in to the raw FastTCP listener via operator-supplied WinDivert.dll/directory (Administrator)\n" +
         "  --fasttcp-raw-windivert-filter <e>  Explicit WinDivert network-layer filter (required with --fasttcp-raw-windivert-dir)\n" +
         "  --fasttcp-raw-key-env <name>        Environment variable with the raw FastTCP admission key (base64/base64url/hex, >=16 bytes)\n" +
+        "  --fasttcp-raw-protocol-profile <default|lossy-wan>  Raw FastTCP protocol profile (default: default; lossy-wan: BBR, initial 100 Mbps, lossy FEC tuning; must match client)\n" +
         "\n" +
         "Windows launcher options (before the command):\n" +
         "  --windows-service <name>            Run serve under the Windows Service Control Manager (SCM)\n" +
@@ -249,7 +250,7 @@ public static class ServerHostCommandLine
             }
         }
         ServerHostFastTcpRawOptions? fastTcpRaw = options.FastTcpRaw;
-        if (parsed.FastTcpRawLinuxTun is not null || parsed.FastTcpRawWinDivertDir is not null || parsed.FastTcpRawKeyEnv is not null || parsed.FastTcpRawWinDivertFilter is not null)
+        if (parsed.FastTcpRawLinuxTun is not null || parsed.FastTcpRawWinDivertDir is not null || parsed.FastTcpRawKeyEnv is not null || parsed.FastTcpRawWinDivertFilter is not null || parsed.FastTcpRawProtocolProfile is not null)
         {
             try
             {
@@ -270,6 +271,7 @@ public static class ServerHostCommandLine
                     Device = device,
                     AdmissionKey = admissionKey,
                     Authority = fastTcpBootstrap.Authority,
+                    ProtocolProfile = parsed.FastTcpRawProtocolProfile ?? FastTcpRawProtocolProfile.Default,
                 };
                 fastTcpRaw.Validate();
             }
@@ -1017,7 +1019,8 @@ public static class ServerHostCommandLine
             : "windivert supply=operator-provided filter=explicit";
         output.WriteLine("fasttcp-raw: device=" + device + " cover=real-kestrel tls=TLS 1.3 recordLook=on" +
             " mtu=" + raw.MtuBytes.ToString(CultureInfo.InvariantCulture) +
-            " maxSessions=" + raw.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture));
+            " maxSessions=" + raw.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
+            " protocolProfile=" + (raw.ProtocolProfile == FastTcpRawProtocolProfile.LossyWan ? "lossy-wan" : "default"));
     }
 
     private static ServerHostFastTcpBootstrapOptions CreateFastTcpBootstrapOptions(ParsedCommandLine parsed, int bootstrapPort)
@@ -1211,6 +1214,14 @@ public static class ServerHostCommandLine
                     if (parsed.FastTcpRawKeyEnv is not null) { error = "--fasttcp-raw-key-env may be specified only once."; return false; }
                     parsed.FastTcpRawKeyEnv = rawKeyEnv;
                     break;
+                case "--fasttcp-raw-protocol-profile":
+                    if (!TryTakeValue(args, ref index, "--fasttcp-raw-protocol-profile", out var rawProfile))
+                    { error = "--fasttcp-raw-protocol-profile requires default or lossy-wan."; return false; }
+                    if (parsed.FastTcpRawProtocolProfile is not null) { error = "--fasttcp-raw-protocol-profile may be specified only once."; return false; }
+                    if (rawProfile == "default") parsed.FastTcpRawProtocolProfile = FastTcpRawProtocolProfile.Default;
+                    else if (rawProfile == "lossy-wan") parsed.FastTcpRawProtocolProfile = FastTcpRawProtocolProfile.LossyWan;
+                    else { error = "--fasttcp-raw-protocol-profile must be default or lossy-wan."; return false; }
+                    break;
                 case "--fasttcp-bootstrap-token-store":
                     if (!TryTakeValue(args, ref index, "--fasttcp-bootstrap-token-store", out var bootstrapStore))
                     {
@@ -1255,7 +1266,7 @@ public static class ServerHostCommandLine
             return false;
         }
         bool hasRawDevice = parsed.FastTcpRawLinuxTun is not null || parsed.FastTcpRawWinDivertDir is not null;
-        bool hasRawOption = hasRawDevice || parsed.FastTcpRawKeyEnv is not null || parsed.FastTcpRawWinDivertFilter is not null;
+        bool hasRawOption = hasRawDevice || parsed.FastTcpRawKeyEnv is not null || parsed.FastTcpRawWinDivertFilter is not null || parsed.FastTcpRawProtocolProfile is not null;
         if (parsed.FastTcpRawLinuxTun is not null && parsed.FastTcpRawWinDivertDir is not null)
         {
             error = "--fasttcp-raw-linux-tun and --fasttcp-raw-windivert-dir are mutually exclusive.";
@@ -1268,7 +1279,9 @@ public static class ServerHostCommandLine
         }
         if (hasRawOption && !hasRawDevice)
         {
-            error = "--fasttcp-raw-key-env requires --fasttcp-raw-linux-tun <if> or --fasttcp-raw-windivert-dir <path>.";
+            error = parsed.FastTcpRawKeyEnv is not null
+                ? "--fasttcp-raw-key-env requires --fasttcp-raw-linux-tun <if> or --fasttcp-raw-windivert-dir <path>."
+                : "--fasttcp-raw-* options require --fasttcp-raw-linux-tun <if> or --fasttcp-raw-windivert-dir <path>.";
             return false;
         }
         if (hasRawDevice && parsed.FastTcpRawKeyEnv is null)
@@ -1323,6 +1336,7 @@ public static class ServerHostCommandLine
         public string? FastTcpRawWinDivertDir { get; set; }
         public string? FastTcpRawWinDivertFilter { get; set; }
         public string? FastTcpRawKeyEnv { get; set; }
+        public FastTcpRawProtocolProfile? FastTcpRawProtocolProfile { get; set; }
         public bool HelpRequested { get; set; }
     }
 }

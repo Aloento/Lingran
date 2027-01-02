@@ -6,6 +6,7 @@ using Lingran.Config;
 using Lingran.Cover;
 using Lingran.Cover.Certificates;
 using Lingran.MsQuic.Hosting;
+using Lingran.StreamCore;
 
 namespace Lingran.ServerHost;
 
@@ -43,6 +44,12 @@ internal static class ServerHostPlanBuilder
             catch (ArgumentException exception)
             {
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw", exception.Message));
+            }
+            if (rawOptions.ProtocolProfile == FastTcpRawProtocolProfile.LossyWan &&
+                options.StreamCoreRateControlMode is { } rawRateMode && rawRateMode != RateControlMode.Bbr)
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.protocolProfile",
+                    "The raw FastTCP lossyWan protocol profile selects BBR; omit --streamcore-rate-control or select bbr."));
             }
             if (options.AllowTls12Compatibility && options.FastTcpBootstrap?.AllowTls12CompatibilityForTesting != true)
             {

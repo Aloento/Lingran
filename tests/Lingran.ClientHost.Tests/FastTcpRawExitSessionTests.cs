@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Lingran.Auth;
+using Lingran.Config;
 using Lingran.Entry;
 using Lingran.Exit;
 using Lingran.FastTcp.Appearance;
@@ -254,6 +255,52 @@ public sealed class FastTcpRawExitSessionTests
         });
         await exit.StartAsync();
         Assert.Equal(ClientRuntimeState.Unavailable, exit.State);
+    }
+
+    [Fact]
+    public void RawProtocolProfile_DefaultPreservesLegacyDefaults_AndLossyWanAppliesOptInOverlay()
+    {
+        ProtocolConfig defaults = FastTcpRawExitSession.CreateRawProtocol(1408, 1500, FastTcpRawProtocolProfile.Default);
+        Assert.Equal(RateControlMode.Fate, defaults.RateControlMode);
+        Assert.Equal(50.0, defaults.InitialRateMbps);
+        Assert.Equal(3, defaults.AdaptiveMidLossMaxBaseRows);
+        Assert.Equal(0.30, defaults.AdaptiveBlockFailureTarget);
+        Assert.Equal(0.02, defaults.AdaptiveInitialLossEstimate);
+        Assert.Equal(0.20, defaults.AdaptiveLossEwmaAlpha);
+        Assert.Equal(64, defaults.K);
+        Assert.Equal(1408, defaults.SymbolBytes);
+        Assert.Equal(1500, defaults.MtuBytes);
+        Assert.Equal(4, defaults.BaseRowsForLoss(0.05));
+        defaults.Validate();
+
+        ProtocolConfig lossy = FastTcpRawExitSession.CreateRawProtocol(1408, 1500, FastTcpRawProtocolProfile.LossyWan);
+        Assert.Equal(RateControlMode.Bbr, lossy.RateControlMode);
+        Assert.Equal(100.0, lossy.InitialRateMbps);
+        Assert.Equal(20, lossy.AdaptiveMidLossMaxBaseRows);
+        Assert.Equal(0.02, lossy.AdaptiveBlockFailureTarget);
+        Assert.Equal(0.05, lossy.AdaptiveInitialLossEstimate);
+        Assert.Equal(0.10, lossy.AdaptiveLossEwmaAlpha);
+        Assert.Equal(8, lossy.BaseRowsForLoss(0.05));
+        lossy.Validate();
+
+        int calls = 0;
+        ProtocolConfig custom = FastTcpRawExitSession.CreateRawProtocol(1408, 1500, FastTcpRawProtocolProfile.Default, symbol =>
+        {
+            calls++;
+            return new ProtocolConfig { K = 16, SymbolBytes = symbol, MtuBytes = 1500 };
+        });
+        Assert.Equal(1, calls);
+        Assert.Equal(16, custom.K);
+        Assert.Throws<ArgumentException>(() => FastTcpRawExitSession.CreateRawProtocol(1408, 1500, FastTcpRawProtocolProfile.LossyWan,
+            symbol => new ProtocolConfig { SymbolBytes = symbol }));
+
+        Assert.Throws<ArgumentException>(() => new FastTcpRawExitSession("node-raw", new FastTcpRawExitOptions
+        {
+            NodeId = "node-raw", ServerName = "localhost", TrustRoots = [],
+            Device = new FastTcpRawDeviceOptions { PacketDeviceFactory = () => throw new InvalidOperationException("must not open") },
+            ProtocolProfile = FastTcpRawProtocolProfile.LossyWan,
+            ProtocolConfigFactory = symbol => new ProtocolConfig { SymbolBytes = symbol },
+        }));
     }
 
     private sealed class PkiHolder(X509Certificate2 root, X509Certificate2 leaf) : IDisposable

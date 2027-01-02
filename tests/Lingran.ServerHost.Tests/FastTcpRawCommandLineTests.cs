@@ -46,13 +46,15 @@ public sealed class FastTcpRawCommandLineTests
                 "--fasttcp-bootstrap-port", "4443", "--fasttcp-bootstrap-key-env", bootstrapEnv,
                 "--fasttcp-raw-windivert-dir", "C:\\not-opened-by-check-config",
                 "--fasttcp-raw-windivert-filter", "tcp and tcp.DstPort == 4443",
-                "--fasttcp-raw-key-env", admissionEnv);
+                "--fasttcp-raw-key-env", admissionEnv,
+                "--fasttcp-raw-protocol-profile", "lossy-wan");
             Assert.Equal(0, exit);
             Assert.Equal(string.Empty, stderr);
             Assert.Contains("check-config: accepted", stdout, StringComparison.Ordinal);
             Assert.Contains("fasttcp-bootstrap: targetPort=4443", stdout, StringComparison.Ordinal);
             Assert.Contains("fasttcp-raw: device=windivert supply=operator-provided", stdout, StringComparison.Ordinal);
             Assert.Contains("cover=real-kestrel tls=TLS 1.3 recordLook=on", stdout, StringComparison.Ordinal);
+            Assert.Contains("protocolProfile=lossy-wan", stdout, StringComparison.Ordinal);
             Assert.DoesNotContain(bootstrapEnv, stdout + stderr, StringComparison.Ordinal);
             Assert.DoesNotContain(admissionEnv, stdout + stderr, StringComparison.Ordinal);
             Assert.DoesNotContain(bootstrapKey, stdout + stderr, StringComparison.Ordinal);
@@ -102,6 +104,20 @@ public sealed class FastTcpRawCommandLineTests
             Assert.Equal(2, exit);
             Assert.Contains("missing or is not a valid", stderr, StringComparison.Ordinal);
             Assert.DoesNotContain("not-a-key", stderr, StringComparison.Ordinal);
+
+            Environment.SetEnvironmentVariable(admissionEnv, Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+            (exit, _, stderr) = await CheckAsync(workspace, document,
+                "--fasttcp-bootstrap-port", "4443", "--fasttcp-bootstrap-key-env", bootstrapEnv,
+                "--fasttcp-raw-linux-tun", "tun0", "--fasttcp-raw-key-env", admissionEnv,
+                "--fasttcp-raw-protocol-profile", "turbo");
+            Assert.Equal(2, exit);
+            Assert.Contains("--fasttcp-raw-protocol-profile must be default or lossy-wan", stderr, StringComparison.Ordinal);
+
+            (exit, _, stderr) = await CheckAsync(workspace, document,
+                "--fasttcp-bootstrap-port", "4443", "--fasttcp-bootstrap-key-env", bootstrapEnv,
+                "--fasttcp-raw-protocol-profile", "lossy-wan");
+            Assert.Equal(2, exit);
+            Assert.Contains("--fasttcp-raw-* options require", stderr, StringComparison.Ordinal);
         }
         finally
         {
@@ -141,6 +157,13 @@ public sealed class FastTcpRawCommandLineTests
             (exit, stdout, stderr) = await CheckAsync(workspace, wrongPort, flags);
             Assert.Equal(1, exit);
             Assert.Contains(HostErrorCodes.FastTcpRawOptionsInvalid, stderr, StringComparison.Ordinal);
+
+            JsonObject validPort = await StreamCoreDocumentWithStoreAsync(workspace);
+            (exit, stdout, stderr) = await CheckAsync(workspace, validPort, [.. flags, "--fasttcp-raw-protocol-profile", "lossy-wan", "--streamcore-rate-control", "fate"]);
+            Assert.Equal(1, exit);
+            Assert.Contains("check-config: rejected", stdout, StringComparison.Ordinal);
+            Assert.Contains(HostErrorCodes.FastTcpRawOptionsInvalid, stderr, StringComparison.Ordinal);
+            Assert.Contains("lossyWan protocol profile selects BBR", stderr, StringComparison.Ordinal);
         }
         finally
         {

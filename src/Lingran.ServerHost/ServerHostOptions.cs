@@ -125,6 +125,9 @@ public sealed class ServerHostFastTcpRawOptions
     public int PumpSendBatchSize { get; init; } = 32;
     public int OutboundCapacity { get; init; } = 4096;
 
+    /// <summary>Explicit opt-in raw FastTCP protocol tuning profile; client and server must select the same profile. Default preserves existing raw defaults.</summary>
+    public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.Default;
+
     internal void Validate()
     {
         if (Device is null) throw new ArgumentException("FastTcpRaw.Device must not be null.");
@@ -136,6 +139,7 @@ public sealed class ServerHostFastTcpRawOptions
         if (PumpReceiveBatchSize is < 1 or > 4096) throw new ArgumentException("FastTcpRaw.PumpReceiveBatchSize must be in 1..4096.");
         if (PumpSendBatchSize is < 1 or > 4096) throw new ArgumentException("FastTcpRaw.PumpSendBatchSize must be in 1..4096.");
         if (OutboundCapacity is < 1 or > 1_000_000) throw new ArgumentException("FastTcpRaw.OutboundCapacity must be in 1..1000000.");
+        if (!Enum.IsDefined(ProtocolProfile)) throw new ArgumentException("FastTcpRaw.ProtocolProfile must be default or lossyWan.");
     }
 }
 
