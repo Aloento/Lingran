@@ -83,7 +83,7 @@ internal sealed class FateRateController : IRateController
     private double _bestDeliveredBps;
     private const int HistoryCapacity = 512;
     private const double ColdStartBoostTargetBps = 100_000_000.0;
-    private const long ColdStartBoostMaxRttUs = 60_000L;
+    private const long ColdStartBoostMaxRttUs = 150_000L;
     private const double ColdStartBoostMinDeliveryRatio = 0.90;
     private const double ColdStartBoostMaxLoss = 0.02;
     private bool _coldStartBoostUsed;
@@ -473,9 +473,10 @@ internal sealed class FateRateController : IRateController
                     EnterDrain(_drainMinRounds, _drainMaxRounds);
                     break;
                 }
-                // A low-RTT, low-loss path that delivered the initial probe at close to its pacing can safely try
-                // the 100 Mbps cold-start target. High-RTT paths, lossy paths, and links already showing RTT
-                // inflation keep the conservative 50 Mbps Startup and its bounded growth.
+                // A moderate-RTT (up to the gate), low-loss path that delivered the initial probe at close to
+                // its pacing can safely try the bounded 100 Mbps cold-start target once. Above-gate RTT paths,
+                // lossy paths, and links already showing RTT inflation keep the conservative 50 Mbps Startup
+                // and its bounded growth.
                 bool coldStartPathHealthy = !IsRttInflated()
                     && _srttUs > 0 && _srttUs <= ColdStartBoostMaxRttUs
                     && _latestRttUs > 0 && _latestRttUs <= ColdStartBoostMaxRttUs;
