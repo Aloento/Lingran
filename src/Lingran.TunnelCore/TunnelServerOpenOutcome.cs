@@ -6,6 +6,10 @@ namespace Lingran.TunnelCore;
 public delegate ValueTask<TunnelServerOpenOutcome> TunnelServerOpenHandler(
     TunnelFlow flow, uint flowId, TcpExitRequest request);
 
+/// <summary>Server callback that opens one envelope-tagged UDP association or ICMP echo flow.</summary>
+public delegate ValueTask<TunnelServerOpenOutcome> TunnelServerEnvelopeOpenHandler(
+    TunnelFlow flow, uint flowId, TunnelFlowOpenRequest request);
+
 /// <summary>
 /// Result of an exit admission attempt. Success carries the relay callback that owns the upstream connection;
 /// every non-Success status is sent as an OpenResult and never starts a relay. <see cref="ReleaseAsync"/> is

@@ -530,7 +530,7 @@ public sealed class ClientHostFallbackTests
             await composite.StartAsync(ct);
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
             Assert.Equal(ClientCarrierKind.TlsTcp, composite.CarrierKind);
-            Assert.False(composite.IsUdpEnabled);
+            Assert.True(composite.IsUdpEnabled);
             Assert.NotNull(fallback);
             byte[] payload = TlsTcpTestData.Payload(512 * 1024, seed: 3);
             await using IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(echoEndpoint.Address, echoEndpoint.Port), ct);
@@ -637,7 +637,7 @@ public sealed class ClientHostFallbackTests
             await composite.StartAsync(ct);
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
             Assert.Equal(ClientCarrierKind.TlsTcp, composite.CarrierKind);
-            Assert.False(composite.IsUdpEnabled);
+            Assert.True(composite.IsUdpEnabled);
             Assert.NotNull(lastFallback);
             // Four concurrent new flows share the one real TLS/TCP fallback session; the failed primary receives no opens.
             await VerifyConcurrentFlowsAsync(seedBase: 10);
@@ -662,7 +662,7 @@ public sealed class ClientHostFallbackTests
             Assert.True(await TlsTcpTestData.WaitUntilAsync(
                 () => composite.State == ClientRuntimeState.Connected && composite.CarrierKind == ClientCarrierKind.TlsTcp,
                 TimeSpan.FromSeconds(12)));
-            Assert.False(composite.IsUdpEnabled);
+            Assert.True(composite.IsUdpEnabled);
             Assert.Equal(0, primary.OpenCount);
             await VerifyConcurrentFlowsAsync(seedBase: 50);
             // Startup fallback is not counted as a recovery attempt; the successful background restart is counted.
@@ -734,7 +734,7 @@ public sealed class ClientHostFallbackTests
             Assert.False(snapshot.UsingPrimary);
             Assert.Equal(ClientCarrierKind.TlsTcp, snapshot.ActiveCarrier);
             Assert.Equal(ClientRuntimeState.Connected, composite.State);
-            Assert.False(composite.IsUdpEnabled);
+            Assert.True(composite.IsUdpEnabled);
             Assert.All(host.Status.Exits, exit => Assert.Equal(ClientCarrierKind.TlsTcp, exit.CurrentCarrier));
 
             IPEndPoint proxy = host.Status.LocalProxyEndPoint!;
@@ -755,7 +755,7 @@ public sealed class ClientHostFallbackTests
             Assert.Equal(new byte[] { 5, 0 }, await ReadReplyAsync(udpStream, 2, timeout.Token));
             await udpStream.WriteAsync(new byte[] { 5, 3, 0, 1, 0, 0, 0, 0, 0, 0 }, timeout.Token);
             byte[] reply = await ReadReplyAsync(udpStream, 10, timeout.Token);
-            Assert.Equal(5, reply[0]); Assert.Equal(7, reply[1]);
+            Assert.Equal(5, reply[0]); Assert.Equal(0, reply[1]);
 
             // Background recovery probes keep trying the UDP primary, fail against the black hole, and never
             // displace the active TLS-TCP carrier or replay/migrate the established flow.

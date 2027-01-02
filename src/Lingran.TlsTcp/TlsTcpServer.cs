@@ -86,6 +86,15 @@ public sealed class TlsTcpServer : IAsyncDisposable
             HandshakeTimeout = options.HandshakeTimeout,
             AdmissionTimeout = options.AdmissionTimeout,
             ConnectTimeout = options.ConnectTimeout,
+            UdpAuthorizer = options.UdpAuthorizer,
+            UdpConnector = options.UdpConnector,
+            IcmpAuthorizer = options.IcmpAuthorizer,
+            IcmpConnector = options.IcmpConnector,
+            DatagramFlowIdleTimeout = options.DatagramFlowIdleTimeout,
+            DatagramFlowLifetimeTimeout = options.DatagramFlowLifetimeTimeout,
+            IcmpEchoTimeout = options.IcmpEchoTimeout,
+            IcmpMaxConcurrentEchoes = options.IcmpMaxConcurrentEchoes,
+            IcmpMinEchoInterval = options.IcmpMinEchoInterval,
         });
     }
 

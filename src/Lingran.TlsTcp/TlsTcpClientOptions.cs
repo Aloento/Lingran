@@ -45,6 +45,12 @@ public sealed class TlsTcpClientOptions
     public int FlowReceiveWindowBytes { get; init; } = 4 * 1024 * 1024;
     /// <summary>Maximum concurrently open flows on the single TLS/TCP session.</summary>
     public int MaxConcurrentFlows { get; init; } = 64;
+    /// <summary>How long one ICMP echo request waits for its reply before the flow is closed; null is returned to the caller.</summary>
+    public TimeSpan IcmpEchoTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    /// <summary>Per-UDP-flow outbound queue capacity in messages; the oldest queued datagram is dropped when full.</summary>
+    public int UdpSendQueueCapacity { get; init; } = 128;
+    /// <summary>Per-UDP-flow inbound queue capacity in datagrams; the newest datagram is dropped when full.</summary>
+    public int UdpReceiveQueueCapacity { get; init; } = 128;
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
     /// <summary>Pluggable TLS 1.3 backend; defaults to the platform SslStream backend.</summary>
     public ITlsTcpStreamFactory StreamFactory { get; init; } = SslTcpStreamFactory.Instance;
@@ -58,6 +64,11 @@ public sealed class TlsTcpClientOptions
         ValidateTimeout(AdmissionTimeout, nameof(AdmissionTimeout), TimeSpan.FromMinutes(5), allowZero: false);
         ValidateTimeout(FlowOpenTimeout, nameof(FlowOpenTimeout), TimeSpan.FromMinutes(10), allowZero: false);
         ValidateTimeout(IdleTimeout, nameof(IdleTimeout), TimeSpan.FromDays(1), allowZero: true);
+        ValidateTimeout(IcmpEchoTimeout, nameof(IcmpEchoTimeout), TimeSpan.FromSeconds(60), allowZero: false);
+        if (UdpSendQueueCapacity is < 1 or > 4096)
+            throw new ArgumentOutOfRangeException(nameof(UdpSendQueueCapacity), "The UDP send queue capacity must be in 1..4096 messages.");
+        if (UdpReceiveQueueCapacity is < 1 or > 4096)
+            throw new ArgumentOutOfRangeException(nameof(UdpReceiveQueueCapacity), "The UDP receive queue capacity must be in 1..4096 datagrams.");
         if (FlowReceiveWindowBytes is < 4096 or > TlsTcpProtocol.MaxFlowWindowBytes)
             throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The TLS-TCP flow receive window must be in 4096..33554432 bytes.");
         if (MaxConcurrentFlows is < 1 or > 1024)

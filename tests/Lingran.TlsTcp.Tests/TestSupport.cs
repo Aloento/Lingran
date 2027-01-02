@@ -205,12 +205,18 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
     public required string Token { get; init; }
     public required TestAuthorizer Authorizer { get; init; }
     public required EchoConnector Connector { get; init; }
+    public IUdpExitConnector? UdpConnector { get; init; }
+    public IIcmpExitConnector? IcmpConnector { get; init; }
     public IPEndPoint EndPoint => Server.LocalEndPoint!;
 
     public static async Task<TlsTcpTestServer> StartAsync(
         SyntheticCertFixture cert, ITlsTcpStreamFactory factory, ITcpExitConnector? connector = null,
         ITcpExitAuthorizer? authorizer = null, int maxSessions = 4, int maxFlowsPerConnection = 64, int maxFlows = 64,
-        int flowWindow = 64 * 1024, TimeSpan? idleTimeout = null, int port = 0)
+        int flowWindow = 64 * 1024, TimeSpan? idleTimeout = null, int port = 0,
+        IUdpExitAuthorizer? udpAuthorizer = null, IUdpExitConnector? udpConnector = null,
+        IIcmpExitAuthorizer? icmpAuthorizer = null, IIcmpExitConnector? icmpConnector = null,
+        TimeSpan? datagramIdleTimeout = null, TimeSpan? datagramLifetimeTimeout = null,
+        TimeSpan? icmpEchoTimeout = null, int icmpMaxConcurrentEchoes = 64, TimeSpan? icmpMinEchoInterval = null)
     {
         var store = new InMemoryBearerTokenStore();
         var tokens = new BearerTokenService(store);
@@ -230,9 +236,18 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
             MaxConcurrentFlows = maxFlows,
             FlowReceiveWindowBytes = flowWindow,
             IdleTimeout = idleTimeout ?? TimeSpan.FromSeconds(120),
+            UdpAuthorizer = udpAuthorizer ?? DenyAllUdpExitAuthorizer.Instance,
+            UdpConnector = udpConnector,
+            IcmpAuthorizer = icmpAuthorizer ?? DenyAllIcmpExitAuthorizer.Instance,
+            IcmpConnector = icmpConnector,
+            DatagramFlowIdleTimeout = datagramIdleTimeout ?? TimeSpan.FromSeconds(120),
+            DatagramFlowLifetimeTimeout = datagramLifetimeTimeout ?? TimeSpan.FromMinutes(10),
+            IcmpEchoTimeout = icmpEchoTimeout ?? TimeSpan.FromSeconds(5),
+            IcmpMaxConcurrentEchoes = icmpMaxConcurrentEchoes,
+            IcmpMinEchoInterval = icmpMinEchoInterval ?? TimeSpan.FromMilliseconds(50),
         }, tokens, auth, serverConnector);
         await server.StartAsync();
-        return new TlsTcpTestServer { Server = server, Tokens = tokens, Token = token, Authorizer = auth, Connector = conn };
+        return new TlsTcpTestServer { Server = server, Tokens = tokens, Token = token, Authorizer = auth, Connector = conn, UdpConnector = udpConnector, IcmpConnector = icmpConnector };
     }
 
     public async ValueTask DisposeAsync() => await Server.DisposeAsync().ConfigureAwait(false);
@@ -290,20 +305,25 @@ internal static class TlsTcpTestData
         return compiled.Snapshot!;
     }
 
-    public static TlsTcpClientOptions ClientOptions(SyntheticCertFixture cert, ITlsTcpStreamFactory factory, int flowWindow = 64 * 1024, int maxFlows = 64, TimeSpan? flowOpenTimeout = null) => new()
+    public static TlsTcpClientOptions ClientOptions(SyntheticCertFixture cert, ITlsTcpStreamFactory factory, int flowWindow = 64 * 1024, int maxFlows = 64, TimeSpan? flowOpenTimeout = null,
+        TimeSpan? icmpEchoTimeout = null, int udpSendQueueCapacity = 128, int udpReceiveQueueCapacity = 128) => new()
     {
         TrustRoots = [cert.Root],
         StreamFactory = factory,
         FlowReceiveWindowBytes = flowWindow,
         MaxConcurrentFlows = maxFlows,
         FlowOpenTimeout = flowOpenTimeout ?? TimeSpan.FromSeconds(10),
+        IcmpEchoTimeout = icmpEchoTimeout ?? TimeSpan.FromSeconds(5),
+        UdpSendQueueCapacity = udpSendQueueCapacity,
+        UdpReceiveQueueCapacity = udpReceiveQueueCapacity,
     };
 
-    public static TlsTcpExitSession Session(TlsTcpTestServer server, SyntheticCertFixture cert, ITlsTcpStreamFactory factory, int flowWindow = 64 * 1024, int maxFlows = 64, TimeSpan? flowOpenTimeout = null)
+    public static TlsTcpExitSession Session(TlsTcpTestServer server, SyntheticCertFixture cert, ITlsTcpStreamFactory factory, int flowWindow = 64 * 1024, int maxFlows = 64, TimeSpan? flowOpenTimeout = null,
+        TimeSpan? icmpEchoTimeout = null, int udpSendQueueCapacity = 128, int udpReceiveQueueCapacity = 128)
     {
         string token = server.Token;
         return new TlsTcpExitSession(NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
-            LingranCredential.FromToken(NodeId, token), ClientOptions(cert, factory, flowWindow, maxFlows, flowOpenTimeout));
+            LingranCredential.FromToken(NodeId, token), ClientOptions(cert, factory, flowWindow, maxFlows, flowOpenTimeout, icmpEchoTimeout, udpSendQueueCapacity, udpReceiveQueueCapacity));
     }
 
     public static IPAddress LocalNonLoopbackIPv4()
