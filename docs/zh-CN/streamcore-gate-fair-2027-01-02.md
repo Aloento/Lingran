@@ -247,3 +247,11 @@ $DOT <ROOT>/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape ud
 - lead GO 后仅执行 W2b（20ms 内核 tcp-netem T1/Tsubasa，27 runs）；**27/27 valid、bytesExact、SHA-256 匹配**，无失败、无超时、无 SKIP_CUTOFF。逐格中位数与限制见 `docs/zh-CN/streamcore-gate-w2b-2027-01-02.md`。
 - 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W2b-20270102-results.tar.gz`，195797 bytes，SHA-256 `7d51ee6082aa74be4bb3c624e8ae29b11f4ecc47545ff2fbebe820309378804a`。
 - 清理：12:48:01Z 删除自有 root 与远端结果 tar，12:48:06Z 删除最后自有临时文件并核验 `ROOT_GONE=yes`、`NO_OWN_TMP_LEFT`、`ip_forward=1`、netns/NAT/veth 空、无自有进程；GO+6m18s 完成，早于 10min 硬窗口；**CLEANUP_OK**。W2c 与 W3 未执行。
+
+## 12. W2c A1 实测结果（2027-01-02，GO 12:59:09Z）
+
+- lead GO 后仅执行 W2c：官方 Xray v26.12.31（同字节副本，A1 核对 bytes 34406524 / SHA-256 `baa3c108...` / `xray version` 26.12.31 b1ed35b）routed-veth-nat 冒烟 + 20ms iid 10/15/20% × 3 reps；**10/10 JSON valid、bytesExact、SHA-256 匹配**（1 smoke + 9 formal），`Topology=routed-veth-nat`、`TeardownError=null`。逐格中位数、CPU 口径与限制见 `docs/zh-CN/streamcore-gate-w2c-2027-01-02.md`。
+- Xray official 中位数：L10 65.341 Mbps / p95 809.7ms；L15 53.949 / 995.8ms；L20 5.703 / 13460ms（个体 5.703/3.721/28.765，离散与尾部严重崩塌）；CPU 只计用户态 endpoint+bench（total 12.90/13.23/28.80 s/GiB），wire/app 与 qDrop N/A。
+- **同窗 T1/Tsubasa 内核对照未执行**：9 个 Xray 完成后到达 cutoff 13:05:49Z，L10 三臂 SKIP_CUTOFF，其余 6 个内核 run 未启动；不得用 W2b 的独立窗口数字冒充同窗对照。
+- 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W2c-20270102-results.tar.gz`，64289 bytes，SHA-256 `7ec38b96d1efc3a40aa98f8f61985fc89ab16aaa62e1c94a51b51442c984ccd7`。
+- 清理：自有 root/上传包/官方 Xray 副本/结果 tar/watchdog 标记与进程全部删除；`root_gone=yes`、`res_gone=yes`、`ip_forward=1`、netns/NAT/veth 空、无自有进程/临时文件；GO+7m12s 完成，早于 8min 硬窗口；**CLEANUP_OK**。W3 未执行。
