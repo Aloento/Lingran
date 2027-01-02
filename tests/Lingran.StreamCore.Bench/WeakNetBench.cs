@@ -55,6 +55,7 @@ public static class WeakNetBench
         public int TailFlushMs = 1;
         public int TimelineMs = 0;
         public int BurstPackets = 128;
+        public int MaxSendKiB = 8192;
         public string JsonOut = "";
         public ulong Seed = 1;
         public string Label = "";
@@ -116,6 +117,7 @@ public static class WeakNetBench
                 case "--tail-flush-ms": o.TailFlushMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--timeline-ms": o.TimelineMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--burst-packets": o.BurstPackets = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--max-send-kib": o.MaxSendKiB = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--floor-mbps": o.FloorMbps = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--bbr-rtt-alarm-ms": o.BbrRttAlarmMs = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--bbr-loss-spike": o.BbrLossSpike = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
@@ -171,7 +173,7 @@ public static class WeakNetBench
             WarmupDurationMs = 0,
             BurstPackets = o.BurstPackets,
             PrequeuePackets = 192,
-            MaxSendBufferBytes = 8 << 20,
+            MaxSendBufferBytes = o.MaxSendKiB << 10,
             MaxReceiveBufferBytes = 8 << 20,
             FlowWindowBytes = 64L << 20,
             FlowWindowRttFactor = o.FlowWindowRttFactor,
