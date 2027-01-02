@@ -330,7 +330,11 @@ public sealed class FakeTcpAppearanceRealCoverTests
     {
         byte[] key = RandomNumberGenerator.GetBytes(32);
         byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
-        var backend = new RecordingCoverBackend { Response = response };
+        // Model a real HTTP backend: it does not answer until the complete request (including FIN) has arrived.
+        // Without this gate the synthetic backend replies and closes as soon as ConnectAsync runs, which races
+        // the proxy's background start-up against the client's injected segments; a backend EOF then legitimately
+        // puts the proxy into drain before the test's later segments are delivered, and the client data is dropped.
+        var backend = new RecordingCoverBackend { Response = response, ResponseAfterRequestCompleted = true };
         await using var flow = RealCoverFlow.Create(backend, key, maxWriteSegment: 4096);
         await flow.ConnectAsync();
         byte[] request = Encoding.ASCII.GetBytes("GET /probe HTTP/1.1\r\nHost: cover.example\r\n\r\n");
@@ -629,6 +633,7 @@ internal sealed class RecordingCoverBackend : IFakeTcpCoverBackend
     public TaskCompletionSource<byte[]> RequestCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<string> EofObserved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public byte[] Response { get; set; } = [];
+    public bool ResponseAfterRequestCompleted { get; set; }
 
     public ValueTask<IFakeTcpCoverConnection> ConnectAsync(FakeTcpCoverConnectRequest request, CancellationToken cancellationToken = default)
     {
@@ -647,14 +652,15 @@ internal sealed class RecordingCoverBackend : IFakeTcpCoverBackend
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            if (owner.ResponseAfterRequestCompleted) await owner.RequestCompleted.Task.WaitAsync(cancellationToken);
             byte[] response = owner.Response;
-            if (_responseOffset >= response.Length) return ValueTask.FromResult(0);
+            if (_responseOffset >= response.Length) return 0;
             int count = Math.Min(buffer.Length, response.Length - _responseOffset);
             response.AsSpan(_responseOffset, count).CopyTo(buffer.Span);
             _responseOffset += count;
-            return ValueTask.FromResult(count);
+            return count;
         }
 
         public ValueTask CompleteSendingAsync(CancellationToken cancellationToken = default)
