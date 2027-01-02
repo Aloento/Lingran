@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Threading.Channels;
 
 namespace Lingran.Client.Net;
 
@@ -7,8 +8,9 @@ namespace Lingran.Client.Net;
 /// destination gate → UDP DNS interception → UDP NAT/routing, TCP termination or ICMP echo.
 /// Malformed or unsupported packets are dropped with a counted reason and never escape as
 /// exceptions; transport and router failures are likewise caught and counted (fail closed).
-/// <para>Non-ICMP packets are processed in order; ICMP echo requests are dispatched to their
-/// transport without blocking the read loop, and all device writes are serialized by one lock.</para>
+/// <para>TCP and other control packets are processed in order. UDP packets use a bounded FIFO
+/// worker and ICMP echo requests run detached, so a stalled UDP or ICMP transport never blocks
+/// TCP. All device writes are serialized by one lock.</para>
 /// </summary>
 public sealed class TunPipeline : ITcpPacketSink
 {
@@ -108,6 +110,14 @@ public sealed class TunPipeline : ITcpPacketSink
     {
         CancellationToken cancellationToken = linked.Token;
         Task natTask = Nat.RunAsync(cancellationToken);
+        Channel<byte[]> udpQueue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(_options.UdpDispatchQueueCapacity)
+        {
+            SingleReader = true,
+            SingleWriter = true,
+            FullMode = BoundedChannelFullMode.Wait,
+            AllowSynchronousContinuations = false,
+        });
+        Task udpTask = ProcessUdpDispatchAsync(udpQueue.Reader, cancellationToken);
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -135,7 +145,14 @@ public sealed class TunPipeline : ITcpPacketSink
                 }
 
                 ReadOnlyMemory<byte> packet = _readBuffer.AsMemory(0, count);
-                if (MayContainIcmp(packet.Span))
+                if (MayContainUdp(packet.Span))
+                {
+                    if (!udpQueue.Writer.TryWrite(packet.ToArray()))
+                    {
+                        Counters.RecordDrop(DropReason.UdpQueueFull);
+                    }
+                }
+                else if (MayContainIcmp(packet.Span))
                 {
                     // Keep slow echo transports off the read loop; copy because the shared read
                     // buffer is reused by the next device read.
@@ -153,6 +170,15 @@ public sealed class TunPipeline : ITcpPacketSink
         }
         finally
         {
+            udpQueue.Writer.TryComplete();
+            try
+            {
+                await udpTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
             linked.Cancel();
             try
             {
@@ -478,6 +504,46 @@ public sealed class TunPipeline : ITcpPacketSink
         if (nextHeader is not (0 or 43 or 44 or 60)) return false;
         return IpPacketCodec.TryParse(packet, out var parsed, out _, verifyHeaderChecksum: false)
             && parsed.Protocol is IpProtocol.Icmp or IpProtocol.IcmpV6;
+    }
+
+    private static bool MayContainUdp(ReadOnlySpan<byte> packet)
+    {
+        if (packet.Length < IpPacketCodec.MinIPv4HeaderLength) return false;
+        int version = packet[0] >> 4;
+        if (version == 4) return packet[9] == IpProtocol.Udp;
+        if (version != 6 || packet.Length < IpPacketCodec.MinIPv6HeaderLength) return false;
+        byte nextHeader = packet[6];
+        if (nextHeader == IpProtocol.Udp) return true;
+        if (nextHeader is not (0 or 43 or 44 or 60)) return false;
+        return IpPacketCodec.TryParse(packet, out var parsed, out _, verifyHeaderChecksum: false)
+            && parsed.Protocol == IpProtocol.Udp;
+    }
+
+    private async Task ProcessUdpDispatchAsync(ChannelReader<byte[]> reader, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (await reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (reader.TryRead(out byte[]? packet))
+                {
+                    try
+                    {
+                        await ProcessPacketAsync(packet, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
     }
 
     private async Task ProcessIcmpDetachedAsync(byte[] packet, CancellationToken cancellationToken)

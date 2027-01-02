@@ -99,21 +99,22 @@ public sealed class FakeDatagramTransport : IDatagramTransport
 
     public Exception? SendException { get; set; }
     public Action<FakeDatagramTransport, SentDatagram>? OnSend { get; set; }
+    public Func<SentDatagram, CancellationToken, ValueTask>? SendHandler { get; set; }
     public bool Disposed => Volatile.Read(ref _disposed) != 0;
 
     public ValueTask SendAsync(int localPort, DatagramEndpoint remote, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
-        => SendCoreAsync(localPort, remote, null, payload);
+        => SendCoreAsync(localPort, remote, null, payload, cancellationToken);
 
     public ValueTask SendAsync(int localPort, FlowKey flow, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
-        => SendCoreAsync(localPort, DatagramEndpoint.FromFlow(flow), flow, payload);
+        => SendCoreAsync(localPort, DatagramEndpoint.FromFlow(flow), flow, payload, cancellationToken);
 
-    private ValueTask SendCoreAsync(int localPort, DatagramEndpoint remote, FlowKey? flow, ReadOnlyMemory<byte> payload)
+    private ValueTask SendCoreAsync(int localPort, DatagramEndpoint remote, FlowKey? flow, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
     {
         if (SendException is { } ex) throw ex;
         var item = new SentDatagram(localPort, remote, payload.ToArray(), flow);
         lock (_gate) _sent.Add(item);
         OnSend?.Invoke(this, item);
-        return ValueTask.CompletedTask;
+        return SendHandler is { } handler ? handler(item, cancellationToken) : ValueTask.CompletedTask;
     }
 
     public SentDatagram[] Sent

@@ -564,4 +564,69 @@ public class IcmpPipelineTests
         Assert.Equal(0, snap.Dropped);
         Assert.Equal(0, snap.Ipv6Disabled);
     }
+
+    [Fact]
+    public async Task SlowUdpSendDoesNotBlockTcpProcessingInRunLoop()
+    {
+        await using var h = new Harness();
+        h.Router.Handler = (_, _) => FlowDecision.Proxy();
+        TaskCompletionSource udpEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Proxy.SendHandler = async (_, ct) =>
+        {
+            udpEntered.TrySetResult();
+            await release.Task.WaitAsync(ct).ConfigureAwait(false);
+        };
+        byte[] syn = Packets.Tcp4(Packets.ClientA, 40000, Packets.Server, 443, 1000, 0, TcpFlags.Syn);
+        byte[] synAck = Packets.Tcp4(Packets.Server, 443, Packets.ClientA, 40000, 5000, 1001, TcpFlags.Syn | TcpFlags.Ack);
+        h.Tcp.Handler = _ => ValueTask.FromResult(TcpTerminationResult.FromPacket(synAck));
+        h.Device.Enqueue(Packets.Udp4(Packets.ClientA, 5000, Packets.Server, Packets.EchoPort, "blocked"u8));
+        Task run = h.RunAsync();
+        await udpEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        h.Device.Enqueue(syn);
+        byte[] tcpReply = await h.Device.ReadWrittenAsync();
+        Assert.Equal(synAck, tcpReply);
+
+        release.TrySetResult();
+        h.Device.Close();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        PipelineSnapshot snap = h.Pipeline.Counters.GetSnapshot();
+        Assert.Equal(1, snap.UdpForwarded);
+        Assert.Equal(1, snap.TcpDelegated);
+        Assert.Equal(1, snap.TcpReplyPackets);
+        Assert.Equal(0, snap.UdpQueueFull);
+        Assert.Equal(0, snap.Dropped);
+    }
+
+    [Fact]
+    public async Task FullUdpDispatchQueueDropsNewDatagramsWithoutBlockingLoop()
+    {
+        await using var h = new Harness(new TunPipelineOptions { UdpDispatchQueueCapacity = 1 });
+        h.Router.Handler = (_, _) => FlowDecision.Proxy();
+        TaskCompletionSource udpEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Proxy.SendHandler = async (_, ct) =>
+        {
+            udpEntered.TrySetResult();
+            await release.Task.WaitAsync(ct).ConfigureAwait(false);
+        };
+        h.Device.Enqueue(Packets.Udp4(Packets.ClientA, 5000, Packets.Server, Packets.EchoPort, "first"u8));
+        Task run = h.RunAsync();
+        await udpEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        for (int i = 0; i < 3; i++)
+        {
+            h.Device.Enqueue(Packets.Udp4(Packets.ClientA, 5001 + i, Packets.Server, Packets.EchoPort, "queued"u8));
+        }
+        await TestWait.UntilAsync(() => h.Pipeline.Counters.GetSnapshot().UdpQueueFull == 2, because: "queue full drops new UDP packets");
+        release.TrySetResult();
+        h.Device.Close();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        PipelineSnapshot snap = h.Pipeline.Counters.GetSnapshot();
+        Assert.Equal(2, snap.UdpForwarded);
+        Assert.Equal(2, snap.UdpQueueFull);
+        Assert.Equal(2, snap.Dropped);
+        Assert.Equal(2, snap.PacketsIn);
+        Assert.Equal(2, h.Proxy.SentCount);
+    }
 }

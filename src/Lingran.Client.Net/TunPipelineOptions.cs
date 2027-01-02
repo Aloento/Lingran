@@ -22,6 +22,8 @@ public enum DropReason : byte
     TcpFailed = 15,
     TransportFailed = 16,
     WriteFailed = 17,
+    /// <summary>Outbound UDP dispatch queue was full; the datagram was dropped.</summary>
+    UdpQueueFull = 18,
 }
 
 /// <summary>Bounded, allocation-cheap snapshot of pipeline counters.</summary>
@@ -50,6 +52,7 @@ public readonly struct PipelineSnapshot
     public long TcpFailed { get; init; }
     public long TransportFailed { get; init; }
     public long WriteFailed { get; init; }
+    public long UdpQueueFull { get; init; }
     public long DnsIntercepted { get; init; }
     public long DnsReplied { get; init; }
     public long TcpDelegated { get; init; }
@@ -66,7 +69,7 @@ public readonly struct PipelineSnapshot
 /// <summary>Thread-safe counters for one pipeline. Reads are lock-free via Interlocked.</summary>
 public sealed class TunPipelineCounters
 {
-    internal const int ReasonCount = 18;
+    internal const int ReasonCount = 19;
 
     private long _packetsIn;
     private long _packetsOut;
@@ -152,6 +155,7 @@ public sealed class TunPipelineCounters
             TcpFailed = drops[(int)DropReason.TcpFailed],
             TransportFailed = drops[(int)DropReason.TransportFailed],
             WriteFailed = drops[(int)DropReason.WriteFailed],
+            UdpQueueFull = drops[(int)DropReason.UdpQueueFull],
             DnsIntercepted = Interlocked.Read(ref _dnsIntercepted),
             DnsReplied = Interlocked.Read(ref _dnsReplied),
             TcpDelegated = Interlocked.Read(ref _tcpDelegated),
@@ -188,6 +192,8 @@ public sealed class TunPipelineOptions
     public byte ReplyHopLimit { get; init; } = 64;
     /// <summary>Maximum wait for an ICMP echo transport reply before dropping the request and counting a timeout.</summary>
     public TimeSpan IcmpEchoTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    /// <summary>Maximum outbound UDP packets waiting for forwarding; when full, new packets are dropped so a stalled UDP transport never blocks TCP.</summary>
+    public int UdpDispatchQueueCapacity { get; init; } = 1024;
     public UdpNatOptions Nat { get; init; } = new();
 
     internal void Validate()
@@ -197,6 +203,8 @@ public sealed class TunPipelineOptions
         if (ReplyHopLimit == 0) throw new ArgumentOutOfRangeException(nameof(ReplyHopLimit), "ReplyHopLimit must be 1..255.");
         if (IcmpEchoTimeout <= TimeSpan.Zero || IcmpEchoTimeout.TotalMilliseconds > uint.MaxValue - 1)
             throw new ArgumentOutOfRangeException(nameof(IcmpEchoTimeout), "IcmpEchoTimeout must be positive and fit the platform timer range.");
+        if (UdpDispatchQueueCapacity < 1 || UdpDispatchQueueCapacity > 65536)
+            throw new ArgumentOutOfRangeException(nameof(UdpDispatchQueueCapacity), "UdpDispatchQueueCapacity must be in 1..65536.");
         ArgumentNullException.ThrowIfNull(Nat);
     }
 }
