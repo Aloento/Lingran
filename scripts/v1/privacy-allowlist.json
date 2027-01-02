@@ -745,6 +745,31 @@
       "rule": "domain.url",
       "path": "tests/Lingran.StreamCore.Blackbox.Tests/run-qa.ps1",
       "reason": "Official Microsoft Visual Studio TeamTest TRX XML namespace URI used for parsing local test results; not a network endpoint or deployed domain"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.98.0.0/16",
+      "reason": "Synthetic RFC 1918 lab fixture range for the dedicated FastTCP raw FairBench runner, raw product experiments and unit tests; not deployed hosts"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.88.0.0/16",
+      "reason": "Synthetic RFC 1918 underlay lab fixture range for the dedicated FastTCP raw FairBench runner, raw product experiments and unit tests; not deployed hosts"
+    },
+    {
+      "rule": "ip.public",
+      "path": "src/Lingran.FastTcp/Appearance/FakeTcpBootstrapCertificateValidator.cs",
+      "reason": "ASN.1 extended key usage object identifier (serverAuth) is misdetected as a public IPv4 address; not a network endpoint"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/Lingran.FastTcp.Tests/FakeTcpBootstrapHttpClientTrustTests.cs",
+      "reason": "Synthetic bearer header assertion for a loopback-only portable TLS test server; not a credential"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/Lingran.FastTcp.Tests/FakeTcpBootstrapWiringTests.cs",
+      "reason": "Existing bootstrap wiring test uses a synthetic placeholder bearer string with an explicit fake cover host; not a credential"
     }
   ]
 }
