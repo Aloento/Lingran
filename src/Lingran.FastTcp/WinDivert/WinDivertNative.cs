@@ -37,6 +37,7 @@ public sealed class WinDivertHandle : IDisposable
     private readonly ShutdownFn _shutdown;
     private readonly RecvFn _recv;
     private readonly SendFn _send;
+    private readonly CalcChecksumsFn _calcChecksums;
     private nint _library;
     private nint _handle;
     private int _disposed;
@@ -56,6 +57,9 @@ public sealed class WinDivertHandle : IDisposable
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi, SetLastError = true)]
     private delegate int SendFn(nint handle, [In] byte[] packet, uint packetLen, out uint sendLen, ref WinDivertAddress address);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi, SetLastError = true)]
+    private delegate int CalcChecksumsFn([In, Out] byte[] packet, uint packetLen, ref WinDivertAddress address, ulong flags);
 
     public WinDivertHandle(string dllDirectory, string filter, short priority = 0, ulong flags = 0, int layer = WinDivertAddress.LayerNetwork)
     {
@@ -86,6 +90,7 @@ public sealed class WinDivertHandle : IDisposable
             _shutdown = Bind<ShutdownFn>(library, "WinDivertShutdown");
             _recv = Bind<RecvFn>(library, "WinDivertRecv");
             _send = Bind<SendFn>(library, "WinDivertSend");
+            _calcChecksums = Bind<CalcChecksumsFn>(library, "WinDivertHelperCalcChecksums");
         }
         catch (Exception exception) when (exception is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
@@ -175,6 +180,33 @@ public sealed class WinDivertHandle : IDisposable
                 int ok = _send(_handle, array, (uint)array.Length, out uint sent, ref copy);
                 error = ok != 0 ? 0 : Marshal.GetLastWin32Error();
                 return ok != 0 && sent == (uint)array.Length;
+            }
+        }
+        finally
+        {
+            ExitCall();
+        }
+    }
+
+    /// <summary>
+    /// Recomputes IPv4/IPv6/TCP checksums for a captured packet whose WinDivert checksum-valid flags are clear
+    /// (for example loopback packets that bypass hardware checksum offload). Uses the official WinDivert helper so the
+    /// packet parser sees the same checksum semantics as packets captured from a physical adapter.
+    /// </summary>
+    public bool TryCalculateChecksums(byte[] packet, int length, ref WinDivertAddress address, out int error)
+    {
+        ArgumentNullException.ThrowIfNull(packet);
+        if (length <= 0 || length > packet.Length) throw new ArgumentOutOfRangeException(nameof(length));
+        if (!TryEnterCall()) throw new ObjectDisposedException(nameof(WinDivertHandle));
+        try
+        {
+            lock (_sendGate)
+            {
+                WinDivertAddress copy = address;
+                int ok = _calcChecksums(packet, (uint)length, ref copy, 0UL);
+                address = copy;
+                error = ok != 0 ? 0 : Marshal.GetLastWin32Error();
+                return ok != 0;
             }
         }
         finally
@@ -349,6 +381,14 @@ public sealed class WinDivertDivertChannel : IPacketChannel
                     if (length <= 0 || length > buffer.Length)
                     {
                         continue;
+                    }
+
+                    // Loopback/offloaded packets can arrive with checksum-valid metadata that does not match the
+                    // bytes actually seen by WinDivertRecv (or with the flags clear). Recalculate unconditionally for
+                    // the narrow TCP capture filter; the helper is idempotent for already-valid checksums.
+                    if (!_handle.TryCalculateChecksums(buffer, length, ref address, out int checksumError))
+                    {
+                        throw new WinDivertException(checksumError, $"WinDivertHelperCalcChecksums failed with Win32 error {checksumError} ({new Win32Exception(checksumError).Message}).");
                     }
 
                     CapturedPacket packet = new(buffer.AsSpan(0, length).ToArray(), address.Loopback);
