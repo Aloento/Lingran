@@ -222,7 +222,7 @@ public sealed class CliTunTests
             Assert.Equal("", result.StandardError);
             Assert.Contains("run: starting", result.StandardOutput);
             Assert.Contains($"run: listening on 127.0.0.1:{build.Port}", result.StandardOutput);
-            Assert.Contains("carrier: StreamCore", result.StandardOutput);
+            Assert.Contains("carrier: QuicStream", result.StandardOutput);
             Assert.Contains("exit: edge-a state=Connected carrier=QuicStream", result.StandardOutput);
             Assert.Contains("tun: starting adapter=ts-tun-test mode=create", result.StandardOutput);
             Assert.Contains("tun: ready adapter=ts-tun-test mtu=1500", result.StandardOutput);
