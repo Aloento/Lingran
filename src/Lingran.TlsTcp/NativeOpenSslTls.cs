@@ -135,21 +135,30 @@ internal static class NativeOpenSsl
         return version >= 0x30500000UL ? SslOpEnableKtls35 : SslOpEnableKtlsLegacy;
     }
 
-    internal static bool TryGetKtlsState(IntPtr socketHandle, out bool tx, out bool rx)
+    /// <summary>
+    /// Probes the kernel TLS ULP state on the connected socket. Returns an explicit "1" only when the kernel
+    /// accepts getsockopt(SOL_TLS, TLS_TX/TLS_RX); otherwise reports the probe error/errno so a failed probe
+    /// can never be mistaken for a negotiated kTLS state. The buffer is deliberately larger than any
+    /// struct tls_crypto_info because the kernel rejects a short optlen with EINVAL even for active sockets.
+    /// </summary>
+    internal static string DescribeKtlsState(IntPtr socketHandle)
     {
-        tx = false; rx = false;
-        if (!OperatingSystem.IsLinux()) return false;
+        if (!OperatingSystem.IsLinux()) return "ktls_tx=unsupported_platform ktls_rx=unsupported_platform";
         try
         {
             int fd = unchecked((int)socketHandle.ToInt64());
-            byte[] buffer = new byte[8];
+            byte[] buffer = new byte[256];
             uint length = (uint)buffer.Length;
-            tx = getsockopt(fd, SolTls, TlsTxOption, buffer, ref length) == 0;
+            int txResult = getsockopt(fd, SolTls, TlsTxOption, buffer, ref length);
+            int txError = txResult == 0 ? 0 : Marshal.GetLastPInvokeError();
             length = (uint)buffer.Length;
-            rx = getsockopt(fd, SolTls, TlsRxOption, buffer, ref length) == 0;
-            return true;
+            int rxResult = getsockopt(fd, SolTls, TlsRxOption, buffer, ref length);
+            int rxError = rxResult == 0 ? 0 : Marshal.GetLastPInvokeError();
+            string tx = txResult == 0 ? "1" : "probe_error(errno=" + txError + ")";
+            string rx = rxResult == 0 ? "1" : "probe_error(errno=" + rxError + ")";
+            return "ktls_tx=" + tx + " ktls_rx=" + rx;
         }
-        catch (Exception) { return false; }
+        catch (Exception exception) { return "ktls_probe_exception=" + exception.GetType().Name; }
     }
 
     internal static string LastError()
@@ -372,10 +381,11 @@ internal sealed class NativeOpenSslTlsStream : Stream
                 VerifyPeerCertificate(ssl, required);
                 NativeOpenSsl.Debug("peer certificate ok");
             }
-            bool ktlsTx = false, ktlsRx = false;
-            if (ktls) NativeOpenSsl.TryGetKtlsState(socket.Handle, out ktlsTx, out ktlsRx);
             string versionText = Marshal.PtrToStringAnsi(NativeOpenSsl.OpenSSL_version(0)) ?? "OpenSSL";
-            Console.Error.WriteLine("t1-native-tls: backend=openssl version=" + versionText.Replace(' ', '_') + " ktls_requested=" + (ktls ? 1 : 0) + " ktls_tx=" + (ktlsTx ? 1 : 0) + " ktls_rx=" + (ktlsRx ? 1 : 0));
+            string ktlsState = ktls
+                ? "ktls_option=0x" + ktlsOption.ToString("x") + " " + NativeOpenSsl.DescribeKtlsState(socket.Handle)
+                : "ktls_tx=not_requested ktls_rx=not_requested";
+            Console.Error.WriteLine("t1-native-tls: backend=openssl version=" + versionText.Replace(' ', '_') + " ktls_requested=" + (ktls ? 1 : 0) + " " + ktlsState);
             var stream = new NativeOpenSslTlsStream(transport, socket, ctx, ssl, ktls, server);
             ctx = IntPtr.Zero; ssl = IntPtr.Zero;
             return stream;
@@ -548,8 +558,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
                 if (!ReferenceEquals(scratch, buffer)) Buffer.BlockCopy(scratch, 0, buffer, offset, result);
                 if (_ktls && Interlocked.Exchange(ref _ktlsRxLogged, 1) == 0)
                 {
-                    NativeOpenSsl.TryGetKtlsState(_socket.Handle, out bool tx, out bool rx);
-                    NativeOpenSsl.Debug("ktls state after first read: tx=" + (tx ? 1 : 0) + " rx=" + (rx ? 1 : 0));
+                    Console.Error.WriteLine("t1-native-tls: ktls_after_read " + NativeOpenSsl.DescribeKtlsState(_socket.Handle));
                 }
                 return result;
             }
@@ -623,8 +632,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
                 written += result;
                 if (_ktls && Interlocked.Exchange(ref _ktlsTxLogged, 1) == 0)
                 {
-                    NativeOpenSsl.TryGetKtlsState(_socket.Handle, out bool tx, out bool rx);
-                    NativeOpenSsl.Debug("ktls state after first write: tx=" + (tx ? 1 : 0) + " rx=" + (rx ? 1 : 0));
+                    Console.Error.WriteLine("t1-native-tls: ktls_after_write " + NativeOpenSsl.DescribeKtlsState(_socket.Handle));
                 }
                 continue;
             }
