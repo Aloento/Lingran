@@ -84,7 +84,7 @@ public sealed class CliHostTests
         string stderr = error.ToString();
         Assert.Contains("run: starting", stdout);
         Assert.Contains("run: listening on 127.0.0.1:" + build.Port.ToString(CultureInfo.InvariantCulture), stdout);
-        Assert.Contains("exit: edge-a state=Connected carrier=QuicStream", stdout);
+        Assert.Contains("exit: edge-a state=Connected carrier=StreamCore", stdout);
         Assert.Contains("run: stopping", stdout);
         Assert.Contains("run: stopped", stdout);
         Assert.Equal("", stderr);

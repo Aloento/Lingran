@@ -126,7 +126,7 @@ internal sealed class CliPrivilegeGate
 internal static class CliPrivilegeRules
 {
     internal const string SystemDnsReason = "System DNS takeover changes operating-system DNS settings and requires administrator/root privileges.";
-    internal const string TunReason = "The Windows TUN host requires administrator privileges.";
+    internal const string TunReason = "TUN mode changes operating-system interface and routing settings and requires administrator/root privileges.";
     internal const string NetworkTuningReason = "Changing tcp_wmem/tcp_rmem requires effective root privileges.";
     internal const string RawFastTcpReason = "FastTCP raw needs WinDivert/TUN network access and administrator privileges.";
 

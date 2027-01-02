@@ -1889,7 +1889,8 @@ internal static class ConfigJsonReader
         }
 
         var mode = TunMode.Disabled;
-        var includeIpv6 = false;
+        var includeIpv6 = true;
+        var includeIpv6Specified = false;
         var routes = ImmutableArray<string>.Empty;
         foreach (var field in fields)
         {
@@ -1900,6 +1901,7 @@ internal static class ConfigJsonReader
                     break;
                 case "includeIpv6":
                     includeIpv6 = ReadBoolean(field.Value, field.Path, bag);
+                    includeIpv6Specified = true;
                     break;
                 case "routes":
                     routes = ReadStringArray(field.Value, field.Path, bag);
@@ -1908,6 +1910,11 @@ internal static class ConfigJsonReader
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
             }
+        }
+
+        if (mode == TunMode.Disabled && !includeIpv6Specified)
+        {
+            includeIpv6 = false;
         }
 
         return new TunConfig { Mode = mode, IncludeIpv6 = includeIpv6, Routes = routes };

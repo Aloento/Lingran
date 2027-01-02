@@ -7,15 +7,17 @@ using Lingran.Tun.Host;
 
 namespace Lingran.Cli;
 
-/// <summary>The validated, sanitized inputs for one explicit Windows TUN CLI run.</summary>
+/// <summary>The validated, sanitized inputs for one TUN CLI run.</summary>
 internal sealed record CliTunPlan(
-    string AdapterName,
+    string? InterfaceName,
     bool CreateAdapter,
     string StateDirectory,
     string? WintunDllPath,
-    CaptureConfiguration Capture);
+    CaptureConfiguration Capture,
+    bool IncludeIpv6,
+    TunMode Mode);
 
-/// <summary>Test seam for composing the configured client host and the Windows TUN host.</summary>
+/// <summary>Test seam for composing the configured client host and the TUN host.</summary>
 internal sealed class CliTunRuntime
 {
     internal static CliTunRuntime Live { get; } = new();
@@ -24,87 +26,103 @@ internal sealed class CliTunRuntime
         (plan, policy, options, trustRoots, cancellationToken, resolver, quic) =>
             CliCommandLine.ComposeHostAsync(plan, policy, options, trustRoots, cancellationToken, resolver, quic);
 
-    internal Func<string, FilePlatformJournalStore> OpenJournalStore { get; init; } =
-        static directory => FilePlatformJournalStore.Open(directory);
-
-    internal Func<WindowsTunHostOptions, WindowsTunHost> CreateHost { get; init; } =
-        static options => new WindowsTunHost(options);
+    internal Func<Lingran.ClientHost.ClientHost, ProxyTunHostOptions, ProxyTunHost> CreateHost { get; init; } =
+        static (host, options) => new ProxyTunHost(host, options);
 }
 
 /// <summary>
-/// CLI-side fail-closed gates for the opt-in Windows TUN slice. The default run path never calls this;
-/// configured TUN still requires explicit --tun-adapter and --tun-state-dir on every run. Custom DNS,
-/// system-proxy management, rule-set feed stores and IPv6 capture are rejected rather than ignored.
+/// CLI-side fail-closed gates for TUN. A configured tun.mode split/full enters the TUN path automatically;
+/// absent or disabled TUN stays on the loopback SOCKS host. IPv6 capture follows tun.includeIpv6 (default true).
+/// Custom DNS, managed system proxy, rule-set stores, Wintun-only flags on other platforms and invalid routes
+/// are rejected before any device or route I/O.
 /// </summary>
 internal sealed record CliTunPreparation(CliTunPlan? Plan, IReadOnlyList<CliDiagnostic> Diagnostics)
 {
-    internal bool IsValid => Plan is not null;
+    internal bool IsValid => Diagnostics.Count == 0;
 }
 
 internal static class CliTun
 {
+    internal const string DefaultAdapterName = "Lingran";
     internal const string ConfigRequiredCode = "cli.tun_config_required";
     internal const string SystemProxyUnsupportedCode = "cli.tun_system_proxy_unsupported";
     internal const string DnsUnsupportedCode = "cli.tun_dns_unsupported";
     internal const string RuleSetUnsupportedCode = "cli.tun_rule_set_unsupported";
-    internal const string Ipv6UnsupportedCode = "cli.tun_ipv6_unsupported";
     internal const string RouteInvalidCode = "cli.tun_route_invalid";
     internal const string InvalidOptionsCode = "cli.tun_invalid_options";
     internal const string InvalidStateDirectoryCode = "cli.tun_invalid_state_directory";
+    internal const string UnsupportedPlatformCode = "cli.tun_windows_only_option";
     internal const string RelayUnavailableCode = "cli.tun_relay_unavailable";
 
-    internal static CliTunPreparation Prepare(CliOptions options, CliLoadedConfig loaded)
+    internal static CliTunPreparation Prepare(CliOptions options, CliLoadedConfig loaded, bool? windows = null)
     {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(loaded);
+        bool isWindows = windows ?? OperatingSystem.IsWindows();
         var diagnostics = new List<CliDiagnostic>();
-        if (options.TunAdapter is null || options.TunStateDirectory is null)
+        TunConfig? tun = loaded.Tun;
+        bool tunConfigured = tun is { Mode: not TunMode.Disabled };
+        bool hasTunFlags = options.TunAdapter is not null || options.TunCreate
+            || options.TunStateDirectory is not null || options.TunWintunDllPath is not null;
+        if (!tunConfigured)
         {
-            diagnostics.Add(new CliDiagnostic(ConfigRequiredCode, "$", "The TUN path requires --tun-adapter <name> and --tun-state-dir <directory>."));
+            if (hasTunFlags)
+                diagnostics.Add(new CliDiagnostic(ConfigRequiredCode, "$.tun",
+                    "TUN options require tun.mode split or full in the configuration; no TUN adapter was opened and the run stays on loopback SOCKS only."));
             return new CliTunPreparation(null, diagnostics);
         }
-        if (loaded.Tun is null)
-        {
-            diagnostics.Add(new CliDiagnostic(ConfigRequiredCode, "$.tun", "The TUN path was not enabled in the configuration loader; no host was started."));
-            return new CliTunPreparation(null, diagnostics);
-        }
+        TunConfig config = tun!;
         if (loaded.SystemProxyEnabled)
-            diagnostics.Add(new CliDiagnostic(SystemProxyUnsupportedCode, "$.systemProxy", "systemProxy.enabled cannot be combined with the Windows TUN path; disable one of them."));
+            diagnostics.Add(new CliDiagnostic(SystemProxyUnsupportedCode, "$.systemProxy",
+                "systemProxy.enabled cannot be combined with TUN mode; disable one of them."));
         if (loaded.HasCustomDns)
-            diagnostics.Add(new CliDiagnostic(DnsUnsupportedCode, "$.dns", "Custom DNS cannot be combined with the Windows TUN path; the TUN data path carries numeric IPv4 TCP only."));
+            diagnostics.Add(new CliDiagnostic(DnsUnsupportedCode, "$.dns",
+                "Custom DNS cannot be combined with TUN mode; DNS sent to UDP/53 is carried as ordinary tunneled UDP payload."));
         if (options.RuleSetStorePath is not null)
-            diagnostics.Add(new CliDiagnostic(RuleSetUnsupportedCode, "$.ruleSetStore", "--rule-set-store is not wired into the Windows TUN path; run without it or without TUN."));
+            diagnostics.Add(new CliDiagnostic(RuleSetUnsupportedCode, "$.ruleSetStore",
+                "--rule-set-store is not wired into the TUN path; run without it or without TUN."));
+        if (!isWindows && (options.TunAdapter is not null || options.TunCreate || options.TunWintunDllPath is not null))
+            diagnostics.Add(new CliDiagnostic(UnsupportedPlatformCode, "$.tun",
+                "--tun-adapter, --tun-create and --tun-wintun-dll are Windows/Wintun-only; Linux and macOS select the platform TUN device automatically, so only --tun-state-dir may be used there."));
+
+        string? interfaceName = null;
+        if (isWindows)
+        {
+            interfaceName = options.TunAdapter ?? DefaultAdapterName;
+            if (!IsValidAdapterName(interfaceName))
+                diagnostics.Add(new CliDiagnostic(InvalidOptionsCode, "$.tun.adapter",
+                    "--tun-adapter must be non-empty, trimmed, at most 127 characters, and contain no whitespace, control characters, '|' or '/'."));
+        }
         if (options.TunWintunDllPath is not null
             && (string.IsNullOrWhiteSpace(options.TunWintunDllPath) || options.TunWintunDllPath.Contains('\0') || !Path.IsPathFullyQualified(options.TunWintunDllPath)))
             diagnostics.Add(new CliDiagnostic(InvalidOptionsCode, "$.tun", "--tun-wintun-dll must be an absolute path or omitted."));
-        string? adapter = options.TunAdapter;
-        if (string.IsNullOrWhiteSpace(adapter) || adapter.Length > 127 || adapter != adapter.Trim()
-            || adapter.Any(char.IsControl) || adapter.Contains('|', StringComparison.Ordinal))
-            diagnostics.Add(new CliDiagnostic(InvalidOptionsCode, "$.tun.adapter", "--tun-adapter must be non-empty, trimmed, at most 127 characters, and contain no control characters or '|'."));
-        if (!IsValidStateDirectory(options.TunStateDirectory))
-            diagnostics.Add(new CliDiagnostic(InvalidStateDirectoryCode, "$.tun", "--tun-state-dir must be an absolute directory path of at most 1024 characters, not a filesystem root, without control characters."));
+        string? stateDirectory = options.TunStateDirectory ?? DefaultStateDirectory();
+        if (!IsValidStateDirectory(stateDirectory))
+            diagnostics.Add(new CliDiagnostic(InvalidStateDirectoryCode, "$.tun",
+                "The TUN state directory must be an absolute directory path of at most 1024 characters, not a filesystem root, without control characters; pass --tun-state-dir <directory>."));
 
         CaptureConfiguration? capture = null;
-        TunConfig tun = loaded.Tun;
-        if (tun.Mode == TunMode.Disabled)
+        if (config.Mode == TunMode.Full)
         {
-            diagnostics.Add(new CliDiagnostic(ConfigRequiredCode, "$.tun", "The TUN CLI opt-in requires tun.mode split or full in the configuration; no route was changed."));
+            capture = CaptureConfiguration.FullTunnel;
         }
-        else if (tun.IncludeIpv6)
+        else if (config.Mode == TunMode.Split)
         {
-            diagnostics.Add(new CliDiagnostic(Ipv6UnsupportedCode, "$.tun.includeIpv6", "The Windows TUN slice captures IPv4 only; tun.includeIpv6 must be false."));
-        }
-        else if (tun.Mode == TunMode.Full)
-        {
-            capture = CaptureConfiguration.Split(IpPrefix.IPv4All);
-        }
-        else if (tun.Mode == TunMode.Split)
-        {
-            IpPrefix[] routes = new IpPrefix[tun.Routes.Length];
-            bool valid = true;
-            for (int index = 0; index < tun.Routes.Length; index++)
+            IpPrefix[] routes = new IpPrefix[config.Routes.Length];
+            bool valid = config.Routes.Length != 0;
+            if (!valid)
+                diagnostics.Add(new CliDiagnostic(RouteInvalidCode, "$.tun.routes", "Split TUN mode requires at least one CIDR route."));
+            for (int index = 0; index < config.Routes.Length; index++)
             {
-                if (!IpPrefix.TryParse(tun.Routes[index], out IpPrefix prefix) || !prefix.IsIPv4)
+                string route = config.Routes[index] ?? string.Empty;
+                if (!IpPrefix.TryParse(route, out IpPrefix prefix))
                 {
-                    diagnostics.Add(new CliDiagnostic(RouteInvalidCode, $"$.tun.routes[{index}]", "A split TUN route must be a valid IPv4 CIDR prefix."));
+                    diagnostics.Add(new CliDiagnostic(RouteInvalidCode, $"$.tun.routes[{index}]", "A split TUN route must be a valid CIDR prefix."));
+                    valid = false;
+                }
+                else if (prefix.IsIPv6 && !config.IncludeIpv6)
+                {
+                    diagnostics.Add(new CliDiagnostic(RouteInvalidCode, $"$.tun.routes[{index}]", "An IPv6 split TUN route requires tun.includeIpv6=true."));
                     valid = false;
                 }
                 else
@@ -112,23 +130,70 @@ internal static class CliTun
                     routes[index] = prefix;
                 }
             }
-            if (tun.Routes.Length == 0)
-            {
-                diagnostics.Add(new CliDiagnostic(RouteInvalidCode, "$.tun.routes", "Split TUN mode requires at least one IPv4 route."));
-                valid = false;
-            }
             if (valid)
                 capture = CaptureConfiguration.Split(routes);
         }
         else
         {
-            diagnostics.Add(new CliDiagnostic(InvalidOptionsCode, "$.tun", "The configured TUN mode is not supported by this slice."));
+            diagnostics.Add(new CliDiagnostic(InvalidOptionsCode, "$.tun", "The configured TUN mode is not supported by this CLI."));
         }
         if (diagnostics.Count != 0 || capture is null)
             return new CliTunPreparation(null, diagnostics);
         return new CliTunPreparation(
-            new CliTunPlan(adapter!, options.TunCreate, options.TunStateDirectory!, options.TunWintunDllPath, capture),
+            new CliTunPlan(interfaceName, options.TunCreate, stateDirectory!, options.TunWintunDllPath, capture, config.IncludeIpv6, config.Mode),
             []);
+    }
+
+    private static bool IsValidAdapterName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) && name.Length <= 127 && name == name.Trim()
+        && !name.Any(char.IsControl) && !name.Any(char.IsWhiteSpace)
+        && !name.Contains('|', StringComparison.Ordinal) && !name.Contains('/', StringComparison.Ordinal);
+
+    internal static string DefaultStateDirectory()
+    {
+        string baseDirectory = string.Empty;
+        try
+        {
+            baseDirectory = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        }
+        catch (Exception)
+        {
+        }
+        if (!IsValidStateDirectory(baseDirectory))
+        {
+            try
+            {
+                baseDirectory = Path.GetTempPath();
+            }
+            catch (Exception)
+            {
+                baseDirectory = string.Empty;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(baseDirectory))
+            return string.Empty;
+        try
+        {
+            return Path.GetFullPath(Path.Combine(baseDirectory, "Lingran", "tun"));
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return string.Empty;
+        }
+    }
+
+    internal static string ModeName(TunMode mode) => mode switch
+    {
+        TunMode.Full => "full",
+        TunMode.Split => "split",
+        _ => "disabled",
+    };
+
+    internal static string DataPlaneLine(CliTunPlan plan)
+    {
+        string ipv6 = plan.IncludeIpv6 ? "enabled" : "disabled";
+        string icmp6 = plan.IncludeIpv6 ? "ICMPv6 echo" : "ICMPv6 echo inactive";
+        return $"tun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, {icmp6}; mode={ModeName(plan.Mode)}; IPv6={ipv6}; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback";
     }
 
     internal static bool IsValidStateDirectory(string? directory)
@@ -148,14 +213,11 @@ internal static class CliTun
         }
     }
 
-    internal static void WriteHostFailure(TextWriter error, WindowsTunHostException exception)
+    internal static void WriteHostFailure(TextWriter error, ProxyTunHostException exception)
     {
         string code = "cli." + exception.Code.Replace('.', '_');
-        CliOutput.Error(error, code, "$", exception.Message);
-    }
-
-    internal static void WriteHostFailure(TextWriter error, string code, string path, string message)
-    {
+        string path = "";
+        string message = exception.Message;
         CliOutput.Error(error, code, path, message);
     }
 }

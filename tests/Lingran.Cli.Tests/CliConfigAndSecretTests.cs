@@ -292,7 +292,7 @@ public sealed class CliConfigAndSecretTests
     }
 
     [Fact]
-    public async Task Unwired_tun_and_lan_share_fail_closed_before_run_binds()
+    public async Task Unwired_lan_share_fails_closed_before_run_binds_while_tun_is_supported()
     {
         using var directory = new CliTempDirectory();
         int port = ClientHostTestData.ReserveLoopbackPort();
@@ -304,12 +304,13 @@ public sealed class CliConfigAndSecretTests
         Assert.Equal(1, check.ExitCode);
         Assert.Equal("", check.StandardOutput);
         Assert.Contains("error: client_host.unsupported_capability", check.StandardError);
-        Assert.Equal(2, check.StandardError.Split("client_host.unsupported_capability").Length - 1);
+        Assert.Equal(1, check.StandardError.Split("client_host.unsupported_capability").Length - 1);
         foreach (string diagnosticPath in new[]
                  {
-                     "$.tun", "$.lanShare.enabled",
+                     "$.lanShare.enabled",
                  })
             Assert.Contains("[" + diagnosticPath + "]", check.StandardError);
+        Assert.DoesNotContain("[$.tun]", check.StandardError);
         Assert.Contains("check-config: rejected", check.StandardError);
         Assert.DoesNotContain("$.systemProxy.enabled", check.StandardError);
 
