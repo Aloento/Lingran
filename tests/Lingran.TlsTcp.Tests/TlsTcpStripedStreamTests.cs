@@ -241,6 +241,48 @@ public sealed class TlsTcpStripedStreamTests
         Assert.Equal(0, receiver.ReorderStallCount);
     }
 
+    [Fact]
+    public async Task Striped_stream_emits_periodic_stats_snapshot_while_alive()
+    {
+        var pair = await ConnectPairAsync();
+        var sender = new TlsTcpStripedStream([(pair.Client, (Action?)null)], collectStats: true);
+        var receiver = new TlsTcpStripedStream([(pair.Server, (Action?)null)], collectStats: true);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            byte[] payload = new byte[1024];
+            await sender.WriteAsync(payload, timeout.Token);
+            byte[] received = new byte[payload.Length];
+            int offset = 0;
+            while (offset < received.Length)
+            {
+                int read = await receiver.ReadAsync(received.AsMemory(offset), timeout.Token);
+                Assert.True(read > 0);
+                offset += read;
+            }
+            string? snapshot = null;
+            while (!timeout.IsCancellationRequested)
+            {
+                snapshot = sender.LastStripeStatsSnapshot;
+                if (snapshot is not null) break;
+                await Task.Delay(50, timeout.Token);
+            }
+            snapshot = Assert.IsType<string>(snapshot);
+            Assert.StartsWith("t1-stripe-stats-snapshot: elapsedMs=", snapshot);
+            Assert.Contains("carriers=1", snapshot);
+            Assert.Contains("sentChunks=[1]", snapshot);
+            Assert.Contains("maxQueue=[1]", snapshot);
+            Assert.Contains("reorderStalls=", snapshot);
+        }
+        finally
+        {
+            await sender.DisposeAsync();
+            await receiver.DisposeAsync();
+            pair.A.Dispose();
+            pair.B.Dispose();
+        }
+    }
+
     private sealed class SynchronouslyBlockingReadStream(ManualResetEventSlim gate) : Stream
     {
         public override bool CanRead => true;

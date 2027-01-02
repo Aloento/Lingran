@@ -227,9 +227,9 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
 
         private static string Join(long[] values) => string.Join(",", values.Select(static value => value.ToString(CultureInfo.InvariantCulture)));
 
-        public string Format()
+        private string FormatBody()
         {
-            return "t1-stripe-stats: carriers=" + Count.ToString(CultureInfo.InvariantCulture)
+            return "carriers=" + Count.ToString(CultureInfo.InvariantCulture)
                 + " sentChunks=[" + Join(SentChunks) + "] sentBytes=[" + Join(SentBytes) + "]"
                 + " maxQueue=[" + Join(MaxQueue) + "] skipFull=[" + Join(SkipFull) + "]"
                 + " recvChunks=[" + Join(RecvChunks) + "] recvBytes=[" + Join(RecvBytes) + "]"
@@ -239,6 +239,14 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
                 + " maxReorderDepth=" + MaxReorderDepth.ToString(CultureInfo.InvariantCulture)
                 + " maxReorderBytes=" + MaxReorderBytes.ToString(CultureInfo.InvariantCulture)
                 + " maxSeqLead=" + MaxSeqLeadOverall.ToString(CultureInfo.InvariantCulture);
+        }
+
+        public string Format() => "t1-stripe-stats: " + FormatBody();
+
+        public string FormatSnapshot(long elapsedMilliseconds)
+        {
+            return "t1-stripe-stats-snapshot: elapsedMs=" + elapsedMilliseconds.ToString(CultureInfo.InvariantCulture)
+                + " " + FormatBody();
         }
     }
 
@@ -253,9 +261,12 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
     private readonly Channel<byte> _space = Channel.CreateUnbounded<byte>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Task[] _loops;
     private readonly Statistics? _stats;
+    private readonly long _statsStartTimestamp;
+    private readonly Task? _statsLoop;
     private readonly object _statsGate = new();
     private int _statsLogged;
     private string? _lastStats;
+    private string? _lastStatsSnapshot;
     private long _nextSequence;
     private long _nextDeliverSequence;
     private int _nextCarrier;
@@ -272,6 +283,11 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
         _carriers = carriers.Select(static (c, index) => new Carrier { Index = index, Stream = c.Stream, Release = c.Release }).ToArray();
         _onDispose = onDispose;
         _stats = (collectStats ?? TlsTcpStripeStatsTuning.Enabled()) ? new Statistics(_carriers.Length) : null;
+        if (_stats is not null)
+        {
+            _statsStartTimestamp = Stopwatch.GetTimestamp();
+            _statsLoop = Task.Run(() => RunStatsSnapshotLoopAsync(_cts.Token));
+        }
         var loops = new List<Task>(_carriers.Length * 2);
         foreach (Carrier carrier in _carriers)
         {
@@ -296,6 +312,39 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
 
     public int CarrierCount => _carriers.Length;
     internal string? LastStripeStats => Volatile.Read(ref _lastStats);
+    internal string? LastStripeStatsSnapshot => Volatile.Read(ref _lastStatsSnapshot);
+
+    /// <summary>
+    /// Opt-in diagnostics only: emit cumulative counters periodically while the stream is alive, so teardown races
+    /// or process kill cannot erase the evidence needed to distinguish kernel TCP stalls from stripe reordering.
+    /// The final summary line is still emitted once at cleanup.
+    /// </summary>
+    private async Task RunStatsSnapshotLoopAsync(CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(500), token).ConfigureAwait(false);
+                WriteStatsSnapshot();
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void WriteStatsSnapshot()
+    {
+        if (_stats is null) return;
+        string text;
+        lock (_statsGate)
+        {
+            long elapsedMilliseconds = (long)Stopwatch.GetElapsedTime(_statsStartTimestamp).TotalMilliseconds;
+            text = _stats.FormatSnapshot(elapsedMilliseconds);
+        }
+        Volatile.Write(ref _lastStatsSnapshot, text);
+        try { Console.Error.WriteLine(text); } catch (Exception) { }
+    }
     public long ReorderStallCount
     {
         get
@@ -688,6 +737,10 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
     {
         Shutdown();
         try { await Task.WhenAll(_loops).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { }
+        if (_statsLoop is not null)
+        {
+            try { await _statsLoop.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false); } catch (Exception) { }
+        }
         _cts.Dispose();
         GC.SuppressFinalize(this);
     }
