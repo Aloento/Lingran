@@ -378,7 +378,7 @@ internal static class RawTunWeakNetExperiment
         string? host = Environment.ProcessPath;
         bool hostIsDotnet = host is not null && Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
         if (string.IsNullOrEmpty(host)) throw new InvalidOperationException("Environment.ProcessPath is unavailable.");
-        string hostAssembly = typeof(RawTunWeakNetExperiment).Assembly.Location;
+        string hostAssembly = Path.Combine(AppContext.BaseDirectory, "Lingran.FastTcp.Experiment.dll");
         bool anyInvalid = false;
         bool stop = false;
         try
