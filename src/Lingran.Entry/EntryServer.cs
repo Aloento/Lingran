@@ -247,6 +247,8 @@ public sealed partial class EntryServer : IAsyncDisposable
             }
             if (_options.AcceptedSocketBufferBytes > 0)
                 client.SendBufferSize = _options.AcceptedSocketBufferBytes;
+            EntryIngressDiagnostics.EmitBuffer("accepted_buffer", acceptedReceiveBufferBytes,
+                client.ReceiveBufferSize, _options.AcceptedSocketBufferBytes);
             source = EntrySourceAcl.Normalize(remote.Address);
             if (!_sourceAcl.Allows(source) || cancellationToken.IsCancellationRequested)
                 return;

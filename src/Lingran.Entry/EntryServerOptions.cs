@@ -75,6 +75,12 @@ public sealed class EntryServerOptions
     public int AcceptedSocketBufferBytes { get; init; } = 0;
     /// <summary>Optional receive-only kernel socket buffer size (bytes) for accepted local proxy TCP connections; 0 falls back to <see cref="AcceptedSocketBufferBytes"/>. A smaller receive window lets the OS apply backpressure to the local application instead of absorbing warm-up bursts into loopback buffers.</summary>
     public int AcceptedReceiveBufferBytes { get; init; } = 0;
+    /// <summary>Optional larger accepted-socket receive buffer applied after the initial startup backpressure period; 0 disables the staged ramp.</summary>
+    public int AcceptedReceiveBufferSteadyBytes { get; init; } = 0;
+    /// <summary>Delay before applying <see cref="AcceptedReceiveBufferSteadyBytes"/>; must be positive when the steady buffer is configured.</summary>
+    public int AcceptedReceiveBufferRampMilliseconds { get; init; } = 0;
+    /// <summary>Minimum locally forwarded upload bytes before applying the steady receive buffer; 0 disables the byte gate.</summary>
+    public int AcceptedReceiveBufferRampAfterBytes { get; init; } = 0;
 
     internal EntrySourceAcl EffectiveAllowedSources => AllowedSources ?? EntrySourceAcl.Loopback;
 
@@ -111,6 +117,13 @@ public sealed class EntryServerOptions
         RequireRange(RelayBufferSize, 512, 1024 * 1024, nameof(RelayBufferSize));
         if (AcceptedSocketBufferBytes != 0) RequireRange(AcceptedSocketBufferBytes, 4096, 16 * 1024 * 1024, nameof(AcceptedSocketBufferBytes));
         if (AcceptedReceiveBufferBytes != 0) RequireRange(AcceptedReceiveBufferBytes, 4096, 16 * 1024 * 1024, nameof(AcceptedReceiveBufferBytes));
+        if (AcceptedReceiveBufferSteadyBytes != 0) RequireRange(AcceptedReceiveBufferSteadyBytes, 4096, 16 * 1024 * 1024, nameof(AcceptedReceiveBufferSteadyBytes));
+        if (AcceptedReceiveBufferRampMilliseconds != 0) RequireRange(AcceptedReceiveBufferRampMilliseconds, 1, 60_000, nameof(AcceptedReceiveBufferRampMilliseconds));
+        if (AcceptedReceiveBufferRampAfterBytes != 0) RequireRange(AcceptedReceiveBufferRampAfterBytes, 4096, 256 * 1024 * 1024, nameof(AcceptedReceiveBufferRampAfterBytes));
+        if (AcceptedReceiveBufferSteadyBytes != 0 && AcceptedReceiveBufferRampMilliseconds == 0 && AcceptedReceiveBufferRampAfterBytes == 0)
+            throw new ArgumentOutOfRangeException(nameof(AcceptedReceiveBufferRampMilliseconds), "A receive-buffer ramp trigger (delay or forwarded-byte threshold) is required when a steady receive buffer is configured.");
+        if (AcceptedReceiveBufferSteadyBytes != 0 && AcceptedReceiveBufferSteadyBytes < AcceptedReceiveBufferBytes)
+            throw new ArgumentOutOfRangeException(nameof(AcceptedReceiveBufferSteadyBytes), "The steady receive buffer must not be smaller than the initial receive buffer.");
         if (MaxUploadBytesPerSecond < 0)
             throw new ArgumentOutOfRangeException(nameof(MaxUploadBytesPerSecond));
         if (MaxDownloadBytesPerSecond < 0)

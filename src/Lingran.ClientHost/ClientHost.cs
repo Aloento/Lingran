@@ -835,6 +835,9 @@ public sealed class ClientHost : IAsyncDisposable
         RelayBufferSize = _options.RelayBufferSize,
         AcceptedSocketBufferBytes = _options.RelaySocketBufferBytes,
         AcceptedReceiveBufferBytes = _options.RelayReceiveSocketBufferBytes,
+        AcceptedReceiveBufferSteadyBytes = _options.RelayReceiveSocketBufferSteadyBytes,
+        AcceptedReceiveBufferRampMilliseconds = _options.RelayReceiveSocketBufferRampMilliseconds,
+        AcceptedReceiveBufferRampAfterBytes = _options.RelayReceiveSocketBufferRampAfterBytes,
     };
 
     private async Task CleanupDirectExitsAsync()

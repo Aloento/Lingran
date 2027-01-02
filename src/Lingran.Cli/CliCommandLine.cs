@@ -657,6 +657,8 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                     _ => throw new ArgumentOutOfRangeException(nameof(configured), configured.TlsBackend, "Unknown StreamCoreV1 TLS backend."),
                 },
             };
+            bool ingressReceiveRamp = StreamCoreIngressReceiveRampEnabled(
+                Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_INGRESS_RECEIVE_RAMP"));
             var hostOptions = new ClientHostOptions
             {
                 PolicyContext = policy.RuntimeContext!,
@@ -665,6 +667,10 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                     Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_INGRESS_RELAY_KIB"), 256, 1, 1024) * 1024,
                 RelaySocketBufferBytes = ResolveStreamCoreIngressKib(
                     Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_INGRESS_SOCKET_KIB"), 128, 4, 16384) * 1024,
+                RelayReceiveSocketBufferBytes = ingressReceiveRamp ? 32 * 1024 : 0,
+                RelayReceiveSocketBufferSteadyBytes = ingressReceiveRamp ? 128 * 1024 : 0,
+                RelayReceiveSocketBufferRampMilliseconds = 0,
+                RelayReceiveSocketBufferRampAfterBytes = ingressReceiveRamp ? 8 * 1024 * 1024 : 0,
             };
             ClientHostType host;
             // fastTcpFallback semantics: null = legacy raw-only (tcpFallback=false), true = explicit
@@ -2219,4 +2225,11 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
     internal static int ResolveStreamCoreIngressKib(string? value, int defaultKib, int minKib, int maxKib)
         => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int kib)
             && kib >= minKib && kib <= maxKib ? kib : defaultKib;
+
+    // Startup backpressure for StreamCoreV1 local SOCKS/HTTP ingress: hold a small receive window
+    // (32 KiB) until the connection has locally forwarded its initial 8 MiB, so the sender's
+    // autotuned TCP send buffer stays bounded during startup, then raise to the normal 128 KiB
+    // steady receive window for high-RTT/high-loss steady-state throughput. Default off; no WAN framing change.
+    internal static bool StreamCoreIngressReceiveRampEnabled(string? value)
+        => string.Equals(value, "1", StringComparison.Ordinal);
 }
