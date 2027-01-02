@@ -1,4 +1,4 @@
-# QUIC-L3/1 宿主（原始 IP）
+# QUIC-L3 宿主（原始 IP）
 
 <!-- privacy-scan: allow-file secret.assignment reason="Configuration example contains the tokenStoreDirectory schema key with a directory path; not a credential" -->
 
@@ -8,7 +8,7 @@ QUIC-L3/1 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它
 
 ## 范围
 
-- 仅 TLS 1.3，标准 ALPN `h3`，TS1Q bearer 准入，带动态租约的 QUIC DATAGRAM 原始 IP 传输，不回退到 StreamCore、FastTCP raw、TLS-TCP、HTTP/3 或 UDP 出口。
+- 仅 TLS 1.3，标准 ALPN `h3`，StreamCore 准入，带动态租约的 QUIC DATAGRAM 原始 IP 传输，不回退到 StreamCore、FastTCP raw、TLS-TCP、HTTP/3 或 UDP 出口。
 - Linux 与 macOS 14+ 内核网关处理转发、IPv4/IPv6 NAT 与内核 ICMP/ICMPv6 错误。macOS 网关额外提供有界且有作用域的 C# IPv4 Fragmentation Needed 回退。Windows WinDivert Model R2 网关是运行在随包或显式配置的 WinDivert 2.2.2 x64 DLL 与驱动之上的有界 C# 引擎，负责 NAT、允许列表、状态与内核发出的 ICMP 错误转换；它不是 WFP 内核 NAT，也不自行合成 ICMP 回复。
 - 服务端 `l3` 与 `quicStream` 互斥。`--tls12-compatibility` 与 `l3` 一起会被拒绝（`host.l3_tls12_conflict`）。不支持的平台失败关闭（`host.l3_platform_unsupported`）。
 - 桌面端不暴露 L3。L3 模式下客户端从不修改操作系统 DNS、`/etc/resolv.conf` 或系统代理设置。
@@ -52,8 +52,8 @@ QUIC-L3/1 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它
 
 | 字段 | 规则 |
 | :--- | :--- |
-| `bind`, `port` | QUIC-L3/1 专用监听器的规范 IP 字面量与 UDP 端口 1–65535。`--ephemeral-ports-for-testing` 仅为测试绑定端口 0。 |
-| `tokenStoreDirectory` | 已存在的绝对 bearer 令牌存储。令牌由 TS1Q 准入校验；租约清理按会话执行。 |
+| `bind`, `port` | QUIC-L3 专用监听器的规范 IP 字面量与 UDP 端口 1–65535。`--ephemeral-ports-for-testing` 仅为测试绑定端口 0。 |
+| `tokenStoreDirectory` | 已存在的绝对 bearer 令牌存储。令牌由 StreamCore admission 准入校验；租约清理按会话执行。 |
 | `allow` | 1–256 条网关与 QUIC 服务器共享的显式目标规则。`protocols` 是 `tcp`、`udp`、`icmp`、`icmpv6` 的非空子集。TCP/UDP 规则需要 `anyPorts: true` 或显式 `ports` 1–65535 之一；ICMP 规则不带端口。使用规范 CIDR。特殊、本地、地址池与网关目标会先于允许规则被丢弃。 |
 | `egressInterface` | 用于内核转发/NAT 的现有主机出口接口，或 Windows 适配器别名。必须不同于 TUN。 |
 | `stateDirectory` | 网关锁与持久日志/恢复数据的专用绝对状态目录。 |
@@ -130,7 +130,7 @@ split 捕获时，把 `capture` 换成显式非空列表（1–128 个规范且�
 
 | 字段 | 规则 |
 | :--- | :--- |
-| `nodeId`, `port` | `nodeId` 必须引用已配置节点；`port` 为 1–65535，与节点端点主机组合成专用的 QUIC-L3/1 UDP 端点。 |
+| `nodeId`, `port` | `nodeId` 必须引用已配置节点；`port` 为 1–65535，与节点端点主机组合成专用的 QUIC-L3 UDP 端点。 |
 | `capture.mode` | `split`（默认）只捕获列出的 `routes`；`full` 捕获 `0.0.0.0/0` 与 `::/0`，并禁止 `routes`。所需租约地址族掩码来自捕获计划。 |
 | `capture.routes` | 仅 split：1–128 个规范且唯一的 CIDR。full 模式：省略或为空。 |
 | `interfaceName` | 可选 TUN 名称（1–127 字符，不含控制字符或 `\|`）。Linux 默认 `tsl3c0`。 |

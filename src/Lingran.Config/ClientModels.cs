@@ -52,7 +52,7 @@ public sealed record LocalProxyConfig
 }
 
 /// <summary>
-/// One TS1 candidate node. Only an HTTPS endpoint and optional credential handle
+/// One candidate node. Only an HTTPS endpoint and optional credential handle
 /// are stored; carrier, congestion-control and framing internals stay out of
 /// this document. <see cref="Credential"/> is a reference, never a token.
 /// </summary>
@@ -69,7 +69,7 @@ public sealed record NodeConfig
     public SecretReference? Credential { get; init; }
 }
 
-/// <summary>An ordered list of TS1 node IDs plus a high-level selector.</summary>
+/// <summary>An ordered list of node IDs plus a high-level selector.</summary>
 public sealed record ExitPoolConfig
 {
     public required string Id { get; init; }
@@ -334,7 +334,7 @@ public sealed record SystemProxyConfig
 /// Opt-in LAN sharing. Disabled by default and bound to loopback. Enabling a
 /// non-loopback bind requires an explicit source allow-list; disabling
 /// authentication for an enabled share requires an explicit risk acknowledgement.
-/// The host must enforce these settings and must not route LAN stub traffic to TS1.
+/// The host must enforce these settings and must not route LAN stub traffic to Lingran.
 /// </summary>
 public sealed record LanShareConfig
 {
@@ -404,11 +404,11 @@ public sealed record ClientConfig
 
     public LanShareConfig LanShare { get; init; } = new();
 
-    /// <summary>Optional carrier selection and tuning. Omitted selects StreamCoreV1 with T1/TLS-TCP fallback.</summary>
+    /// <summary>Optional carrier selection and tuning. Omitted selects StreamCore with TLS-TCP fallback.</summary>
     public ClientQuicStreamConfig? QuicStream { get; init; }
 
     /// <summary>
-    /// Opt-in QUIC-L3/1 raw-IP client host configuration. Null keeps the ordinary carrier paths unchanged.
+    /// Opt-in QUIC-L3 raw-IP client host configuration. Null keeps the ordinary carrier paths unchanged.
     /// </summary>
     public ClientL3Config? L3 { get; init; }
 

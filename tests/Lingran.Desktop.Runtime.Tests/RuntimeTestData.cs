@@ -35,7 +35,7 @@ internal static class RuntimeTestData
         byte[] bytes = new byte[32];
         for (int index = 0; index < bytes.Length; index++)
             bytes[index] = (byte)(offset + index);
-        return Ts1TokenFormat.Encode(bytes);
+        return LingranTokenFormat.Encode(bytes);
     }
 
     internal static int ReserveLoopbackPort()
@@ -101,7 +101,7 @@ internal static class RuntimeTestData
     {
         ["id"] = id,
         ["name"] = name,
-        ["endpoint"] = "https://" + id + ".example.com:8443/ts1",
+        ["endpoint"] = "https://" + id + ".example.com:8443/lingran",
         ["serverName"] = id + ".example.com",
         ["credential"] = new JsonObject { ["kind"] = "environment", ["name"] = environmentName },
     };

@@ -297,8 +297,8 @@ internal static class ConfigJsonWriter
     private static string WriteQuicStreamProfile(QuicStreamProfile profile) => profile switch
     {
         QuicStreamProfile.Http3Exit => "http3Exit",
-        QuicStreamProfile.StreamCoreV1 => "streamCoreV1",
-        QuicStreamProfile.TlsTcpV1 => "tlsTcpV1",
+        QuicStreamProfile.StreamCore => "streamCore",
+        QuicStreamProfile.TlsTcp => "tlsTcp",
         _ => profile.ToString(),
     };
 

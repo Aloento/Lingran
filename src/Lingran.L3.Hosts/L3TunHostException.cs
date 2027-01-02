@@ -1,6 +1,6 @@
 namespace Lingran.L3.Hosts;
 
-/// <summary>Stable failure code for the client QUIC-L3/1 TUN host. Messages never contain bearer tokens.</summary>
+/// <summary>Stable failure code for the client QUIC-L3 TUN host. Messages never contain bearer tokens.</summary>
 public class L3TunHostException : Exception
 {
     public L3TunHostException(string code, string message, Exception? innerException = null)

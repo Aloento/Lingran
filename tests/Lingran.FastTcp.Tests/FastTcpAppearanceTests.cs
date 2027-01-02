@@ -611,7 +611,7 @@ public sealed class FastTcpAppearanceTests
     }
 
     [Fact]
-    public async Task EndToEnd_StreamCoreTls13Ts1qTcpExit_OverFastTcpAppearance_RecoversDeterministicLoss()
+    public async Task EndToEnd_StreamCoreTls13AdmissionTcpExit_OverFastTcpAppearance_RecoversDeterministicLoss()
     {
         using var pki = new FastTcpTestPki("localhost");
         var store = new InMemoryBearerTokenStore();

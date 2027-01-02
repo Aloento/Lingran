@@ -1,4 +1,4 @@
-# QUIC-L3/1 host (raw IP)
+# QUIC-L3 host (raw IP)
 
 <!-- privacy-scan: allow-file secret.assignment reason="Configuration example contains the tokenStoreDirectory schema key with a directory path; not a credential" -->
 
@@ -8,7 +8,7 @@ QUIC-L3/1 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is 
 
 ## Scope
 
-- TLS 1.3 only, standard ALPN `h3`, TS1Q bearer admission, QUIC DATAGRAM raw-IP transport with dynamic leases, and no fallback to StreamCore, FastTCP raw, TLS-TCP, HTTP/3 or UDP exit.
+- TLS 1.3 only, standard ALPN `h3`, StreamCore admission, QUIC DATAGRAM raw-IP transport with dynamic leases, and no fallback to StreamCore, FastTCP raw, TLS-TCP, HTTP/3 or UDP exit.
 - Linux and macOS 14+ kernel gateways handle forwarding, IPv4/IPv6 NAT and kernel ICMP/ICMPv6 errors. The macOS gateway adds a scoped, bounded C# IPv4 Fragmentation Needed fallback. The Windows WinDivert Model R2 gateway is a bounded C# engine over the bundled or configured WinDivert 2.2.2 x64 DLL and driver for NAT, allowlist, state and translation of kernel-emitted ICMP errors; it is not WFP kernel NAT and does not synthesize ICMP replies itself.
 - On the server, `l3` and `quicStream` are mutually exclusive. `--tls12-compatibility` is rejected with `l3` (`host.l3_tls12_conflict`). Unsupported platforms fail closed (`host.l3_platform_unsupported`).
 - Desktop does not expose L3. In L3 mode the client never edits OS DNS, `/etc/resolv.conf` or system-proxy settings.
@@ -52,8 +52,8 @@ Add an `l3` section to an otherwise valid version-1 server document instead of `
 
 | Field | Rule |
 | :--- | :--- |
-| `bind`, `port` | Canonical IP literal and UDP port 1–65535 for the dedicated QUIC-L3/1 listener. `--ephemeral-ports-for-testing` binds port 0 only for tests. |
-| `tokenStoreDirectory` | Existing absolute bearer-token store. Tokens are checked by TS1Q admission; lease cleanup runs per session. |
+| `bind`, `port` | Canonical IP literal and UDP port 1–65535 for the dedicated QUIC-L3 listener. `--ephemeral-ports-for-testing` binds port 0 only for tests. |
+| `tokenStoreDirectory` | Existing absolute bearer-token store. Tokens are checked by StreamCore admission; lease cleanup runs per session. |
 | `allow` | 1–256 explicit destination rules shared by the gateway and QUIC server. `protocols` is a non-empty subset of `tcp`, `udp`, `icmp`, `icmpv6`. TCP/UDP rules require either `anyPorts: true` or explicit `ports` 1–65535, not both; ICMP rules carry no ports. Use canonical CIDRs. Special, local, pool and gateway destinations are dropped before allow rules. |
 | `egressInterface` | Existing host egress interface for kernel forwarding/NAT, or the Windows adapter alias. It must differ from the TUN. |
 | `stateDirectory` | Absolute dedicated state directory for the gateway lock and durable journal/recovery data. |
@@ -130,7 +130,7 @@ For split capture, replace `capture` with an explicit non-empty list (1–128 ca
 
 | Field | Rule |
 | :--- | :--- |
-| `nodeId`, `port` | `nodeId` must reference a configured node; `port` is 1–65535 and is combined with the node endpoint host for the dedicated QUIC-L3/1 UDP endpoint. |
+| `nodeId`, `port` | `nodeId` must reference a configured node; `port` is 1–65535 and is combined with the node endpoint host for the dedicated QUIC-L3 UDP endpoint. |
 | `capture.mode` | `split` (default) captures only listed `routes`; `full` captures both `0.0.0.0/0` and `::/0` and forbids `routes`. The required lease family mask comes from the capture plan. |
 | `capture.routes` | Split only: 1–128 canonical unique CIDRs. Full mode: omitted or empty. |
 | `interfaceName` | Optional TUN name (1–127 characters, no control characters or `\|`). Linux default `tsl3c0`. |

@@ -48,13 +48,13 @@ public static class EnumText
     /// <summary>Localized carrier profile name.</summary>
     public static string ForCarrierProfile(AppLocalizer text, QuicStreamProfile profile) => profile switch
     {
-        QuicStreamProfile.StreamCoreV1 => text["enum.carrier.profile.streamCoreV1"],
-        QuicStreamProfile.TlsTcpV1 => text["enum.carrier.profile.tlsTcpV1"],
+        QuicStreamProfile.StreamCore => text["enum.carrier.profile.streamCore"],
+        QuicStreamProfile.TlsTcp => text["enum.carrier.profile.tlsTcp"],
         QuicStreamProfile.Http3Exit => text["enum.carrier.profile.http3Exit"],
         _ => profile.ToString(),
     };
 
-    /// <summary>Localized StreamCoreV1 TLS backend name.</summary>
+    /// <summary>Localized StreamCore TLS backend name.</summary>
     public static string ForTlsBackend(AppLocalizer text, QuicStreamTlsBackend backend) => backend switch
     {
         QuicStreamTlsBackend.Auto => text["enum.carrier.tlsBackend.auto"],

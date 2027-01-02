@@ -10,12 +10,12 @@ using Lingran.StreamCore.Security;
 namespace Lingran.StreamCore.Client;
 
 /// <summary>
-/// One StreamCoreV1 client exit binding for a single configured node. StartAsync validates the node
+/// One StreamCore client exit binding for a single configured node. StartAsync validates the node
 /// credential and resolves the endpoint (no transport session exists until the first TCP exit flow);
 /// OpenTcpExitAsync opens one fresh connected UDP socket and one independent StreamCore+TLS 1.3 session
-/// per proxied TCP flow, performs TS1Q admission inside TLS, writes the existing TcpExitProtocol open
+/// per proxied TCP flow, performs StreamCore admission inside TLS, writes the existing TcpExitProtocol open
 /// header, reads the two-byte [1, TcpExitStatus] response and returns the relay flow only for Success.
-/// UDP associations use an authenticated StreamCore TLS/TS1Q control session for setup and native,
+/// UDP associations use an authenticated StreamCore TLS and admission control session for setup and native,
 /// unreliable LRUD datagrams with per-direction keys for payload, never a reliable ordered flow.
 /// It never falls back to plaintext, TLS 1.2 or a different carrier.
 /// </summary>
@@ -24,7 +24,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     private readonly string _nodeId;
     private readonly Uri _endpoint;
     private readonly string _serverName;
-    private readonly Ts1Credential _credential;
+    private readonly LingranCredential _credential;
     private readonly StreamCoreClientOptions _options;
     private readonly X509Certificate2[] _trustRoots;
     private readonly CancellationTokenSource _lifetimeCts = new();
@@ -37,7 +37,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     private int _closing;
 
     /// <summary>Creates a session for one node. No network I/O happens until <see cref="StartAsync"/>.</summary>
-    public StreamCoreExitSession(string nodeId, Uri endpoint, string serverName, Ts1Credential credential, StreamCoreClientOptions options)
+    public StreamCoreExitSession(string nodeId, Uri endpoint, string serverName, LingranCredential credential, StreamCoreClientOptions options)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         ArgumentNullException.ThrowIfNull(endpoint);
@@ -77,13 +77,13 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
 
     /// <summary>
     /// Validates the resolved credential and resolves the node endpoint addresses. Each proxied TCP flow
-    /// performs its own StreamCore/TLS/TS1Q establishment, so no UDP socket or TLS session is created here.
+    /// performs its own StreamCore/TLS/admission establishment, so no UDP socket or TLS session is created here.
     /// </summary>
     public async ValueTask StartAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (Interlocked.Exchange(ref _started, 1) != 0)
-            throw new InvalidOperationException("The StreamCoreV1 session can only be started once.");
+            throw new InvalidOperationException("The StreamCore session can only be started once.");
         StateSet(ClientRuntimeState.Connecting);
         if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
         {
@@ -126,7 +126,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
 
     /// <summary>
     /// Performs a real readiness probe for the composite adapter: one fresh connected UDP socket plus
-    /// the StreamCore cookie handshake, TLS 1.3 with explicit roots/SNI/ALPN and TS1Q admission. No
+    /// the StreamCore cookie handshake, TLS 1.3 with explicit roots/SNI/ALPN and StreamCore admission. No
     /// TcpExit flow is opened and no bearer outside TLS is sent. The probe never touches established
     /// flows; a failed probe marks this session Unavailable (or Faulted for security/admission failures).
     /// </summary>
@@ -181,7 +181,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                     };
                     session = await StreamCoreTlsSecurity.CreateClientAsync(socket, clientOptions, probeCts.Token).ConfigureAwait(false);
                     socket = null;
-                    // Successful cookie handshake + TLS 1.3 + TS1Q admission is the readiness proof.
+                    // Successful cookie handshake + TLS 1.3 + StreamCore admission is the readiness proof.
                     return true;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -230,7 +230,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
 
     /// <summary>
     /// Opens one independent StreamCore+TLS 1.3 session over a fresh connected UDP socket for one proxied
-    /// TCP flow, runs the cookie handshake, TLS 1.3 (explicit roots, SNI, ALPN h3) and TS1Q
+    /// TCP flow, runs the cookie handshake, TLS 1.3 (explicit roots, SNI, ALPN h3) and StreamCore admission
     /// admission, writes the TcpExit open header and returns the relay flow only for TcpExitStatus.Success.
     /// </summary>
     public async ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken = default)
@@ -239,11 +239,11 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         if (State != ClientRuntimeState.Connected)
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCoreV1 session is not connected.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session is not connected.");
         if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
         {
             StateSet(ClientRuntimeState.Faulted);
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCoreV1 session credential is no longer valid.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session credential is no longer valid.");
         }
         string token;
         try
@@ -253,7 +253,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
         catch (ObjectDisposedException)
         {
             StateSet(ClientRuntimeState.Faulted);
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCoreV1 session credential is no longer valid.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session credential is no longer valid.");
         }
 
         byte[] open;
@@ -266,10 +266,10 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
             throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a supported numeric unicast endpoint.", exception);
         }
         IPAddress[] addresses = Volatile.Read(ref _addresses)
-            ?? throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCoreV1 session has no resolved endpoint.");
+            ?? throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session has no resolved endpoint.");
 
         if (_lifetimeToken.IsCancellationRequested)
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCoreV1 session closed before the TCP flow was established.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session closed before the TCP flow was established.");
         using var openCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
         Exception? lastFailure = null;
         bool securityFailure = false;
@@ -313,11 +313,11 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                     {
                         int read = await session.ReadAsync(response.AsMemory(got), openCts.Token).ConfigureAwait(false);
                         if (read == 0)
-                            throw new IOException("The StreamCoreV1 exit ended the flow before confirming the TCP destination.");
+                            throw new IOException("The StreamCore exit ended the flow before confirming the TCP destination.");
                         got += read;
                     }
                     if (!TcpExitProtocol.TryDecodeResponse(response, out TcpExitStatus status, out _))
-                        throw new IOException("The StreamCoreV1 exit returned a malformed TCP exit status header.");
+                        throw new IOException("The StreamCore exit returned a malformed TCP exit status header.");
                     if (status != TcpExitStatus.Success)
                     {
                         StreamCoreTlsSession failed = session;
@@ -340,7 +340,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                 }
                 catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
                 {
-                    throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCoreV1 session closed before the TCP flow was established.");
+                    throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session closed before the TCP flow was established.");
                 }
                 catch (StreamCoreTlsException exception)
                 {
@@ -376,23 +376,23 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
         }
         catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
         {
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCoreV1 session closed before the TCP flow was established.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session closed before the TCP flow was established.");
         }
 
         if (securityFailure)
         {
             if (Volatile.Read(ref _closing) == 0) StateSet(ClientRuntimeState.Faulted);
             if (securityKind == StreamCoreTlsFailureKind.AdmissionRejected)
-                throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The selected StreamCoreV1 exit rejected the bearer credential.", lastFailure);
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCoreV1 exit failed TLS/ALPN/admission authentication.", lastFailure);
+                throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The selected StreamCore exit rejected the bearer credential.", lastFailure);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore exit failed TLS/ALPN/admission authentication.", lastFailure);
         }
         if (Volatile.Read(ref _closing) == 0) StateSet(ClientRuntimeState.Unavailable);
-        throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCoreV1 exit could not establish a TCP flow.", lastFailure);
+        throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore exit could not establish a TCP flow.", lastFailure);
     }
 
     /// <summary>
     /// Opens one native UDP association. A dedicated connected UDP socket runs the existing StreamCore cookie
-    /// handshake, TLS 1.3 authentication, TS1Q admission and a UDP association control exchange; after Success,
+    /// handshake, TLS 1.3 authentication, StreamCore admission and a UDP association control exchange; after Success,
     /// a separate connected UDP data socket carries unordered LRUD datagrams with per-direction AES-256-GCM keys.
     /// No user datagram is carried by the reliable control stream.
     /// </summary>
@@ -705,26 +705,26 @@ internal sealed class StreamCoreTcpFlow : IEntryTcpFlow
     }
 }
 
-/// <summary>Maps TcpExitStatus values to Entry dispatch failures with StreamCoreV1 wording.</summary>
+/// <summary>Maps TcpExitStatus values to Entry dispatch failures with StreamCore wording.</summary>
 internal static class StreamCoreExitErrors
 {
     internal static EntryFlowDispatchException Map(TcpExitStatus status) => status switch
     {
         TcpExitStatus.Denied => new EntryFlowDispatchException(
-            EntryFlowFailure.Denied, "The selected StreamCoreV1 exit denied this TCP destination."),
+            EntryFlowFailure.Denied, "The selected StreamCore exit denied this TCP destination."),
         TcpExitStatus.ConnectionRefused => new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "The StreamCoreV1 exit could not connect to the TCP destination because the connection was refused."),
+            EntryFlowFailure.Unavailable, "The StreamCore exit could not connect to the TCP destination because the connection was refused."),
         TcpExitStatus.Timeout => new EntryFlowDispatchException(
-            EntryFlowFailure.Timeout, "The StreamCoreV1 exit timed out while connecting to the TCP destination."),
+            EntryFlowFailure.Timeout, "The StreamCore exit timed out while connecting to the TCP destination."),
         TcpExitStatus.ConnectFailed => new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "The StreamCoreV1 exit could not connect to the TCP destination."),
+            EntryFlowFailure.Unavailable, "The StreamCore exit could not connect to the TCP destination."),
         TcpExitStatus.LimitExceeded => new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "The StreamCoreV1 exit cannot admit this TCP flow right now."),
+            EntryFlowFailure.Unavailable, "The StreamCore exit cannot admit this TCP flow right now."),
         TcpExitStatus.InvalidRequest => new EntryFlowDispatchException(
-            EntryFlowFailure.InvalidTarget, "The StreamCoreV1 exit rejected this TCP destination as invalid."),
+            EntryFlowFailure.InvalidTarget, "The StreamCore exit rejected this TCP destination as invalid."),
         TcpExitStatus.Unavailable => new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "The StreamCoreV1 exit is not available for this TCP flow."),
+            EntryFlowFailure.Unavailable, "The StreamCore exit is not available for this TCP flow."),
         _ => new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "The StreamCoreV1 exit returned an unsupported TCP exit status."),
+            EntryFlowFailure.Unavailable, "The StreamCore exit returned an unsupported TCP exit status."),
     };
 }

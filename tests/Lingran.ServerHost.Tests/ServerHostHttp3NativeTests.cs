@@ -33,7 +33,7 @@ namespace Lingran.ServerHost.Tests;
 [Collection(NativeServerHostCollection.Name)]
 public sealed class ServerHostHttp3NativeTests
 {
-    private const string TunnelContentType = "application/x-ts1-exit";
+    private const string TunnelContentType = "application/x-lingran-exit";
     private const string ExitHeader = "x-lingran-exit";
 
     private sealed class ResponseSnapshot
@@ -289,7 +289,7 @@ public sealed class ServerHostHttp3NativeTests
             };
             return new QuicStreamExitSession(
                 "node-a", Uri, serverName ?? HostConfigJson.Domain,
-                Ts1Credential.FromToken("node-a", token), options);
+                LingranCredential.FromToken("node-a", token), options);
         }
 
         public CertificateLoadResult CreateReplacement()

@@ -22,7 +22,7 @@ internal sealed class LookHttp3ExitClient : IAsyncDisposable
 {
     private readonly Uri _endpoint;
     private readonly string _serverName;
-    private readonly Ts1Credential _credential;
+    private readonly LingranCredential _credential;
     private readonly QuicStreamClientOptions _options;
     private readonly X509Certificate2[] _trustRoots;
     private readonly Action<ClientRuntimeState> _setState;
@@ -36,7 +36,7 @@ internal sealed class LookHttp3ExitClient : IAsyncDisposable
     internal LookHttp3ExitClient(
         Uri endpoint,
         string serverName,
-        Ts1Credential credential,
+        LingranCredential credential,
         QuicStreamClientOptions options,
         X509Certificate2[] trustRoots,
         Action<ClientRuntimeState> setState)

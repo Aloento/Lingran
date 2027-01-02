@@ -21,7 +21,7 @@ public sealed class ClientHostConfigTests
         ClientHostNode node = Assert.Single(plan.Nodes);
         Assert.Equal(ClientHostTestData.NodeId, node.Id);
         Assert.Equal("Edge A", node.Name);
-        Assert.Equal(new Uri("https://edge-a.example.com:8443/ts1"), node.Endpoint);
+        Assert.Equal(new Uri("https://edge-a.example.com:8443/lingran"), node.Endpoint);
         Assert.Equal("edge-a.example.com", node.ServerName);
         Assert.NotNull(node.Credential);
         Assert.Equal(SecretReferenceKind.Environment, node.Credential!.Kind);

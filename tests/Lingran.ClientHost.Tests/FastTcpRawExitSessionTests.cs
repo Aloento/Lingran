@@ -135,7 +135,7 @@ public sealed class FastTcpRawExitSessionTests
     }
 
     [Fact]
-    public async Task RawExitSession_ConfiguresFromClientHostBootstrap_OpensTwoTls13Ts1qFlowsWithFreshTokens()
+    public async Task RawExitSession_ConfiguresFromClientHostBootstrap_OpensTwoTls13AdmissionFlowsWithFreshTokens()
     {
         using var pki = CreatePkiHolder(CreatePki());
         var bearerStore = new InMemoryBearerTokenStore();

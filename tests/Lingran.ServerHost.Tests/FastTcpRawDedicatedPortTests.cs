@@ -13,7 +13,7 @@ public sealed class FastTcpRawDedicatedPortTests
         using IssuedBearerToken issued = await service.IssueAsync("raw-port", TimeSpan.FromMinutes(5));
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: 18443), store, "127.0.0.1", 4443, 443);
-        document["quicStream"]!["profile"] = "streamCoreV1";
+        document["quicStream"]!["profile"] = "streamCore";
         document["quicStream"]!["tcpFallback"] = tcpFallback;
         return document;
     }
@@ -29,7 +29,7 @@ public sealed class FastTcpRawDedicatedPortTests
     }
 
     [Fact]
-    public async Task CheckConfig_AcceptsThreeTierRawDedicatedPortCoexistingWithT1ListenerAndAutoBootstrap()
+    public async Task CheckConfig_AcceptsThreeTierRawDedicatedPortCoexistingWithTlsTcpListenerAndAutoBootstrap()
     {
         using var workspace = new TestDirectory();
         JsonObject document = await StreamCoreDocumentAsync(workspace, tcpFallback: true);
@@ -65,7 +65,7 @@ public sealed class FastTcpRawDedicatedPortTests
         try
         {
             string[] rawFlags = ["--fasttcp-raw-windivert-dir", "C:\\windivert", "--fasttcp-raw-windivert-filter", "tcp", "--fasttcp-raw-key-env", admissionEnv];
-            // T1 fallback on the quicStream port requires an explicit dedicated raw port.
+            // TLS-TCP fallback on the quicStream port requires an explicit dedicated raw port.
             (int exit, _, string stderr) = await CheckAsync(workspace, document, rawFlags);
             Assert.Equal(1, exit);
             Assert.Contains("requires an explicit fastTcpRaw.port distinct from quicStream.port", stderr, StringComparison.Ordinal);

@@ -45,7 +45,7 @@ public sealed class MobileL3ConfigurationLoaderTests
     private static readonly string ValidToken = new('A', 43);
 
     private static string ClientJson(
-        string endpoint = "https://127.0.0.1:4433/ts1",
+        string endpoint = "https://127.0.0.1:4433/lingran",
         string? serverName = "l3.test",
         string kind = "environment",
         string name = "MOBILE_L3_TOKEN",
@@ -136,7 +136,7 @@ public sealed class MobileL3ConfigurationLoaderTests
     {
         using var dir = new ConfigDirectory();
         using var certificates = MobileSyntheticCertificate.Create("l3.test");
-        dir.WriteText("client.json", ClientJson(endpoint: "https://relay.example.test:8443/ts1", serverName: null, port: 8443));
+        dir.WriteText("client.json", ClientJson(endpoint: "https://relay.example.test:8443/lingran", serverName: null, port: 8443));
         dir.WriteText("trust-roots.pem", CertificatePem(certificates.Root));
         var environment = Environment(("MOBILE_L3_TOKEN", ValidToken));
         string? requestedHost = null;
@@ -214,7 +214,7 @@ public sealed class MobileL3ConfigurationLoaderTests
         Assert.Contains(unknown.Diagnostics, d => d.Path == "$.l3.fallback");
 
         dir.WriteText("client.json",
-            "{\"version\":1,\"nodes\":[{\"id\":\"edge-a\",\"endpoint\":\"https://127.0.0.1:4433/ts1\"}]," +
+            "{\"version\":1,\"nodes\":[{\"id\":\"edge-a\",\"endpoint\":\"https://127.0.0.1:4433/lingran\"}]," +
             "\"pools\":[{\"id\":\"primary\",\"members\":[\"edge-a\"],\"selector\":\"auto\"}]," +
             "\"policy\":{\"defaultPool\":\"primary\"}}");
         MobileL3LoadResult noL3 = await MobileL3ConfigurationLoader.LoadFromDirectoryAsync(dir.Root, environment);
@@ -225,7 +225,7 @@ public sealed class MobileL3ConfigurationLoaderTests
         Assert.False(missingNode.IsValid);
         Assert.Contains(missingNode.Diagnostics, d => d.Path == "$.l3.nodeId");
 
-        dir.WriteText("client.json", ClientJson(endpoint: "http://127.0.0.1:4433/ts1"));
+        dir.WriteText("client.json", ClientJson(endpoint: "http://127.0.0.1:4433/lingran"));
         MobileL3LoadResult insecure = await MobileL3ConfigurationLoader.LoadFromDirectoryAsync(dir.Root, environment);
         Assert.False(insecure.IsValid);
         Assert.Contains(insecure.Diagnostics, d => d.Path == "$.nodes[0].endpoint");

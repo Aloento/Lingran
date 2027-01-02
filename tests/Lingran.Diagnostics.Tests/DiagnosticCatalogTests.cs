@@ -32,7 +32,7 @@ public sealed class DiagnosticCatalogTests
         Assert.Contains("net.webrtc-stun", ids);
         Assert.Contains("net.ipv6-bypass", ids);
         Assert.Contains("net.mtu-fragment", ids);
-        Assert.Contains("net.udp-blocked-t1", ids);
+        Assert.Contains("net.udp-blocked-tls-tcp", ids);
         Assert.Contains("net.lan-sharing", ids);
     }
 

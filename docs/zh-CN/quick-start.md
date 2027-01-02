@@ -68,7 +68,7 @@ sudo cp config/server.example.json /etc/lingran/server.json
   },
   "cover": { "mode": "welcome", "welcome": { "brandName": "Example" } },
   "quicStream": {
-    "profile": "streamCoreV1",
+    "profile": "streamCore",
     "tcpFallback": true,
     "fastTcpRaw": {
       "port": 8444,
@@ -111,7 +111,7 @@ $env:LINGRAN_FASTTCP_ADMISSION_KEY = '<shared-admission-key>'
 .\server\Lingran.ServerHost.exe serve --config C:\ProgramData\Lingran\server.json --allow-external-certificate-files
 ```
 
-`token issue` 在需要时创建存储目录，打印凭据描述符，并只显示一次明文令牌；之后无法从存储中恢复。明文只放在客户端环境变量（或密钥管理器）中，绝不写入 JSON。用 `openssl rand -base64 32` 生成一次共享准入密钥，并在两个终端中使用相同值；它只从环境读取，绝不写入 JSON。`manualPem` 与 `manualPfx` 需要 `--allow-external-certificate-files`。`check-config` 的预期输出包含 `check-config: accepted`、描述 StreamCore → FastTCP raw → TLS-TCP 回退链的 `carrier:` 行、`0.0.0.0:443` 的 cover 监听器行、StreamCore 配置（`profile: streamCoreV1`、标准 ALPN `h3`、TLS 1.3、启用回退），以及 raw 可启动时的 `fasttcp-raw:` 行（`port=8444 protocolProfile=lossy-wan`，并伴随显示 raw 目标端口的 `fasttcp-bootstrap:` 行）。如果准入密钥、raw 设备或权限不可用，`check-config` 会改为打印警告：raw FastTCP 监听器被跳过，StreamCore/TLS-TCP 仍可用。私有证书链不受信任的警告是预期行为。`serve` 打印 `serve: listening ...`、相同的载体/raw 状态或跳过警告，并保持前台运行，直到 Ctrl+C。
+`token issue` 在需要时创建存储目录，打印凭据描述符，并只显示一次明文令牌；之后无法从存储中恢复。明文只放在客户端环境变量（或密钥管理器）中，绝不写入 JSON。用 `openssl rand -base64 32` 生成一次共享准入密钥，并在两个终端中使用相同值；它只从环境读取，绝不写入 JSON。`manualPem` 与 `manualPfx` 需要 `--allow-external-certificate-files`。`check-config` 的预期输出包含 `check-config: accepted`、描述 StreamCore → FastTCP raw → TLS-TCP 回退链的 `carrier:` 行、`0.0.0.0:443` 的 cover 监听器行、StreamCore 配置（`profile: streamCore`、标准 ALPN `h3`、TLS 1.3、启用回退），以及 raw 可启动时的 `fasttcp-raw:` 行（`port=8444 protocolProfile=lossy-wan`，并伴随显示 raw 目标端口的 `fasttcp-bootstrap:` 行）。如果准入密钥、raw 设备或权限不可用，`check-config` 会改为打印警告：raw FastTCP 监听器被跳过，StreamCore/TLS-TCP 仍可用。私有证书链不受信任的警告是预期行为。`serve` 打印 `serve: listening ...`、相同的载体/raw 状态或跳过警告，并保持前台运行，直到 Ctrl+C。
 
 > 如果 `check-config` 报告 `config.path_not_absolute`，修复 `server.json` 中的三个路径。如果报告 `host.quic_stream_credential_store_unavailable`，先签发令牌，并确保 `tokenStoreDirectory` 指向同一个绝对存储目录。权限失败时重新检查证书/私钥 ACL 或模式。见[故障排查](troubleshooting.md)。
 
@@ -123,7 +123,7 @@ $env:LINGRAN_FASTTCP_ADMISSION_KEY = '<shared-admission-key>'
 cp config/client.example.json client.json
 ```
 
-编辑 `client.json`：把 `nodes[0].endpoint` 中的 `edge.example.com` 替换为你的服务器主机名；保留端口 **8443**（共享的 StreamCore UDP/TLS-TCP TCP 端口，不是 cover TCP 端口 443）。如果按 IP 连接，请在节点中加入 `"serverName": "edge.example.com"`。模板包含显式默认链：`streamCoreV1`、`tcpFallback: true`、`fastTcpFallback: true`，以及与服务器匹配的 8444 端口 `lossyWan` FastTCP raw 块。省略 `quicStream` 会推导相同的三级默认值，包括由端点端口 8443 得到 raw 端口 8444、由端点 authority 得到 cover URI、服务器/源地址，以及 `LINGRAN_FASTTCP_ADMISSION_KEY` 密钥变量：
+编辑 `client.json`：把 `nodes[0].endpoint` 中的 `edge.example.com` 替换为你的服务器主机名；保留端口 **8443**（共享的 StreamCore UDP/TLS-TCP TCP 端口，不是 cover TCP 端口 443）。如果按 IP 连接，请在节点中加入 `"serverName": "edge.example.com"`。模板包含显式默认链：`streamCore`、`tcpFallback: true`、`fastTcpFallback: true`，以及与服务器匹配的 8444 端口 `lossyWan` FastTCP raw 块。省略 `quicStream` 会推导相同的三级默认值，包括由端点端口 8443 得到 raw 端口 8444、由端点 authority 得到 cover URI、服务器/源地址，以及 `LINGRAN_FASTTCP_ADMISSION_KEY` 密钥变量：
 
 ```json
 {
@@ -138,7 +138,7 @@ cp config/client.example.json client.json
   "pools": [{ "id": "primary", "members": ["edge-a"], "selector": "failover" }],
   "policy": { "defaultPool": "primary" },
   "quicStream": {
-    "profile": "streamCoreV1",
+    "profile": "streamCore",
     "tcpFallback": true,
     "fastTcpFallback": true,
     "fastTcpRaw": {
@@ -178,7 +178,7 @@ curl -x http://127.0.0.1:7890 -I https://203.0.113.10/
 
 ## 可选桌面应用
 
-在图形会话中启动 `./desktop/Lingran.Desktop`（macOS/Linux）或 `.\desktop\Lingran.Desktop.exe`（Windows）。桌面端使用相同的默认三级链 StreamCore → FastTCP raw → TLS-TCP 回退，并会在 raw 层被跳过时报告；它也支持直接 `tlsTcpV1` 以及显式 `http3Exit`（可选 `u2Look`）。见[协议与模式](protocols.md)。
+在图形会话中启动 `./desktop/Lingran.Desktop`（macOS/Linux）或 `.\desktop\Lingran.Desktop.exe`（Windows）。桌面端使用相同的默认三级链 StreamCore → FastTCP raw → TLS-TCP 回退，并会在 raw 层被跳过时报告；它也支持直接 `tlsTcp` 以及显式 `http3Exit`（可选 `u2Look`）。见[协议与模式](protocols.md)。
 
 ## 后续步骤
 

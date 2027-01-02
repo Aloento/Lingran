@@ -4,15 +4,15 @@ using System.Text;
 
 namespace Lingran.Nodes;
 
-internal static class Ts1Validation
+internal static class LingranValidation
 {
-    public static Ts1FormatException Error(string code, string path) => new(code, path);
+    public static LingranFormatException Error(string code, string path) => new(code, path);
 
     public static string NormalizeId(string? value, string path)
     {
         if (value is null) throw Error("missing_field", path);
         if (value.Length == 0) throw Error("empty_field", path);
-        if (value.Length > Ts1Limits.MaxIdLength) throw Error("field_too_long", path);
+        if (value.Length > LingranLimits.MaxIdLength) throw Error("field_too_long", path);
         for (int index = 0; index < value.Length; index++)
         {
             char c = value[index];
@@ -28,7 +28,7 @@ internal static class Ts1Validation
     {
         if (value is null) throw Error("missing_field", path);
         if (value.Length == 0) throw Error("empty_field", path);
-        if (value.Length > Ts1Limits.MaxDisplayNameLength) throw Error("field_too_long", path);
+        if (value.Length > LingranLimits.MaxDisplayNameLength) throw Error("field_too_long", path);
         if (!IsTrimmedPrintableText(value)) throw Error("invalid_text", path);
         return value;
     }
@@ -46,7 +46,7 @@ internal static class Ts1Validation
     {
         if (value is null) throw Error("missing_field", path);
         if (value.Length == 0) throw Error("empty_field", path);
-        if (value.Length > Ts1Limits.MaxHostLength) throw Error("field_too_long", path);
+        if (value.Length > LingranLimits.MaxHostLength) throw Error("field_too_long", path);
         if (value != value.Trim() || HasControlOrSeparator(value)) throw Error("invalid_host", path);
         if (value.Contains('%') || value.Contains('[') || value.Contains(']')) throw Error("invalid_host", path);
 
@@ -59,7 +59,7 @@ internal static class Ts1Validation
         }
 
         string host = value.EndsWith('.', StringComparison.Ordinal) ? value[..^1] : value;
-        if (host.Length == 0 || host.Length > Ts1Limits.MaxHostLength) throw Error("invalid_host", path);
+        if (host.Length == 0 || host.Length > LingranLimits.MaxHostLength) throw Error("invalid_host", path);
         foreach (string label in host.Split('.'))
         {
             if (label.Length is 0 or > 63) throw Error("invalid_host", path);
@@ -86,7 +86,7 @@ internal static class Ts1Validation
     public static IReadOnlyList<string> NormalizeCarriers(IReadOnlyList<string>? values, string path)
     {
         if (values is null || values.Count == 0) return ReadOnlyCollection<string>.Empty;
-        if (values.Count > Ts1Limits.MaxCarriers) throw Error("too_many_items", path);
+        if (values.Count > LingranLimits.MaxCarriers) throw Error("too_many_items", path);
         var result = new string[values.Count];
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (int index = 0; index < values.Count; index++)
@@ -94,7 +94,7 @@ internal static class Ts1Validation
             string? raw = values[index];
             if (raw is null) throw Error("null_item", $"{path}[{index}]");
             string normalized = raw.ToLowerInvariant();
-            if (normalized.Length is 0 or > Ts1Limits.MaxCarrierNameLength) throw Error("invalid_carrier", $"{path}[{index}]");
+            if (normalized.Length is 0 or > LingranLimits.MaxCarrierNameLength) throw Error("invalid_carrier", $"{path}[{index}]");
             for (int i = 0; i < normalized.Length; i++)
             {
                 char c = normalized[i];
@@ -114,7 +114,7 @@ internal static class Ts1Validation
     {
         if (value is null) throw Error("missing_field", path);
         if (value.Length == 0) throw Error("empty_field", path);
-        if (value.Length > Ts1Limits.MaxPolicyRevisionLength) throw Error("field_too_long", path);
+        if (value.Length > LingranLimits.MaxPolicyRevisionLength) throw Error("field_too_long", path);
         if (!IsTrimmedPrintableText(value)) throw Error("invalid_text", path);
         return value;
     }

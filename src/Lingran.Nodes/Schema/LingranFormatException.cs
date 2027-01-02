@@ -1,11 +1,11 @@
 namespace Lingran.Nodes;
 
-/// <summary>Raised when TS1 input violates the versioned schema. Messages contain a code and a JSON path, never input values.</summary>
-public sealed class Ts1FormatException : FormatException
+/// <summary>Raised when Lingran input violates the versioned schema. Messages contain a code and a JSON path, never input values.</summary>
+public sealed class LingranFormatException : FormatException
 {
     /// <summary>Creates a schema exception from a fixed machine-readable code and JSON path.</summary>
-    public Ts1FormatException(string code, string path)
-        : base($"TS1 input is invalid ({code}) at {path}.")
+    public LingranFormatException(string code, string path)
+        : base($"Lingran input is invalid ({code}) at {path}.")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(code);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);

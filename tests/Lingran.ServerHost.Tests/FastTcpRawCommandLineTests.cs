@@ -7,7 +7,7 @@ namespace Lingran.ServerHost.Tests;
 
 public sealed class FastTcpRawCommandLineTests
 {
-    private static async Task<JsonObject> StreamCoreDocumentWithStoreAsync(TestDirectory workspace, bool tcpFallback = false, string profile = "streamCoreV1")
+    private static async Task<JsonObject> StreamCoreDocumentWithStoreAsync(TestDirectory workspace, bool tcpFallback = false, string profile = "streamCore")
     {
         string store = workspace.PathOf("tokens");
         var service = new BearerTokenService(new JsonFileBearerTokenStore(store));
@@ -172,7 +172,7 @@ public sealed class FastTcpRawCommandLineTests
                 "--fasttcp-bootstrap-port", "4443", "--fasttcp-bootstrap-key-env", bootstrapEnv,
                 "--fasttcp-raw-linux-tun", "tun0", "--fasttcp-raw-key-env", admissionEnv,
             ];
-            JsonObject nonStreamCore = await StreamCoreDocumentWithStoreAsync(workspace, profile: "tlsTcpV1");
+            JsonObject nonStreamCore = await StreamCoreDocumentWithStoreAsync(workspace, profile: "tlsTcp");
             (int exit, string stdout, string stderr) = await CheckAsync(workspace, nonStreamCore, flags);
             Assert.Equal(1, exit);
             Assert.Contains("check-config: rejected", stdout, StringComparison.Ordinal);

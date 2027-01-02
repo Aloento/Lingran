@@ -7,11 +7,11 @@ using Lingran.TlsPortable;
 namespace Lingran.TlsTcp.Portable;
 
 /// <summary>
-/// T1 TLS backend over the pure-C# portable TLS 1.3 implementation (<see cref="PortableTls13"/>).
+/// TLS-TCP backend over the pure-C# portable TLS 1.3 implementation (<see cref="PortableTls13"/>).
 /// Used on platforms whose native TLS stack cannot negotiate TLS 1.3 (for example Windows 10 Schannel);
 /// both peers still speak standard TLS 1.3 with the standard HTTPS ALPN <c>h2</c>. The returned stream owns the
 /// transport (LeaveTransportOpen=false). Portable handshakes use their bounded default 10 s deadline and
-/// are canceled by the caller token from T1.
+/// are canceled by the caller token from TLS-TCP.
 /// </summary>
 public sealed class PortableTlsTcpStreamFactory : ITlsTcpStreamFactory
 {
@@ -19,15 +19,15 @@ public sealed class PortableTlsTcpStreamFactory : ITlsTcpStreamFactory
     public static PortableTlsTcpStreamFactory Instance { get; } = new();
 
     /// <summary>
-    /// Selects the default TLS-TCP (T1) TLS backend for this host. On Linux the native OpenSSL 3 backend is preferred
+    /// Selects the default TLS-TCP (TLS-TCP) TLS backend for this host. On Linux the native OpenSSL 3 backend is preferred
     /// when its shared libraries are available (with kernel TLS enabled by default); other platforms use platform
     /// <see cref="SslStream"/> where native TLS 1.3 is available (Windows 11 / Server 2022+, modern macOS), otherwise
-    /// this portable pure-C# TLS 1.3 backend. LINGRAN_T1_TLS_BACKEND=platform|portable|openssl|auto overrides the
+    /// this portable pure-C# TLS 1.3 backend. LINGRAN_TLS_TCP_TLS_BACKEND=platform|portable|openssl|auto overrides the
     /// selection; an unavailable explicit native request logs and falls back to platform TLS.
     /// </summary>
     public static ITlsTcpStreamFactory CreateForCurrentPlatform()
     {
-        string? requested = Environment.GetEnvironmentVariable("LINGRAN_T1_TLS_BACKEND")?.Trim();
+        string? requested = Environment.GetEnvironmentVariable("LINGRAN_TLS_TCP_TLS_BACKEND")?.Trim();
         if (string.Equals(requested, "portable", StringComparison.OrdinalIgnoreCase)) return Instance;
         if (string.Equals(requested, "platform", StringComparison.OrdinalIgnoreCase))
             return PlatformSupportsNativeTls13() ? SslTcpStreamFactory.Instance : Instance;
@@ -36,7 +36,7 @@ public sealed class PortableTlsTcpStreamFactory : ITlsTcpStreamFactory
         if (nativeRequested || (automatic && OperatingSystem.IsLinux()))
         {
             if (NativeOpenSslTcpStreamFactory.IsAvailable(out string? error)) return NativeOpenSslTcpStreamFactory.Instance;
-            if (nativeRequested) Console.Error.WriteLine("t1-native-tls: requested backend unavailable (" + error + "); using platform TLS.");
+            if (nativeRequested) Console.Error.WriteLine("tls-tcp-native-tls: requested backend unavailable (" + error + "); using platform TLS.");
         }
         return PlatformSupportsNativeTls13() ? SslTcpStreamFactory.Instance : Instance;
     }

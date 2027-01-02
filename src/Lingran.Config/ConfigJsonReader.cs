@@ -899,7 +899,7 @@ internal static class ConfigJsonReader
         if (fields is null)
             return null;
 
-        var profile = QuicStreamProfile.StreamCoreV1;
+        var profile = QuicStreamProfile.StreamCore;
         var tlsBackend = QuicStreamTlsBackend.Auto;
         bool? tcpFallback = null;
         var bind = string.Empty;
@@ -1072,7 +1072,7 @@ internal static class ConfigJsonReader
         if (fields is null)
             return null;
 
-        var profile = QuicStreamProfile.StreamCoreV1;
+        var profile = QuicStreamProfile.StreamCore;
         var tlsBackend = QuicStreamTlsBackend.Auto;
         var lookProfile = QuicStreamLookProfile.Default;
         var tlsTcpFlowWindowBytes = ConfigDefaults.TlsTcpFlowWindowBytes;
@@ -1240,19 +1240,19 @@ internal static class ConfigJsonReader
         if (value.ValueKind != JsonValueKind.String)
         {
             bag.Add(ConfigErrorCodes.InvalidType, path);
-            return QuicStreamProfile.StreamCoreV1;
+            return QuicStreamProfile.StreamCore;
         }
         var parsed = value.GetString() switch
         {
             "http3Exit" => QuicStreamProfile.Http3Exit,
-            "streamCoreV1" => QuicStreamProfile.StreamCoreV1,
-            "tlsTcpV1" => QuicStreamProfile.TlsTcpV1,
+            "streamCore" => QuicStreamProfile.StreamCore,
+            "tlsTcp" => QuicStreamProfile.TlsTcp,
             _ => (QuicStreamProfile?)null,
         };
         if (parsed is null)
         {
             bag.Add(ConfigErrorCodes.InvalidEnum, path);
-            return QuicStreamProfile.StreamCoreV1;
+            return QuicStreamProfile.StreamCore;
         }
         return parsed.Value;
     }

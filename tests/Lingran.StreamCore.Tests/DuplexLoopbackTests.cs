@@ -124,7 +124,7 @@ public sealed class DuplexLoopbackTests
         serverT.Inject(MakeData(id, StreamCoreRole.Responder)); // wrong direction (server expects Initiator)
         byte[] wrongVersion = MakeData(id, StreamCoreRole.Initiator); wrongVersion[2] = 99;
         serverT.Inject(wrongVersion);
-        serverT.Inject(new byte[] { 0x54, 0x53 }); // truncated/wrong magic
+        serverT.Inject(new byte[] { 0x4C, 0x52 }); // truncated/wrong magic
         await Task.Delay(100);
         var s = server.GetStats();
         Assert.True(s.RejectedForeignPackets >= 1);

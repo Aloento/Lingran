@@ -4,27 +4,27 @@ namespace Lingran.Nodes;
 /// One immutable local snapshot containing a complete validated manifest and at most one opaque policy binding.
 /// Snapshots never contain access tokens, credential documents, authorization headers, or policy bodies.
 /// </summary>
-public sealed class Ts1Snapshot
+public sealed class LingranSnapshot
 {
-    internal Ts1Snapshot(
+    internal LingranSnapshot(
         int sequence,
         int? previousSequence,
         DateTimeOffset createdAtUtc,
-        Ts1NodeManifest manifest,
-        Ts1PolicyBinding? policyBinding,
+        LingranNodeManifest manifest,
+        LingranPolicyBinding? policyBinding,
         string? note,
         int? rollbackTarget)
     {
-        if (sequence < 1) throw new Ts1FormatException("invalid_sequence", "$.sequence");
+        if (sequence < 1) throw new LingranFormatException("invalid_sequence", "$.sequence");
         int? expectedPrevious = sequence == 1 ? null : sequence - 1;
         if (previousSequence != expectedPrevious)
         {
-            throw new Ts1FormatException("invalid_previous_sequence", "$.previousSequence");
+            throw new LingranFormatException("invalid_previous_sequence", "$.previousSequence");
         }
 
         if (rollbackTarget is { } target && (target < 1 || target >= sequence))
         {
-            throw new Ts1FormatException("invalid_rollback_target", "$.rollbackTarget");
+            throw new LingranFormatException("invalid_rollback_target", "$.rollbackTarget");
         }
 
         Sequence = sequence;
@@ -34,9 +34,9 @@ public sealed class Ts1Snapshot
         PolicyBinding = policyBinding;
         Note = note is null
             ? null
-            : Ts1Validation.NormalizeOptionalShortText(note, Ts1Limits.MaxNoteLength, "$.note");
+            : LingranValidation.NormalizeOptionalShortText(note, LingranLimits.MaxNoteLength, "$.note");
         RollbackTarget = rollbackTarget;
-        ChecksumSha256 = Ts1SnapshotCodec.ComputeChecksum(
+        ChecksumSha256 = LingranSnapshotCodec.ComputeChecksum(
             sequence, previousSequence, CreatedAtUtc, manifest, policyBinding, Note, rollbackTarget);
     }
 
@@ -50,10 +50,10 @@ public sealed class Ts1Snapshot
     public DateTimeOffset CreatedAtUtc { get; }
 
     /// <summary>Complete validated node manifest. Credential identifiers are references only and carry no tokens.</summary>
-    public Ts1NodeManifest Manifest { get; }
+    public LingranNodeManifest Manifest { get; }
 
     /// <summary>Optional opaque binding to the compiled policy with which this manifest is intended to be used.</summary>
-    public Ts1PolicyBinding? PolicyBinding { get; }
+    public LingranPolicyBinding? PolicyBinding { get; }
 
     /// <summary>Optional local user note. Never place secrets or subscription/ share URLs in this value: it is persisted.</summary>
     public string? Note { get; }
@@ -66,5 +66,5 @@ public sealed class Ts1Snapshot
 
     /// <inheritdoc />
     public override string ToString() =>
-        $"Ts1Snapshot {{ Sequence = {Sequence}, NodeCount = {Manifest.Count}, HasPolicyBinding = {PolicyBinding is not null} }}";
+        $"LingranSnapshot {{ Sequence = {Sequence}, NodeCount = {Manifest.Count}, HasPolicyBinding = {PolicyBinding is not null} }}";
 }

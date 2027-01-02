@@ -8,7 +8,7 @@ public sealed class StreamCoreCliTests
     private static JsonObject StreamCoreClientDocument()
     {
         JsonObject document = CliTestConfig.SingleNode();
-        document["quicStream"] = new JsonObject { ["profile"] = "streamCoreV1" };
+        document["quicStream"] = new JsonObject { ["profile"] = "streamCore" };
         return document;
     }
 
@@ -23,7 +23,7 @@ public sealed class StreamCoreCliTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StandardError);
         Assert.Contains("check-config: accepted", result.StandardOutput);
-        Assert.Contains("carrier: StreamCoreV1", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore", result.StandardOutput);
         Assert.DoesNotContain("carrier: HTTP/3 exit", result.StandardOutput);
         Assert.DoesNotContain("quic-fec:", result.StandardOutput);
         Assert.DoesNotContain("http3-exit:", result.StandardOutput);
@@ -31,7 +31,7 @@ public sealed class StreamCoreCliTests
     }
 
     [Fact]
-    public async Task Check_secrets_composes_streamcore_v1_offline_with_explicit_trust_root_and_never_echoes_token()
+    public async Task Check_secrets_composes_streamcore_offline_with_explicit_trust_root_and_never_echoes_token()
     {
         using var directory = new CliTempDirectory();
         string token = ClientHostTestData.CreateSyntheticToken();
@@ -46,7 +46,7 @@ public sealed class StreamCoreCliTests
         Assert.Contains("warning: cli.fasttcp_raw_skipped", result.StandardError, StringComparison.Ordinal);
         Assert.Contains("StreamCore/TLS-TCP", result.StandardError, StringComparison.Ordinal);
         Assert.Contains("check-config: accepted", result.StandardOutput);
-        Assert.Contains("carrier: StreamCoreV1", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore", result.StandardOutput);
         Assert.Contains("secrets: resolved", result.StandardOutput);
         Assert.Contains("composition: accepted", result.StandardOutput);
         Assert.DoesNotContain("carrier: HTTP/3 exit", result.StandardOutput);
@@ -66,7 +66,7 @@ public sealed class StreamCoreCliTests
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("error: cli.trust_root_required", result.StandardError);
-        Assert.Contains("streamCoreV1 profile requires --trust-root", result.StandardError);
+        Assert.Contains("streamCore profile requires --trust-root", result.StandardError);
         Assert.Contains("check-config: rejected", result.StandardError);
         Assert.DoesNotContain(token, result.AllOutput);
     }
@@ -130,19 +130,19 @@ public sealed class StreamCoreCliTests
             ["check-config", "--config", path, "--streamcore-rate-control", "bbr"]);
         Assert.Equal(0, bbr.ExitCode);
         Assert.Equal(string.Empty, bbr.StandardError);
-        Assert.Contains("carrier: StreamCoreV1", bbr.StandardOutput);
+        Assert.Contains("carrier: StreamCore", bbr.StandardOutput);
 
         CliHarnessResult brutal = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--streamcore-rate-control", "brutal", "--streamcore-rate-mbps", "50"]);
         Assert.Equal(0, brutal.ExitCode);
         Assert.Equal(string.Empty, brutal.StandardError);
-        Assert.Contains("carrier: StreamCoreV1", brutal.StandardOutput);
+        Assert.Contains("carrier: StreamCore", brutal.StandardOutput);
 
         CliHarnessResult offload = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--streamcore-udp-offload"]);
         Assert.Equal(0, offload.ExitCode);
         Assert.Equal(string.Empty, offload.StandardError);
-        Assert.Contains("carrier: StreamCoreV1", offload.StandardOutput);
+        Assert.Contains("carrier: StreamCore", offload.StandardOutput);
 
         CliHarnessResult duplicateOffload = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--streamcore-udp-offload", "--streamcore-udp-offload"]);
@@ -177,12 +177,12 @@ public sealed class StreamCoreCliTests
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("cli.streamcore_rate_config_invalid", result.StandardError);
-        Assert.Contains("streamCoreV1", result.StandardError);
+        Assert.Contains("streamCore", result.StandardError);
 
         CliHarnessResult offload = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--streamcore-udp-offload"]);
         Assert.Equal(1, offload.ExitCode);
         Assert.Contains("cli.streamcore_rate_config_invalid", offload.StandardError);
-        Assert.Contains("streamCoreV1", offload.StandardError);
+        Assert.Contains("streamCore", offload.StandardError);
     }
 }

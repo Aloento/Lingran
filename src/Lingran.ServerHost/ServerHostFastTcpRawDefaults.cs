@@ -1,3 +1,4 @@
+using System.Net;
 using Lingran.Config;
 using Lingran.FastTcp.Appearance;
 using Lingran.FastTcp.Raw;
@@ -24,9 +25,9 @@ internal static class ServerHostFastTcpRawDefaults
     {
         ArgumentNullException.ThrowIfNull(configuration);
         if (configuration.QuicStream is not { } quic)
-            return Skip("fasttcp.raw.server.config_invalid", "Raw FastTCP requires quicStream.profile=streamCoreV1.");
-        if (quic.Profile != QuicStreamProfile.StreamCoreV1)
-            return Skip("fasttcp.raw.server.config_invalid", "Raw FastTCP requires quicStream.profile=streamCoreV1.");
+            return Skip("fasttcp.raw.server.config_invalid", "Raw FastTCP requires quicStream.profile=streamCore.");
+        if (quic.Profile != QuicStreamProfile.StreamCore)
+            return Skip("fasttcp.raw.server.config_invalid", "Raw FastTCP requires quicStream.profile=streamCore.");
         configured ??= quic.FastTcpRaw ?? new ServerFastTcpRawConfig();
         if (configured.Enabled == false && !required)
             return Skip("fasttcp.raw.server.disabled", "Raw FastTCP is disabled by quicStream.fastTcpRaw.enabled=false.");
@@ -66,6 +67,14 @@ internal static class ServerHostFastTcpRawDefaults
                 winDivertPath = FastTcpRawPlatformDefaults.TryFindWinDivertSupply(winDivertPath, winDivertSearchRoots);
                 if (string.IsNullOrWhiteSpace(winDivertPath))
                     return Skip("fasttcp.raw.server.device_invalid", "WinDivert was not found beside the server or in its bundled runtime directory; set fastTcpRaw.winDivertDllPath. StreamCore and TLS-TCP remain available.");
+                if (string.IsNullOrWhiteSpace(winDivertFilter))
+                {
+                    try { winDivertFilter = FastTcpRawWinDivertFilter.BuildServer(IPAddress.Parse(quic.Bind), port); }
+                    catch (Exception exception) when (exception is ArgumentException or FormatException)
+                    {
+                        return Skip("fasttcp.raw.server.device_invalid", "The WinDivert filter could not be derived from quicStream.bind and the raw port; set fastTcpRaw.winDivertFilter explicitly. StreamCore and TLS-TCP remain available.");
+                    }
+                }
                 break;
             default:
                 return Skip("fasttcp.raw.server.device_invalid", "Raw FastTCP native packet I/O is supported only on Linux TUN and Windows WinDivert; StreamCore and TLS-TCP remain available.");

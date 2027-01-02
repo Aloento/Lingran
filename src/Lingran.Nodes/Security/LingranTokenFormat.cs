@@ -3,8 +3,8 @@ using System.Security.Cryptography;
 
 namespace Lingran.Nodes;
 
-/// <summary>Validation for the opaque Base64url access tokens described by TS1 (at least 256 random bits).</summary>
-public static class Ts1TokenFormat
+/// <summary>Validation for the opaque Base64url access tokens described by Lingran (at least 256 random bits).</summary>
+public static class LingranTokenFormat
 {
     /// <summary>Minimum decoded token size in bytes (256 bits).</summary>
     public const int MinimumBytes = 32;
@@ -13,7 +13,7 @@ public static class Ts1TokenFormat
     public const int MinimumCharacters = 43;
 
     /// <summary>Maximum canonical unpadded Base64url length.</summary>
-    public const int MaximumCharacters = Ts1Limits.MaxTokenCharacters;
+    public const int MaximumCharacters = LingranLimits.MaxTokenCharacters;
 
     /// <summary>Returns whether a string is a canonical unpadded Base64url token of at least 32 decoded bytes.</summary>
     public static bool IsValid(string? token)
@@ -32,7 +32,7 @@ public static class Ts1TokenFormat
         ArgumentNullException.ThrowIfNull(token);
         if (!TryDecode(token, out byte[]? decoded) || decoded is null)
         {
-            throw new Ts1FormatException("invalid_token", "$.token");
+            throw new LingranFormatException("invalid_token", "$.token");
         }
 
         try

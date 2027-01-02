@@ -56,7 +56,7 @@ public sealed class RuntimeInspectionWiringTests
         var service = new DesktopClientRuntimeService();
         DesktopShellServices services = DesktopShellServices.CreateLocal(text, temp.Combine("absent"), runtime: service);
         var shell = new MainWindowViewModel(services);
-        string token = Ts1TokenFormat.Encode(SHA256.HashData(Encoding.UTF8.GetBytes("lingran-desktop-test-token-seed")));
+        string token = LingranTokenFormat.Encode(SHA256.HashData(Encoding.UTF8.GetBytes("lingran-desktop-test-token-seed")));
         var options = new DesktopRuntimeLoadOptions
         {
             SecretEnvironment = new Dictionary<string, string?> { [DesktopFixtures.CredentialHandle] = token },
@@ -123,8 +123,8 @@ public sealed class RuntimeInspectionWiringTests
     private static string BuildConfig(int port) =>
         "{\"version\":1,\"localProxy\":{\"bind\":\"127.0.0.1\",\"port\":" + port.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}," +
         "\"nodes\":[" +
-        "{\"id\":\"edge-a\",\"name\":\"Edge A\",\"endpoint\":\"https://edge-a.example.com:8443/ts1\",\"serverName\":\"edge-a.example.com\",\"credential\":{\"kind\":\"environment\",\"name\":\"" + DesktopFixtures.CredentialHandle + "\"}}," +
-        "{\"id\":\"edge-b\",\"name\":\"Edge B\",\"endpoint\":\"https://edge-b.example.com:8443/ts1\",\"serverName\":\"edge-b.example.com\",\"credential\":{\"kind\":\"environment\",\"name\":\"" + DesktopFixtures.CredentialHandle + "\"}}]," +
+        "{\"id\":\"edge-a\",\"name\":\"Edge A\",\"endpoint\":\"https://edge-a.example.com:8443/lingran\",\"serverName\":\"edge-a.example.com\",\"credential\":{\"kind\":\"environment\",\"name\":\"" + DesktopFixtures.CredentialHandle + "\"}}," +
+        "{\"id\":\"edge-b\",\"name\":\"Edge B\",\"endpoint\":\"https://edge-b.example.com:8443/lingran\",\"serverName\":\"edge-b.example.com\",\"credential\":{\"kind\":\"environment\",\"name\":\"" + DesktopFixtures.CredentialHandle + "\"}}]," +
         "\"pools\":[{\"id\":\"primary\",\"members\":[\"edge-a\",\"edge-b\"],\"selector\":\"auto\"}],\"policy\":{\"defaultPool\":\"primary\"}}";
 
     private static int ReserveLoopbackPort()

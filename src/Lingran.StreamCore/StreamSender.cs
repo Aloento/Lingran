@@ -1049,7 +1049,7 @@ internal sealed class StreamSender
         if (block is not null && _freeBlocks.Count < MaxPooledBlocks) _freeBlocks.Push(block);
     }
 
-    /// <summary>Called when REPORT authentication is first enabled after TLS/TS1Q establishment. Untrusted bootstrap
+    /// <summary>Called when REPORT authentication is first enabled after TLS/admission establishment. Untrusted bootstrap
     /// reports may have poisoned replay/ack/progress/estimator state; reset all control-plane-derived state while
     /// retaining actual sealed/sent data, slot lifetimes and packet sequence space. Already-released slots cannot be
     /// un-released, so future recovery relies on receiver reports and FEC/HARQ for still-active slots.</summary>

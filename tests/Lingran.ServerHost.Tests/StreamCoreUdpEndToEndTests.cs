@@ -263,7 +263,7 @@ public sealed class StreamCoreUdpEndToEndTests
             {
                 ["bind"] = "127.0.0.1",
                 ["port"] = 443,
-                ["profile"] = "streamCoreV1",
+                ["profile"] = "streamCore",
                 ["tlsBackend"] = "portable",
                 ["tokenStoreDirectory"] = store,
                 ["allow"] = allow,

@@ -49,7 +49,7 @@ public enum TcpExitStatus : byte
     Unavailable = 7,
 }
 
-/// <summary>An exact numeric destination requested inside an admitted TS1 reliable-bytes flow.</summary>
+/// <summary>An exact numeric destination requested inside an admitted reliable-bytes flow.</summary>
 public sealed record TcpExitRequest
 {
     /// <summary>Creates a validated numeric TCP destination.</summary>
@@ -74,8 +74,8 @@ public sealed record TcpExitRequest
 }
 
 /// <summary>
-/// Strict codec for the small TcpExit application header carried at the start of an authenticated TS1
-/// reliable-bytes flow. It is not a TS1 handshake, a transport security mechanism or a new cryptography layer.
+/// Strict codec for the small TcpExit application header carried at the start of an authenticated Lingran
+/// reliable-bytes flow. It is not a handshake, a transport security mechanism or a new cryptography layer.
 /// </summary>
 public static class TcpExitProtocol
 {

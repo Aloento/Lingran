@@ -38,7 +38,7 @@ internal static class QuicStreamServerConfiguration
         if (configured.Profile != QuicStreamProfile.Http3Exit)
         {
             return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.profile",
-                "Only the explicit http3Exit cover profile is served by QuicStreamServerHost; use StreamCoreServerHost (streamCoreV1) or TlsTcpServerHost (tlsTcpV1) for product carriers.")]);
+                "Only the explicit http3Exit cover profile is served by QuicStreamServerHost; use StreamCoreServerHost (streamCore) or TlsTcpServerHost (tlsTcp) for product carriers.")]);
         }
         if (options.AllowTls12Compatibility)
         {

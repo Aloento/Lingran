@@ -22,7 +22,7 @@ namespace Lingran.ServerHost.Tests;
 /// Opt-in real Linux TUN regression for the raw ServerHost pipeline. It is inert unless LINGRAN_RAW_TUN_A1=1 and must
 /// run as root inside an isolated network namespace (for example: sudo ip netns exec &lt;ns&gt; env LINGRAN_RAW_TUN_A1=1
 /// dotnet vstest Lingran.ServerHost.Tests.dll). It creates two TUN interfaces plus /32 routes only inside that namespace,
-/// starts the real ServerHost/Kestrel cover with auto-mounted bootstrap, and runs a complete TLS1.3+TS1Q+TcpExit echo
+/// starts the real ServerHost/Kestrel cover with auto-mounted bootstrap, and runs a complete TLS1.3+admission+TcpExit echo
 /// over raw packets, followed by a replayed-token flow that must be relayed to the real cover backend.
 /// </summary>
 public sealed class FastTcpRawLinuxTunServerHostTests
@@ -104,7 +104,7 @@ public sealed class FastTcpRawLinuxTunServerHostTests
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: coverPort), store, ServerAddress, RawPort, exitPort);
         JsonObject quic = document["quicStream"]!.AsObject();
-        quic["profile"] = "streamCoreV1";
+        quic["profile"] = "streamCore";
         quic["tcpFallback"] = false;
         quic["tlsBackend"] = "portable";
         quic["maxConcurrentFlows"] = 16;

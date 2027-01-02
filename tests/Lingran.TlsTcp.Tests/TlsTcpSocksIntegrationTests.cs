@@ -45,8 +45,8 @@ public sealed class TlsTcpSocksIntegrationTests
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         // ClientHost policy protects loopback/private-default-direct destinations; use this host's own
-        // non-loopback IPv4 interface so the SOCKS target is routed to the policy-selected T1 exit.
-        IPAddress targetAddress = T1TestData.LocalNonLoopbackIPv4();
+        // non-loopback IPv4 interface so the SOCKS target is routed to the policy-selected TLS-TCP exit.
+        IPAddress targetAddress = TlsTcpTestData.LocalNonLoopbackIPv4();
         var echoListener = new TcpListener(IPAddress.Any, 0);
         echoListener.Start();
         int echoPort = ((IPEndPoint)echoListener.LocalEndpoint).Port;
@@ -84,27 +84,27 @@ public sealed class TlsTcpSocksIntegrationTests
         {
             var store = new InMemoryBearerTokenStore();
             var tokens = new BearerTokenService(store);
-            using IssuedBearerToken issued = await tokens.IssueAsync("t1-socks-device", cancellationToken: timeout.Token);
+            using IssuedBearerToken issued = await tokens.IssueAsync("tlsTcp-socks-device", cancellationToken: timeout.Token);
             string token = issued.RevealSecret();
             await using var server = new TlsTcpServer(new TlsTcpServerOptions
             {
                 BindAddress = IPAddress.Loopback,
                 Port = 0,
                 CertificateProvider = _ => ValueTask.FromResult(cert.ServerCertificate()),
-                StreamFactory = T1TestData.RealStreamFactory,
+                StreamFactory = TlsTcpTestData.RealStreamFactory,
                 FlowReceiveWindowBytes = 32 * 1024,
             }, tokens, new TestAuthorizer(), new SocketTcpExitConnector());
             await server.StartAsync(timeout.Token);
-            ClientHostNode node = T1TestData.Node(server.LocalEndPoint!);
-            using ClientHostSecrets secrets = T1TestData.Secrets(token);
+            ClientHostNode node = TlsTcpTestData.Node(server.LocalEndPoint!);
+            using ClientHostSecrets secrets = TlsTcpTestData.Secrets(token);
             await using var host = TlsTcpClientHostComposer.CreateHost(
-                T1TestData.Plan(node), T1TestData.CompilePolicy(), secrets,
-                T1TestData.ClientOptions(cert, T1TestData.RealStreamFactory, flowWindow: 32 * 1024),
+                TlsTcpTestData.Plan(node), TlsTcpTestData.CompilePolicy(), secrets,
+                TlsTcpTestData.ClientOptions(cert, TlsTcpTestData.RealStreamFactory, flowWindow: 32 * 1024),
                 new ClientHostOptions
                 {
                     PolicyContext = new PolicyEvaluationContext
                     {
-                        Health = new ExitHealthSnapshot([new ExitObservation(T1TestData.NodeId, ExitHealth.Healthy, TimeSpan.FromMilliseconds(1), 1.0)]),
+                        Health = new ExitHealthSnapshot([new ExitObservation(TlsTcpTestData.NodeId, ExitHealth.Healthy, TimeSpan.FromMilliseconds(1), 1.0)]),
                     },
                     FlowEstablishTimeout = TimeSpan.FromSeconds(10),
                     RelayPollInterval = TimeSpan.FromMilliseconds(5),
@@ -118,11 +118,11 @@ public sealed class TlsTcpSocksIntegrationTests
             Assert.Equal(ClientCarrierKind.TlsTcp, status.Exits[0].CurrentCarrier);
             Assert.Equal(ClientRuntimeState.Connected, status.Exits[0].State);
             await using Stream stream = await SocksConnectAsync(host.Status.LocalProxyEndPoint!, targetAddress, echoPort, timeout.Token);
-            byte[] payload = T1TestData.Payload(96 * 1024, 9);
+            byte[] payload = TlsTcpTestData.Payload(96 * 1024, 9);
             await stream.WriteAsync(payload, timeout.Token);
             NetworkStream network = (NetworkStream)stream;
             network.Socket.Shutdown(SocketShutdown.Send);
-            byte[] echoed = await T1TestData.ReadToEndAsync(stream, timeout.Token);
+            byte[] echoed = await TlsTcpTestData.ReadToEndAsync(stream, timeout.Token);
             Assert.Equal(payload, echoed);
             TlsTcpServerStats stats = server.GetStats();
             Assert.True(stats.FlowsOpened >= 1);
@@ -149,7 +149,7 @@ public sealed class TlsTcpFallbackConfigTests
         {
           "version": 1,
           "nodes": [
-            { "id": "edge-a", "endpoint": "https://localhost:8443/ts1", "serverName": "localhost" }
+            { "id": "edge-a", "endpoint": "https://localhost:8443/lingran", "serverName": "localhost" }
           ],
           "pools": [ { "id": "primary", "members": ["edge-a"], "selector": "auto" } ],
           "policy": { "defaultPool": "primary", "ruleSetIds": [] }
@@ -170,13 +170,13 @@ public sealed class TlsTcpFallbackConfigTests
 
         ConfigResult<ClientConfig> implicitStreamCore = ConfigCodec.ParseClient(WithQuicStream("{}"));
         Assert.True(implicitStreamCore.IsValid, string.Join(" | ", implicitStreamCore.Diagnostics));
-        Assert.Equal(QuicStreamProfile.StreamCoreV1, implicitStreamCore.Document!.QuicStream!.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCore, implicitStreamCore.Document!.QuicStream!.Profile);
         Assert.True(implicitStreamCore.Document.QuicStream.TcpFallbackEnabled);
 
         ConfigResult<ClientConfig> parsed = ConfigCodec.ParseClient(WithQuicStream("{ \"tcpFallback\": true }"));
         Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
         Assert.True(parsed.Document!.QuicStream!.TcpFallback);
-        Assert.Equal(QuicStreamProfile.StreamCoreV1, parsed.Document.QuicStream.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCore, parsed.Document.QuicStream.Profile);
         string serialized = ConfigCodec.Serialize(parsed.Document);
         Assert.Contains("\"tcpFallback\": true", serialized);
         ConfigResult<ClientConfig> roundTripped = ConfigCodec.ParseClient(serialized);
@@ -186,7 +186,7 @@ public sealed class TlsTcpFallbackConfigTests
     }
 
     [Theory]
-    [InlineData("\"tlsTcpV1\"")]
+    [InlineData("\"tlsTcp\"")]
     [InlineData("\"http3Exit\"")]
     public void TcpFallback_is_rejected_for_non_streamcore_profiles(string profile)
     {
@@ -200,16 +200,16 @@ public sealed class TlsTcpFallbackConfigTests
     [Fact]
     public void Explicit_tlsTcp_profile_remains_usable_without_fallback_switch()
     {
-        ConfigResult<ClientConfig> parsed = ConfigCodec.ParseClient(WithQuicStream("{ \"profile\": \"tlsTcpV1\" }"));
+        ConfigResult<ClientConfig> parsed = ConfigCodec.ParseClient(WithQuicStream("{ \"profile\": \"tlsTcp\" }"));
         Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
-        Assert.Equal(QuicStreamProfile.TlsTcpV1, parsed.Document!.QuicStream!.Profile);
+        Assert.Equal(QuicStreamProfile.TlsTcp, parsed.Document!.QuicStream!.Profile);
         Assert.Null(parsed.Document.QuicStream.TcpFallback);
         Assert.False(parsed.Document.QuicStream.TcpFallbackEnabled);
     }
 
     private static string ServerJson(string quicStream)
     {
-        string certificate = Path.Combine(Path.GetTempPath(), "lingran-t1-test-missing.pfx");
+        string certificate = Path.Combine(Path.GetTempPath(), "lingran-tlsTcp-test-missing.pfx");
         var document = new JsonObject
         {
             ["version"] = 1,
@@ -226,7 +226,7 @@ public sealed class TlsTcpFallbackConfigTests
             ["cover"] = new JsonObject
             {
                 ["mode"] = "welcome",
-                ["welcome"] = new JsonObject { ["brandName"] = "T1 configuration test" },
+                ["welcome"] = new JsonObject { ["brandName"] = "TLS-TCP configuration test" },
             },
             ["quicStream"] = JsonNode.Parse(quicStream),
         };
@@ -235,7 +235,7 @@ public sealed class TlsTcpFallbackConfigTests
 
     private static string ServerQuicStreamJson(string extraFields)
     {
-        string store = Path.Combine(Path.GetTempPath(), "lingran-t1-token-store");
+        string store = Path.Combine(Path.GetTempPath(), "lingran-tlsTcp-token-store");
         return "{ \"bind\": \"127.0.0.1\", \"port\": 18443, \"tokenStoreDirectory\": "
             + JsonValue.Create(store).ToJsonString()
             + ", \"allow\": [ { \"cidr\": \"127.0.0.1/32\", \"ports\": [443] } ]"
@@ -249,7 +249,7 @@ public sealed class TlsTcpFallbackConfigTests
         Assert.True(baseline.IsValid, string.Join(" | ", baseline.Diagnostics));
         Assert.Null(baseline.Document!.QuicStream!.TcpFallback);
         Assert.True(baseline.Document.QuicStream.TcpFallbackEnabled);
-        Assert.Equal(QuicStreamProfile.StreamCoreV1, baseline.Document.QuicStream.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCore, baseline.Document.QuicStream.Profile);
         Assert.DoesNotContain("tcpFallback", ConfigCodec.Serialize(baseline.Document));
 
         ConfigResult<ServerConfig> disabled = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson("\"tcpFallback\": false")));
@@ -268,7 +268,7 @@ public sealed class TlsTcpFallbackConfigTests
     }
 
     [Theory]
-    [InlineData("\"tlsTcpV1\"")]
+    [InlineData("\"tlsTcp\"")]
     [InlineData("\"http3Exit\"")]
     public void Server_tcpFallback_is_rejected_for_non_streamcore_profiles(string profile)
     {
@@ -280,7 +280,7 @@ public sealed class TlsTcpFallbackConfigTests
     }
 
     [Fact]
-    public void Server_tcpFallback_enforces_T1_receive_window_budget()
+    public void Server_tcpFallback_enforces_TlsTcp_receive_window_budget()
     {
         ConfigResult<ServerConfig> result = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson(
             "\"tcpFallback\": true, \"maxConcurrentFlows\": 128, \"receiveWindowBudgetBytes\": 268435456")));
@@ -289,10 +289,10 @@ public sealed class TlsTcpFallbackConfigTests
     }
 
     [Fact]
-    public void Client_tlsTcpFlowWindowBytes_is_configurable_up_to_16MiB_and_legacy_rejects_quic_buffer_knob_for_T1()
+    public void Client_tlsTcpFlowWindowBytes_is_configurable_up_to_16MiB_and_legacy_rejects_quic_buffer_knob_for_TlsTcp()
     {
         ConfigResult<ClientConfig> parsed = ConfigCodec.ParseClient(WithQuicStream(
-            "{ \"profile\": \"tlsTcpV1\", \"tlsTcpFlowWindowBytes\": 8388608 }"));
+            "{ \"profile\": \"tlsTcp\", \"tlsTcpFlowWindowBytes\": 8388608 }"));
         Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
         Assert.Equal(8 * 1024 * 1024, parsed.Document!.QuicStream!.TlsTcpFlowWindowBytes);
         string serialized = ConfigCodec.Serialize(parsed.Document);
@@ -302,12 +302,12 @@ public sealed class TlsTcpFallbackConfigTests
         Assert.Equal(8 * 1024 * 1024, roundTripped.Document!.QuicStream!.TlsTcpFlowWindowBytes);
 
         ConfigResult<ClientConfig> tooLarge = ConfigCodec.ParseClient(WithQuicStream(
-            "{ \"profile\": \"tlsTcpV1\", \"tlsTcpFlowWindowBytes\": 16777217 }"));
+            "{ \"profile\": \"tlsTcp\", \"tlsTcpFlowWindowBytes\": 16777217 }"));
         Assert.False(tooLarge.IsValid);
         Assert.Contains(tooLarge.Diagnostics, d => d.Path == "$.quicStream.tlsTcpFlowWindowBytes");
 
         ConfigResult<ClientConfig> ignoredKnob = ConfigCodec.ParseClient(WithQuicStream(
-            "{ \"profile\": \"tlsTcpV1\", \"streamReceiveBufferBytes\": 131072 }"));
+            "{ \"profile\": \"tlsTcp\", \"streamReceiveBufferBytes\": 131072 }"));
         Assert.False(ignoredKnob.IsValid);
         Assert.Contains(ignoredKnob.Diagnostics, d => d.Path == "$.quicStream.streamReceiveBufferBytes");
 
@@ -320,7 +320,7 @@ public sealed class TlsTcpFallbackConfigTests
     [Fact]
     public void Server_tlsTcp_profile_accepts_multi_MiB_window_and_rejects_QUIC_buffer_knob()
     {
-        string profile = "\"profile\": \"tlsTcpV1\"";
+        string profile = "\"profile\": \"tlsTcp\"";
         ConfigResult<ServerConfig> parsed = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson(
             profile + ", \"tlsTcpFlowWindowBytes\": 8388608, \"receiveWindowBudgetBytes\": 536870912, \"maxConcurrentFlows\": 32")));
         Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));

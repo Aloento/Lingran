@@ -5,7 +5,7 @@ using Lingran.StreamCore.Security;
 
 namespace Lingran.FastTcp.Raw;
 
-/// <summary>One authenticated raw-carrier session: TLS 1.3 + TS1Q over a StreamCore session on appearance transport.</summary>
+/// <summary>One authenticated raw-carrier session: TLS 1.3 + admission over a StreamCore session on appearance transport.</summary>
 public sealed record FastTcpRawTlsClientSession(
     StreamCoreTlsSession Session, FastTcpAppearanceSessionTransport AppearanceTransport) : IAsyncDisposable
 {
@@ -25,13 +25,13 @@ public sealed record FastTcpRawTlsServerSession(
 }
 
 /// <summary>
-/// TLS 1.3/TS1Q composition for raw FastTCP carriers. Lives in Lingran.StreamCore.Security so the FastTcp
+/// TLS 1.3/admission composition for raw FastTCP carriers. Lives in Lingran.StreamCore.Security so the FastTcp
 /// appearance/raw layer does not depend on Auth or the TLS stack (Auth references FastTcp).
 /// </summary>
 public static class FastTcpRawTlsExtensions
 {
     /// <summary>
-    /// Opens an appearance transport and completes the StreamCore cookie handshake, TLS 1.3 authentication and TS1Q
+    /// Opens an appearance transport and completes the StreamCore cookie handshake, TLS 1.3 authentication and StreamCore admission
     /// admission. When record look is enabled the caller must supply a ProtocolConfig sized through
     /// <see cref="FastTcpAppearanceClientOptions.CreateSessionProtocolConfig"/>; an oversized symbol budget is rejected
     /// before any SYN is emitted.
@@ -64,7 +64,7 @@ public static class FastTcpRawTlsExtensions
     }
 
     /// <summary>
-    /// Accepts the next StreamCore session and completes TLS 1.3 server authentication and TS1Q bearer admission.
+    /// Accepts the next StreamCore session and completes TLS 1.3 server authentication and StreamCore bearer admission.
     /// With TLS record look enabled the supplied ProtocolConfig is geometry-checked; a missing or oversized config is
     /// rejected before the transport is consumed. Ownership of accepted transports is transferred to the TLS session.
     /// </summary>

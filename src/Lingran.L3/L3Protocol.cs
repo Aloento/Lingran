@@ -1,6 +1,6 @@
 namespace Lingran.L3;
 
-/// <summary>Constants from the QUIC-L3/1 baseline (tmp/v1.0.0-run/decisions/l3-full-design.zh-CN.md).</summary>
+/// <summary>Constants from the QUIC-L3 baseline (tmp/v1.0.0-run/decisions/l3-full-design.zh-CN.md).</summary>
 public static class L3Protocol
 {
     /// <summary>Standard HTTP/3 ALPN token used on the wire; the L3 tunnel itself is not HTTP/3.</summary>

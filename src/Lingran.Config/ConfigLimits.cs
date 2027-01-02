@@ -25,7 +25,7 @@ public static class ConfigDefaults
     /// <summary>Default maximum concurrent LAN share connections.</summary>
     public const int LanShareMaxConnections = 64;
 
-    /// <summary>Default T1/TLS-TCP per-flow receive window (4 MiB). Applies only when T1 is selected (tlsTcpV1 or tcpFallback).</summary>
+    /// <summary>Default TLS-TCP per-flow receive window (4 MiB). Applies only when TLS-TCP is selected (tlsTcp or tcpFallback).</summary>
     public const int TlsTcpFlowWindowBytes = 4 * 1024 * 1024;
 
     /// <summary>Default QUIC receive-window budget across concurrent sessions (256 MiB).</summary>
@@ -43,7 +43,7 @@ public static class ConfigDefaults
     /// <summary>Environment variable that holds the shared FastTCP admission key when no explicit environment name is configured.</summary>
     public const string FastTcpRawAdmissionKeyEnvironment = "LINGRAN_FASTTCP_ADMISSION_KEY";
 
-    /// <summary>Offset added to the StreamCoreV1/T1 service port for the default dedicated FastTCP raw listener port.</summary>
+    /// <summary>Offset added to the StreamCore/TLS-TCP service port for the default dedicated FastTCP raw listener port.</summary>
     public const int FastTcpRawDefaultPortOffset = 1;
 }
 

@@ -11,9 +11,9 @@ using Lingran.TunnelCore;
 namespace Lingran.ServerHost;
 
 /// <summary>
-/// Owns the explicitly opted-in raw FastTCP listener for a streamCoreV1 host: accepts raw-carried appearance
-/// sessions from FastTcpRawListener, authenticates TLS 1.3 + ALPN h3 + TS1Q with the same cover
-/// certificate and bearer store as the UDP/T1 listeners, then hands the authenticated session to the shared
+/// Owns the explicitly opted-in raw FastTCP listener for a streamCore host: accepts raw-carried appearance
+/// sessions from FastTcpRawListener, authenticates TLS 1.3 + ALPN h3 + StreamCore admission with the same cover
+/// certificate and bearer store as the UDP/TLS-TCP listeners, then hands the authenticated session to the shared
 /// TcpExit relay (allow-list + connector). No raw provider is opened when this runtime is not constructed.
 /// </summary>
 internal sealed class FastTcpRawServerRuntime : IAsyncDisposable

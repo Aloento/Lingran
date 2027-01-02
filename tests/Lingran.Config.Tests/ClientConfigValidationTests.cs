@@ -127,7 +127,7 @@ public sealed class ClientConfigValidationTests
     {
         Contains(Fixtures.Client() with { Nodes = [] }, ConfigErrorCodes.ListTooShort, "$.nodes");
         var nodes = Enumerable.Range(0, ConfigLimits.MaxNodes + 1)
-            .Select(i => new NodeConfig { Id = $"n{i}", Endpoint = "https://node.example.com/ts1" })
+            .Select(i => new NodeConfig { Id = $"n{i}", Endpoint = "https://node.example.com/lingran" })
             .ToImmutableArray();
         var client = Fixtures.Client() with
         {
@@ -144,7 +144,7 @@ public sealed class ClientConfigValidationTests
     [InlineData("")]
     public void Node_ids_must_be_identifiers(string id)
     {
-        var node = new NodeConfig { Id = id, Endpoint = "https://node.example.com/ts1" };
+        var node = new NodeConfig { Id = id, Endpoint = "https://node.example.com/lingran" };
         var client = Fixtures.Client() with
         {
             Nodes = [node],
@@ -157,7 +157,7 @@ public sealed class ClientConfigValidationTests
     [Fact]
     public void Node_ids_are_unique()
     {
-        var node = new NodeConfig { Id = "edge-a", Endpoint = "https://node.example.com/ts1" };
+        var node = new NodeConfig { Id = "edge-a", Endpoint = "https://node.example.com/lingran" };
         var client = Fixtures.Client() with
         {
             Nodes = [Fixtures.Client().Nodes[0], node],
@@ -168,9 +168,9 @@ public sealed class ClientConfigValidationTests
     }
 
     [Theory]
-    [InlineData("http://node.example.com/ts1", ConfigErrorCodes.InsecureUrl)]
-    [InlineData("https://user:pass@node.example.com/ts1", ConfigErrorCodes.UrlUserInfoForbidden)]
-    [InlineData("https://node.example.com/ts1?x=1", ConfigErrorCodes.UrlComponentNotAllowed)]
+    [InlineData("http://node.example.com/lingran", ConfigErrorCodes.InsecureUrl)]
+    [InlineData("https://user:pass@node.example.com/lingran", ConfigErrorCodes.UrlUserInfoForbidden)]
+    [InlineData("https://node.example.com/lingran?x=1", ConfigErrorCodes.UrlComponentNotAllowed)]
     [InlineData("not a url", ConfigErrorCodes.InvalidUrl)]
     public void Node_endpoint_must_be_a_safe_https_url(string endpoint, string code)
     {

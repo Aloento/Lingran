@@ -111,8 +111,8 @@ Commands:
                 the compiled policy and print the decision with its ordered explanation. Uses
                 synthetic all-Healthy exits, reads no secrets, opens no sockets or listeners,
                 sends no DNS query or rule-set feed request, and never connects.
-  run           Compose the configured client host (default: StreamCoreV1 UDP primary with
-                T1/TLS-TCP fallback, tcpFallback=true; native UDP while StreamCore is active),
+  run           Compose the configured client host (default: StreamCore UDP primary with
+                TLS-TCP fallback, tcpFallback=true; native UDP while StreamCore is active),
                 start the loopback SOCKS5/HTTP CONNECT listener and wait for Ctrl+C.
   system-proxy-restore  Explicitly restore the captured values from the journal, then return.
   system-proxy-recover  Explicitly recover the journal from a crashed managed run, then return.
@@ -136,15 +136,15 @@ Options:
   --secret-file-root <dir>     Owner-only directory containing file credential references.
   --check-secrets              (check-config) Resolve credentials and validate composition.
   --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for
-                               StreamCoreV1, T1/TLS-TCP and the opt-in HTTP/3 cover exit; required
+                               StreamCore, TLS-TCP and the opt-in HTTP/3 cover exit; required
                                by run and check-config --check-secrets.
   --streamcore-rate-control <fate|brutal|bbr>
-                               (run, check-config) Explicit StreamCoreV1 pacing/congestion strategy for
-                               streamCoreV1 flows; omitted keeps fate. brutal requires --streamcore-rate-mbps.
-  --streamcore-rate-mbps <n>   Fixed StreamCoreV1 send rate in Mbps (0 < n <= 100000); requires
+                               (run, check-config) Explicit StreamCore pacing/congestion strategy for
+                               streamCore flows; omitted keeps fate. brutal requires --streamcore-rate-mbps.
+  --streamcore-rate-mbps <n>   Fixed StreamCore send rate in Mbps (0 < n <= 100000); requires
                                --streamcore-rate-control brutal. Other rate-control modes reject it.
   --streamcore-udp-offload     (run, check-config) Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO on
-                               owned StreamCoreV1 connected UDP sockets. Default off; unsupported kernels
+                               owned StreamCore connected UDP sockets. Default off; unsupported kernels
                                fall back to the existing sendmmsg/recvmmsg or managed path.
   --dns-trust-root <file>      PEM CERTIFICATE bundle (1-64 anchors) for DoH/DoT DNS upstreams; required
                                when a custom DNS configuration uses either encrypted upstream type.
@@ -197,7 +197,7 @@ Options:
                                opening an existing adapter. Only valid with --tun-adapter.
   --tun-wintun-dll <file>      Absolute path to the official wintun.dll; omitted loads only the DLL next to
                                the executable. Only valid with --tun-adapter.
-  --l3                         Explicit opt-in to the QUIC-L3/1 raw-IP TUN host for a config with an l3
+  --l3                         Explicit opt-in to the QUIC-L3 raw-IP TUN host for a config with an l3
                                section. Requires --l3-state-dir and --trust-root. Mutually exclusive with
                                --tun-* options, legacy tun, systemProxy.enabled, custom DNS and --rule-set-store.
                                The L3 host never changes OS DNS or proxy settings. Client route/address
@@ -207,11 +207,11 @@ Options:
   -h, --help                   Show this help.
 
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
-go through the configured default pool and its selected TS1 exit. With an explicit custom DNS
+go through the configured default pool and its selected exit. With an explicit custom DNS
 configuration (dns.mode custom with pools), domain-name TCP CONNECT and SOCKS5 UDP targets are
 resolved in-process by the restricted DNS host using only the configured pools. Each resolved
 address is re-evaluated by the real compiled policy; only an address routed to a policy exit is
-dispatched through the selected TS1 exit. No DNS listener is started. Encrypted DNS upstreams
+dispatched through the selected exit. No DNS listener is started. Encrypted DNS upstreams
 (DoH/DoT) require --dns-trust-root; the platform trust store is never used implicitly. Hostname
 DoH/DoT upstreams require a bootstrap address, which this schema does not carry, and fail
 closed. Without custom DNS pools, domain-name TCP CONNECT and UDP targets fail closed.
@@ -226,7 +226,7 @@ Loopback/private UDP, including a resolved DNS answer, follows the same built-in
 protection and is not sent direct. One native datagram carries at most 65468 payload bytes
 (65507 bytes on the wire); there is no IP fragmentation, so larger datagrams are dropped.
 UDP payloads are unordered and are not retransmitted. The exit applies the configured numeric
-allow-list to UDP destinations. When the active carrier is T1/TLS-TCP, FastTCP raw or HTTP/3,
+allow-list to UDP destinations. When the active carrier is TLS-TCP, FastTCP raw or HTTP/3,
 UDP ASSOCIATE fails closed and existing UDP associations are closed. Direct DNS, fake-IP, LAN sharing, rule-set
 references and other unwired features fail closed when configured. The Windows TUN slice is an
 explicit per-run opt-in: check-config and a plain run still reject a configured tun section; run
@@ -235,7 +235,7 @@ routes as private opt-ins) or full (mapped to 0.0.0.0/0), opens or creates Wintu
 applies adapter MTU/address/metric/routes, protects loopback, local addresses and broadcasts,
 relay endpoints, private defaults outside explicit capture and platform-reserved prefixes, and
 rolls the transaction back on startup failure or normal/Ctrl+C exit. It serves IPv4 TCP only
-through the existing policy-dispatched client host (default StreamCoreV1 with T1 fallback); UDP and DNS are rejected,
+through the existing policy-dispatched client host (default StreamCore with TLS-TCP fallback); UDP and DNS are rejected,
 IPv6 is not captured, and custom DNS, managed system proxy and --rule-set-store are refused on
 this path. A failed rollback retains the journal and exits nonzero; startup recovery requires the
 adapter to exist. No live Wintun evidence is claimed by the repository's ordinary tests. A managed system proxy is
@@ -274,19 +274,19 @@ boot-time sysctl loader and is not a guarantee; Lingran never schedules an autom
 at logout or reboot. Run network-tuning restore --consent to revert explicitly. status is
 read-only and needs no consent or root; apply/restore require effective root plus --consent.
 Explicit trust roots still require TLS 1.3 and hostname validation. The default carrier is
-StreamCoreV1 (ALPN h3): one StreamCore + TLS 1.3 session per TCP exit flow and a
-TLS 1.3 + TS1Q authenticated control session per native UDP association over a shared UDP
-listener, with mandatory caller-supplied trust anchors. The default streamCoreV1 configuration
-also enables T1/TLS-TCP fallback (quicStream.tcpFallback=true): UDP starts first and must pass a
+StreamCore (ALPN h3): one StreamCore + TLS 1.3 session per TCP exit flow and a
+TLS 1.3 + StreamCore admission authenticated control session per native UDP association over a
+shared UDP listener, with mandatory caller-supplied trust anchors. The default streamCore configuration
+also enables TLS-TCP fallback (quicStream.tcpFallback=true): UDP starts first and must pass a
 real readiness probe; when UDP startup, handshake or transport is unavailable or loses
-connectivity, bounded exponential backoff and a circuit breaker switch new flows to the T1
+connectivity, bounded exponential backoff and a circuit breaker switch new flows to the TLS-TCP
 listener on the same endpoint host and numeric port. Established flows are never migrated or
 replayed, transport Open failures are not replayed, and background recovery probes only affect
-new flows. T1 carries TCP exits only: UDP ASSOCIATE fails closed on the fallback path, active UDP
+new flows. TLS-TCP carries TCP exits only: UDP ASSOCIATE fails closed on the fallback path, active UDP
 associations are closed when the carrier switches away from StreamCore, and no DIRECT path is
 introduced. Set quicStream.tcpFallback=false to disable fallback.
-Setting quicStream.profile to tlsTcpV1 selects T1/TLS-TCP only: one real TCP + TLS 1.3 session
-(ALPN h2, TS1Q admission inside TLS, strict caller-supplied trust roots) multiplexing TCP
+Setting quicStream.profile to tlsTcp selects TLS-TCP only: one real TCP + TLS 1.3 session
+(ALPN h2, StreamCore admission inside TLS, strict caller-supplied trust roots) multiplexing TCP
 exit flows with bounded credit windows; quicStream.tlsTcpFlowWindowBytes is the per-flow receive
 window. It is TCP-exit only, never falls back to DIRECT and never uses a custom TCP header or
 per-frame ACK/retransmit.
@@ -642,32 +642,32 @@ default or speed candidate.
             QuicStreamProfile effectiveProfile = (quicStream ?? new ClientQuicStreamConfig()).Profile;
             string requirement = effectiveProfile switch
             {
-                QuicStreamProfile.StreamCoreV1 => "The streamCoreV1 profile requires --trust-root <file> with at least one PEM trust anchor.",
-                QuicStreamProfile.TlsTcpV1 => "The tlsTcpV1 profile requires --trust-root <file> with at least one PEM trust anchor.",
+                QuicStreamProfile.StreamCore => "The streamCore profile requires --trust-root <file> with at least one PEM trust anchor.",
+                QuicStreamProfile.TlsTcp => "The tlsTcp profile requires --trust-root <file> with at least one PEM trust anchor.",
                 _ => "The http3Exit profile requires --trust-root <file> with at least one PEM CA anchor.",
             };
             return (null, [new CliDiagnostic("cli.trust_root_required", "$", requirement)]);
         }
 
         var configured = quicStream ?? new ClientQuicStreamConfig();
-        if (configured.FastTcpRaw is not null && configured.Profile != QuicStreamProfile.StreamCoreV1)
+        if (configured.FastTcpRaw is not null && configured.Profile != QuicStreamProfile.StreamCore)
         {
             return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpRaw",
-                "Raw FastTCP requires quicStream.profile=streamCoreV1.")]);
+                "Raw FastTCP requires quicStream.profile=streamCore.")]);
         }
         if (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled)
         {
             return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpFallback",
-                "fastTcpFallback=true requires quicStream.profile=streamCoreV1 with tcpFallback enabled.")]);
+                "fastTcpFallback=true requires quicStream.profile=streamCore with tcpFallback enabled.")]);
         }
-        if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+        if (configured.Profile == QuicStreamProfile.StreamCore)
             return await ComposeStreamCoreHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
         if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
         {
             return (null, [new CliDiagnostic("cli.streamcore_rate_config_invalid", "$.quicStream.profile",
-                "StreamCore rate-control and UDP offload options require quicStream.profile=streamCoreV1.")]);
+                "StreamCore rate-control and UDP offload options require quicStream.profile=streamCore.")]);
         }
-        if (configured.Profile == QuicStreamProfile.TlsTcpV1)
+        if (configured.Profile == QuicStreamProfile.TlsTcp)
             return await ComposeTlsTcpHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
         if (configured.Profile != QuicStreamProfile.Http3Exit)
         {
@@ -786,7 +786,7 @@ default or speed candidate.
                     QuicStreamTlsBackend.Auto => StreamCoreTlsBackend.Auto,
                     QuicStreamTlsBackend.Platform => StreamCoreTlsBackend.Platform,
                     QuicStreamTlsBackend.Portable => StreamCoreTlsBackend.Portable,
-                    _ => throw new ArgumentOutOfRangeException(nameof(configured), configured.TlsBackend, "Unknown StreamCoreV1 TLS backend."),
+                    _ => throw new ArgumentOutOfRangeException(nameof(configured), configured.TlsBackend, "Unknown StreamCore TLS backend."),
                 },
             };
             var hostOptions = new ClientHostOptions
@@ -995,9 +995,9 @@ default or speed candidate.
                 return 1;
             }
         }
-        if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCoreV1)
+        if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCore)
         {
-            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCoreV1.");
+            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCore.");
             error.WriteLine("check-config: rejected");
             return 1;
         }
@@ -1292,9 +1292,9 @@ default or speed candidate.
                 return 1;
             }
         }
-        if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCoreV1)
+        if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCore)
         {
-            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCoreV1.");
+            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCore.");
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -1383,7 +1383,7 @@ default or speed candidate.
             if (trustRoots is null || trustRoots.Count == 0)
             {
                 WriteDiagnostics(error, [new CliDiagnostic(CliL3.TrustRootRequiredCode, "$",
-                    "QUIC-L3/1 requires --trust-root <file> with at least one PEM CA anchor.")]);
+                    "QUIC-L3 requires --trust-root <file> with at least one PEM CA anchor.")]);
                 error.WriteLine("run: rejected");
                 return 1;
             }
@@ -1619,20 +1619,20 @@ default or speed candidate.
     {
         null => "none",
         ClientCarrierKind.QuicStream => "HTTP/3 exit (cover)",
-        ClientCarrierKind.StreamCore => "StreamCoreV1",
-        ClientCarrierKind.TlsTcp => "T1/TLS-TCP",
+        ClientCarrierKind.StreamCore => "StreamCore",
+        ClientCarrierKind.TlsTcp => "TLS-TCP",
         ClientCarrierKind.FastTcpRaw => "FastTCP raw",
         _ => carrier.Value.ToString(),
     };
 
     private static string FormatConfiguredCarrier(ClientQuicStreamConfig? quicStream) => (quicStream ?? new ClientQuicStreamConfig()) switch
     {
-        { FastTcpRawOnlyEnabled: true } => "StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)",
-        { Profile: QuicStreamProfile.StreamCoreV1, FastTcpFallbackEnabled: true, FastTcpFallback: true } => "StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback (explicit three-tier)",
-        { Profile: QuicStreamProfile.StreamCoreV1, FastTcpFallbackEnabled: true } => "StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback",
-        null or { TcpFallbackEnabled: true } => "StreamCoreV1 + T1/TLS-TCP fallback (native UDP while StreamCore active)",
-        { Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1",
-        { Profile: QuicStreamProfile.TlsTcpV1 } => "T1/TLS-TCP",
+        { FastTcpRawOnlyEnabled: true } => "StreamCore over FastTCP raw packet carrier (explicit; no TLS-TCP fallback)",
+        { Profile: QuicStreamProfile.StreamCore, FastTcpFallbackEnabled: true, FastTcpFallback: true } => "StreamCore → FastTCP raw → TLS-TCP fallback (explicit three-tier)",
+        { Profile: QuicStreamProfile.StreamCore, FastTcpFallbackEnabled: true } => "StreamCore → FastTCP raw → TLS-TCP fallback",
+        null or { TcpFallbackEnabled: true } => "StreamCore + TLS-TCP fallback (native UDP while StreamCore active)",
+        { Profile: QuicStreamProfile.StreamCore } => "StreamCore",
+        { Profile: QuicStreamProfile.TlsTcp } => "TLS-TCP",
         _ => "HTTP/3 exit (cover)",
     };
 
@@ -1640,7 +1640,7 @@ default or speed candidate.
     {
         int routes = configured.Capture.Routes.Length;
         string capture = configured.Capture.Mode == L3ClientCaptureMode.Full ? "full" : "split";
-        output.WriteLine("carrier: QUIC-L3/1");
+        output.WriteLine("carrier: QUIC-L3");
         output.WriteLine(
             "l3: node=" + plan.NodeId + " port=" + plan.Port.ToString(CultureInfo.InvariantCulture) +
             " capture=" + capture + " routes=" + routes.ToString(CultureInfo.InvariantCulture) +
@@ -1699,14 +1699,14 @@ default or speed candidate.
             L3LeaseSnapshot? offered = host.Lease;
             if (offered is not { } lease)
             {
-                CliOutput.Error(error, CliL3.HostFailedCode, "$.l3", "The QUIC-L3/1 client host started without an accepted lease.");
+                CliOutput.Error(error, CliL3.HostFailedCode, "$.l3", "The QUIC-L3 client host started without an accepted lease.");
                 error.WriteLine("run: rejected");
                 error.Flush();
                 return 1;
             }
             string captureMode = hostOptions.Capture.Mode == CaptureMode.FullTunnel ? "full" : "split";
             int routeCount = hostOptions.Capture.IncludedRoutes?.Count ?? 0;
-            output.WriteLine("carrier: QUIC-L3/1");
+            output.WriteLine("carrier: QUIC-L3");
             output.WriteLine(
                 "l3: interface=" + host.InterfaceName +
                 " remote=" + hostOptions.RemoteEndPoint +
@@ -1728,7 +1728,7 @@ default or speed candidate.
                     // Completion stays completed: report the fault exactly once and wait only for explicit Ctrl+C.
                     // Re-awaiting host.Completion here would spin at 100% CPU and flood cli.l3_* diagnostics.
                     faulted = true;
-                    string detail = host.LastError ?? "The QUIC-L3/1 session closed unexpectedly; TUN and owned routes remain installed.";
+                    string detail = host.LastError ?? "The QUIC-L3 session closed unexpectedly; TUN and owned routes remain installed.";
                     CliOutput.Error(error, "cli." + (host.LastErrorCode ?? "l3_session_closed").Replace('.', '_'), "$", detail);
                     error.Flush();
                 }

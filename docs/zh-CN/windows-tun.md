@@ -7,14 +7,14 @@
 
 ## 它做什么
 
-`run --tun-adapter <name> --tun-state-dir <dir>` 把 CLI 附加到 Wintun 适配器。被接受的 IPv4 TCP 数据包由有界 TCP 栈终结，并通过与代理流相同的 `ClientHost` 策略和选中的已连接 StreamCoreV1/T1 客户端宿主出口派发。没有第二套策略引擎、直连回退或新载体。
+`run --tun-adapter <name> --tun-state-dir <dir>` 把 CLI 附加到 Wintun 适配器。被接受的 IPv4 TCP 数据包由有界 TCP 栈终结，并通过与代理流相同的 `ClientHost` 策略和选中的已连接 StreamCore/TLS-TCP 客户端宿主出口派发。没有第二套策略引擎、直连回退或新载体。
 
 ```text
 IPv4 TCP packet in Wintun
   → TunPipeline (IPv4 only; checksums checked; fragments/IPv6/protected destinations dropped)
   → TCP terminator
   → ClientHost policy evaluation + fresh exit health + selected exit
-  → selected ClientHost exit (StreamCoreV1 over UDP, or same-port T1 fallback)
+  → selected ClientHost exit (StreamCore over UDP, or same-port TLS-TCP fallback)
 ```
 
 TUN 数据路径**仅支持数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、分片、IPv6 与受保护目标会被丢弃或拒绝。回环代理仍在同一进程中运行：它可以承载 TCP 出口，并且仅当 StreamCore 是活跃载体时，可通过其回环 socket 上的 SOCKS5 UDP ASSOCIATE 承载原生 UDP。TUN 捕获本身不承载 UDP/DNS。
@@ -22,7 +22,7 @@ TUN 数据路径**仅支持数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、�
 ## 要求与用法
 
 1. **Windows**，并在可执行文件旁提供与进程架构匹配的官方 Wintun **0.14.1** `wintun.dll`（Windows x64 归档已包含），或用 `--tun-wintun-dll <file>` 指定另一份官方副本的绝对路径。应用不运行单独的安装器。
-2. 有效的客户端配置（默认 `quicStream.profile: streamCoreV1`、`tcpFallback: true`），包含 StreamCoreV1 节点、凭据、`run` 使用的信任根，以及 `tun` 配置段：
+2. 有效的客户端配置（默认 `quicStream.profile: streamCore`、`tcpFallback: true`），包含 StreamCore 节点、凭据、`run` 使用的信任根，以及 `tun` 配置段：
 
    ```json
    "tun": {
@@ -76,14 +76,14 @@ Windows x64 归档同时包含 Wintun 0.14.1（`wintun.dll`）与 WinDivert 2.2.
 
 - 宿主只为策略覆盖的目标承载数值 IPv4 TCP；不提供 DNS 代理、Fake-IP、UDP 中继、IPv6 捕获、防火墙/WFP 规则或系统代理管理。
 - 它不安装或签名驱动，不自提权，不注册 Windows 服务，也不后台运行；没有自动崩溃恢复。
-- 桌面端与 ServerHost 不暴露此 TUN 模式。需要 IPv4/IPv6 原始 IP 捕获与内核转发时，请改用独立的显式 [QUIC-L3/1 宿主](l3-host.md)模式；不要组合 `tun` 与 `l3`。
+- 桌面端与 ServerHost 不暴露此 TUN 模式。需要 IPv4/IPv6 原始 IP 捕获与内核转发时，请改用独立的显式 [QUIC-L3 宿主](l3-host.md)模式；不要组合 `tun` 与 `l3`。
 
 ## 相关页面
 
 - [客户端配置](client.md) 中的策略、节点与信任。
-- [协议与模式](protocols.md) 中的 StreamCoreV1 与 T1 回退。
+- [协议与模式](protocols.md) 中的 StreamCore 与 TLS-TCP 回退。
 - [安全与信任](security.md) 中的权限与信任边界。
-- [故障排查](troubleshooting.md#tun系统代理与调优) 中的 TUN 错误代码。
+- [故障排查](troubleshooting.md#tun系统代理系统-dns-与调优) 中的 TUN 错误代码。
 
 ---
 

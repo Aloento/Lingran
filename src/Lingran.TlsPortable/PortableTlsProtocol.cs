@@ -12,7 +12,7 @@ internal interface IPortableTlsProtocolHalfClose
 
 /// <summary>
 /// TLS 1.3 client protocol with independent read/write close_notify handling. BouncyCastle's stock
-/// TlsProtocol treats a received close_notify as closing both directions; StreamCoreV1 needs a genuine
+/// TlsProtocol treats a received close_notify as closing both directions; StreamCore needs a genuine
 /// half-close (EOF on read while writes continue) before completing the lower transport's write side.
 /// </summary>
 internal sealed class PortableTlsClientProtocol : TlsClientProtocol, IPortableTlsProtocolHalfClose

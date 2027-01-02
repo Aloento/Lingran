@@ -13,7 +13,7 @@ using Lingran.TunnelCore;
 namespace Lingran.TunnelCore.Tests;
 
 /// <summary>
-/// In-memory paired StreamCore datagram transport + TLS 1.3/TS1Q/REPORT handshake + TunnelCore shared-session smoke.
+/// In-memory paired StreamCore datagram transport + TLS 1.3/StreamCore admission/REPORT handshake + TunnelCore shared-session smoke.
 /// No sockets, no DNS, no external network; proves one long-lived StreamCore TLS session carries multiple TcpExit flows.
 /// </summary>
 public sealed class StreamCoreSharedSessionSmokeTests

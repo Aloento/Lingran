@@ -367,7 +367,7 @@ internal sealed class StreamCoreEngineLoopbackFactAttribute : FactAttribute
 
     public StreamCoreEngineLoopbackFactAttribute()
     {
-        // StreamCoreV1 Auto selects the certified portable TLS 1.3 backend on Windows 10, so this real
+        // StreamCore Auto selects the certified portable TLS 1.3 backend on Windows 10, so this real
         // UDP engine loopback runs on every supported platform. It is never silently skipped by OS build.
         if (string.Equals(Environment.GetEnvironmentVariable(EnableEnvironmentVariable), "0", StringComparison.Ordinal))
         {

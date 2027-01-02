@@ -26,8 +26,8 @@ public sealed class TlsTcpTuningTests
         using var client = new TcpClient(AddressFamily.InterNetwork);
         var values = new Dictionary<string, string?>
         {
-            ["LINGRAN_T1_TCP_SNDBUF"] = "1048576",
-            ["LINGRAN_T1_TCP_RCVBUF"] = "2097152",
+            ["LINGRAN_TLS_TCP_TCP_SNDBUF"] = "1048576",
+            ["LINGRAN_TLS_TCP_TCP_RCVBUF"] = "2097152",
         };
         TlsTcpSocketTuning.Apply(client, name => Env(values, name));
         // Linux doubles SO_SNDBUF/SO_RCVBUF in getsockopt; Windows reports the set value.
@@ -49,8 +49,8 @@ public sealed class TlsTcpTuningTests
         int receive = socket.ReceiveBufferSize;
         var values = new Dictionary<string, string?>
         {
-            ["LINGRAN_T1_TCP_SNDBUF"] = configured,
-            ["LINGRAN_T1_TCP_RCVBUF"] = configured,
+            ["LINGRAN_TLS_TCP_TCP_SNDBUF"] = configured,
+            ["LINGRAN_TLS_TCP_TCP_RCVBUF"] = configured,
         };
         TlsTcpSocketTuning.Apply(client, name => Env(values, name));
         Assert.Equal(send, socket.SendBufferSize);
@@ -65,8 +65,8 @@ public sealed class TlsTcpTuningTests
         {
             var values = new Dictionary<string, string?>
             {
-                ["LINGRAN_T1_TCP_SNDBUF"] = "524288",
-                ["LINGRAN_T1_TCP_RCVBUF"] = "786432",
+                ["LINGRAN_TLS_TCP_TCP_SNDBUF"] = "524288",
+                ["LINGRAN_TLS_TCP_TCP_RCVBUF"] = "786432",
             };
             TlsTcpSocketTuning.ApplyListener(listener, name => Env(values, name));
             Assert.InRange(listener.Server.SendBufferSize, 524288, 2 * 524288);
@@ -85,7 +85,7 @@ public sealed class TlsTcpTuningTests
         foreach (string algorithm in new[] { "bbr", "cubic", "not_a_real_algo", "bad value", "ABCDEFGHIJKLMNOP" })
         {
             using var client = new TcpClient(AddressFamily.InterNetwork);
-            var values = new Dictionary<string, string?> { ["LINGRAN_T1_TCP_CONGESTION"] = algorithm };
+            var values = new Dictionary<string, string?> { ["LINGRAN_TLS_TCP_TCP_CONGESTION"] = algorithm };
             TlsTcpSocketTuning.Apply(client, name => Env(values, name));
             Assert.NotNull(client.Client);
         }

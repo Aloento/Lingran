@@ -2,7 +2,7 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Lingran.TlsTcp;
 
-/// <summary>Stable value-free binding diagnostics for the explicit tlsTcpV1 client profile.</summary>
+/// <summary>Stable value-free binding diagnostics for the explicit tlsTcp client profile.</summary>
 public static class TlsTcpClientHostErrorCodes
 {
     public const string OptionsInvalid = "client_host.tls_tcp_options_invalid";
@@ -24,14 +24,14 @@ public static class TlsTcpClientHostErrorCodes
     public const string SecretCountMismatch = "client_host.tls_tcp_secret_count_mismatch";
 }
 
-/// <summary>Thrown when a plan, credential set or options cannot be bound to the explicit tlsTcpV1 carrier.</summary>
+/// <summary>Thrown when a plan, credential set or options cannot be bound to the explicit tlsTcp carrier.</summary>
 public sealed class TlsTcpClientHostBindingException : Exception
 {
     public TlsTcpClientHostBindingException(string code, string message) : base(message) => Code = code;
     public string Code { get; }
 }
 
-/// <summary>Client options for the explicit T1 carrier (real TCP + TLS 1.3 with TS1Q admission and flow mux).</summary>
+/// <summary>Client options for the explicit TLS-TCP carrier (real TCP + TLS 1.3 with StreamCore admission and flow mux).</summary>
 public sealed class TlsTcpClientOptions
 {
     /// <summary>Explicit caller-owned trust anchors. Required (non-empty); system roots are never implicitly trusted.</summary>
@@ -52,16 +52,16 @@ public sealed class TlsTcpClientOptions
     public void Validate()
     {
         if (TrustRoots is null || TrustRoots.Count == 0 || TrustRoots.Any(static root => root is null))
-            throw new ArgumentException("At least one caller-supplied trust root certificate is required for T1.", nameof(TrustRoots));
+            throw new ArgumentException("At least one caller-supplied trust root certificate is required for TLS-TCP.", nameof(TrustRoots));
         ValidateTimeout(ConnectTimeout, nameof(ConnectTimeout), TimeSpan.FromMinutes(5), allowZero: false);
         ValidateTimeout(HandshakeTimeout, nameof(HandshakeTimeout), TimeSpan.FromMinutes(5), allowZero: false);
         ValidateTimeout(AdmissionTimeout, nameof(AdmissionTimeout), TimeSpan.FromMinutes(5), allowZero: false);
         ValidateTimeout(FlowOpenTimeout, nameof(FlowOpenTimeout), TimeSpan.FromMinutes(10), allowZero: false);
         ValidateTimeout(IdleTimeout, nameof(IdleTimeout), TimeSpan.FromDays(1), allowZero: true);
         if (FlowReceiveWindowBytes is < 4096 or > TlsTcpProtocol.MaxFlowWindowBytes)
-            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The T1 flow receive window must be in 4096..33554432 bytes.");
+            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The TLS-TCP flow receive window must be in 4096..33554432 bytes.");
         if (MaxConcurrentFlows is < 1 or > 1024)
-            throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlows), "The T1 per-session flow limit must be in 1..1024.");
+            throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlows), "The TLS-TCP per-session flow limit must be in 1..1024.");
         if (TimeProvider is null) throw new ArgumentNullException(nameof(TimeProvider));
         if (StreamFactory is null) throw new ArgumentNullException(nameof(StreamFactory));
     }
@@ -69,6 +69,6 @@ public sealed class TlsTcpClientOptions
     private static void ValidateTimeout(TimeSpan value, string name, TimeSpan maximum, bool allowZero)
     {
         if (value < TimeSpan.Zero || (!allowZero && value == TimeSpan.Zero) || value > maximum)
-            throw new ArgumentOutOfRangeException(name, "The T1 timeout is outside the supported range.");
+            throw new ArgumentOutOfRangeException(name, "The TLS-TCP timeout is outside the supported range.");
     }
 }

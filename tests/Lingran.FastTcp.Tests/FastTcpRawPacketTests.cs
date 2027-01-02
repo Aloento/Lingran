@@ -74,7 +74,7 @@ public sealed class FastTcpRawPacketTests
     }
 
     [Fact]
-    public async Task RawCarrierAndListener_InMemoryDevice_BootstrapTokenTls13Ts1qEchoUsesRecordLook()
+    public async Task RawCarrierAndListener_InMemoryDevice_BootstrapTokenTls13AdmissionEchoUsesRecordLook()
     {
         using var pki = new FastTcpTestPki("localhost");
         var store = new InMemoryBearerTokenStore();

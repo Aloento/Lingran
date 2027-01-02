@@ -68,7 +68,7 @@ In an elevated PowerShell on Windows use `New-Item -ItemType Directory -Force C:
   },
   "cover": { "mode": "welcome", "welcome": { "brandName": "Example" } },
   "quicStream": {
-    "profile": "streamCoreV1",
+    "profile": "streamCore",
     "tcpFallback": true,
     "fastTcpRaw": {
       "port": 8444,
@@ -111,7 +111,7 @@ $env:LINGRAN_FASTTCP_ADMISSION_KEY = '<shared-admission-key>'
 .\server\Lingran.ServerHost.exe serve --config C:\ProgramData\Lingran\server.json --allow-external-certificate-files
 ```
 
-`token issue` creates the store directory if needed, prints the credential descriptor, and shows the plaintext token once; it cannot be recovered from the store later. Put the plaintext only in the client environment (or your secret manager), never in JSON. Generate the shared admission key once with `openssl rand -base64 32` and use the same value in both terminals; it is read only from the environment and never written to JSON. `--allow-external-certificate-files` is required for `manualPem` and `manualPfx`. Expected `check-config` lines include `check-config: accepted`, a `carrier:` line describing the StreamCore → FastTCP raw → TLS-TCP fallback chain, a cover listener line for `0.0.0.0:443`, the StreamCore configuration (`profile: streamCoreV1`, standard ALPN `h3`, TLS 1.3, fallback enabled) and, when raw can start, a `fasttcp-raw:` line with `port=8444 protocolProfile=lossy-wan` plus `fasttcp-bootstrap:` showing the raw target port. If the admission key, raw device or permission is unavailable, `check-config` prints a warning that the raw FastTCP listener was skipped and StreamCore/TLS-TCP remain available instead. A warning that a private certificate chain is untrusted is expected. `serve` prints `serve: listening ...`, the same carrier/raw status or skip warning, and stays in the foreground until Ctrl+C.
+`token issue` creates the store directory if needed, prints the credential descriptor, and shows the plaintext token once; it cannot be recovered from the store later. Put the plaintext only in the client environment (or your secret manager), never in JSON. Generate the shared admission key once with `openssl rand -base64 32` and use the same value in both terminals; it is read only from the environment and never written to JSON. `--allow-external-certificate-files` is required for `manualPem` and `manualPfx`. Expected `check-config` lines include `check-config: accepted`, a `carrier:` line describing the StreamCore → FastTCP raw → TLS-TCP fallback chain, a cover listener line for `0.0.0.0:443`, the StreamCore configuration (`profile: streamCore`, standard ALPN `h3`, TLS 1.3, fallback enabled) and, when raw can start, a `fasttcp-raw:` line with `port=8444 protocolProfile=lossy-wan` plus `fasttcp-bootstrap:` showing the raw target port. If the admission key, raw device or permission is unavailable, `check-config` prints a warning that the raw FastTCP listener was skipped and StreamCore/TLS-TCP remain available instead. A warning that a private certificate chain is untrusted is expected. `serve` prints `serve: listening ...`, the same carrier/raw status or skip warning, and stays in the foreground until Ctrl+C.
 
 > If `check-config` reports `config.path_not_absolute`, fix the three paths in `server.json`. If it reports `host.quic_stream_credential_store_unavailable`, issue the token first and make sure `tokenStoreDirectory` points at that same absolute store directory. For permission failures, recheck the certificate/key ACL or mode. See [Troubleshooting](troubleshooting.md).
 
@@ -123,7 +123,7 @@ Open a second terminal in the same archive folder:
 cp config/client.example.json client.json
 ```
 
-Edit `client.json`: replace `edge.example.com` in `nodes[0].endpoint` with your server hostname; keep port **8443** (the shared StreamCore UDP/TLS-TCP TCP port, not the cover TCP port 443). If you connect by IP, add `"serverName": "edge.example.com"` to the node. The template contains the explicit default chain: `streamCoreV1`, `tcpFallback: true`, `fastTcpFallback: true` and a `lossyWan` FastTCP raw block on port 8444 matching the server. Omitting `quicStream` derives the same three-tier defaults, including raw port 8444 from endpoint port 8443, cover URI from the endpoint authority, server/source addresses, and the `LINGRAN_FASTTCP_ADMISSION_KEY` key variable:
+Edit `client.json`: replace `edge.example.com` in `nodes[0].endpoint` with your server hostname; keep port **8443** (the shared StreamCore UDP/TLS-TCP TCP port, not the cover TCP port 443). If you connect by IP, add `"serverName": "edge.example.com"` to the node. The template contains the explicit default chain: `streamCore`, `tcpFallback: true`, `fastTcpFallback: true` and a `lossyWan` FastTCP raw block on port 8444 matching the server. Omitting `quicStream` derives the same three-tier defaults, including raw port 8444 from endpoint port 8443, cover URI from the endpoint authority, server/source addresses, and the `LINGRAN_FASTTCP_ADMISSION_KEY` key variable:
 
 ```json
 {
@@ -138,7 +138,7 @@ Edit `client.json`: replace `edge.example.com` in `nodes[0].endpoint` with your 
   "pools": [{ "id": "primary", "members": ["edge-a"], "selector": "failover" }],
   "policy": { "defaultPool": "primary" },
   "quicStream": {
-    "profile": "streamCoreV1",
+    "profile": "streamCore",
     "tcpFallback": true,
     "fastTcpFallback": true,
     "fastTcpRaw": {
@@ -178,7 +178,7 @@ Press Ctrl+C in each terminal. The client stops its listener and ServerHost stop
 
 ## Optional Desktop app
 
-Start `./desktop/Lingran.Desktop` (macOS/Linux) or `.\desktop\Lingran.Desktop.exe` (Windows) from a graphical session. Desktop uses the same default three-tier StreamCore → FastTCP raw → TLS-TCP fallback chain and reports when the raw tier is skipped; it also supports direct `tlsTcpV1` and explicit `http3Exit` (optionally `u2Look`). See [Protocols and modes](protocols.md).
+Start `./desktop/Lingran.Desktop` (macOS/Linux) or `.\desktop\Lingran.Desktop.exe` (Windows) from a graphical session. Desktop uses the same default three-tier StreamCore → FastTCP raw → TLS-TCP fallback chain and reports when the raw tier is skipped; it also supports direct `tlsTcp` and explicit `http3Exit` (optionally `u2Look`). See [Protocols and modes](protocols.md).
 
 ## Next steps
 

@@ -69,16 +69,16 @@ public sealed class SecretAndStoreTests
     public void Credential_FromToken_RejectsInvalidInput_WithoutEchoingSecret()
     {
         string token = TestData.Token(12);
-        Ts1FormatException badId = Assert.Throws<Ts1FormatException>(() => Ts1Credential.FromToken("Bad-Id", token));
+        LingranFormatException badId = Assert.Throws<LingranFormatException>(() => LingranCredential.FromToken("Bad-Id", token));
         Assert.Equal("invalid_id", badId.Code);
         Assert.DoesNotContain(token, badId.ToString());
 
         string invalidToken = token + "=";
-        Ts1FormatException badToken = Assert.Throws<Ts1FormatException>(() => Ts1Credential.FromToken("cred-main", invalidToken));
+        LingranFormatException badToken = Assert.Throws<LingranFormatException>(() => LingranCredential.FromToken("cred-main", invalidToken));
         Assert.Equal("invalid_token", badToken.Code);
         Assert.DoesNotContain(invalidToken, badToken.ToString());
 
-        Ts1FormatException badLabel = Assert.Throws<Ts1FormatException>(() => Ts1Credential.FromToken("cred-main", token, "label\nline"));
+        LingranFormatException badLabel = Assert.Throws<LingranFormatException>(() => LingranCredential.FromToken("cred-main", token, "label\nline"));
         Assert.Equal("invalid_text", badLabel.Code);
         Assert.DoesNotContain(token, badLabel.ToString());
     }

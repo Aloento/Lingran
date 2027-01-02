@@ -3,7 +3,7 @@ using Lingran.Exit;
 namespace Lingran.TunnelCore;
 
 /// <summary>
-/// Bounded options for a server engine that only accepts sessions already authenticated (TLS 1.3, ALPN and TS1Q)
+/// Bounded options for a server engine that only accepts sessions already authenticated (TLS 1.3, ALPN and StreamCore admission)
 /// by the StreamCore security layer. Exit authorization, connecting, relay buffers, limits and counters are shared
 /// with the raw-transport server path.
 /// </summary>

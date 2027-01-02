@@ -3,10 +3,10 @@ using Lingran.L3.Quic;
 namespace Lingran.L3.Hosts;
 
 /// <summary>
-/// Owns one platform L3 gateway lifecycle: apply the kernel backend first, then start the QUIC-L3/1 server on the
+/// Owns one platform L3 gateway lifecycle: apply the kernel backend first, then start the QUIC-L3 server on the
 /// backend's TUN. Shutdown disposes the server (closing sessions and running lease cleanup) before rolling back
 /// kernel state. Listener startup failure rolls back the backend; a rollback failure faults closed with the journal
-/// retained for recovery on the next start. A post-start backend fault closes the QUIC-L3/1 server/listener.
+/// retained for recovery on the next start. A post-start backend fault closes the QUIC-L3 server/listener.
 /// </summary>
 public sealed class L3GatewayHost : IAsyncDisposable
 {
@@ -35,7 +35,7 @@ public sealed class L3GatewayHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Starts an already selected platform backend and composes the real QUIC-L3/1 server on it. The host owns the
+    /// Starts an already selected platform backend and composes the real QUIC-L3 server on it. The host owns the
     /// backend after this call; startup failure rolls the backend back and disposes it.
     /// </summary>
     public static async Task<L3GatewayHost> StartAsync(IL3GatewayBackend backend, L3QuicServerOptions serverOptions, CancellationToken cancellationToken = default)

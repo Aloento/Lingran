@@ -6,12 +6,12 @@ namespace Lingran.StreamCore.Security.Tests;
 public sealed class StreamCoreTlsAdmissionTests
 {
     private static readonly string CanonicalToken = new('A', 43);
-    private static readonly byte[] HeaderPrefix = [0x54, 0x53, 0x31, 0x51, 0x01, 0x00];
+    private static readonly byte[] HeaderPrefix = [0x4C, 0x52, 0x41, 0x51, 0x01, 0x00];
 
     [Fact]
-    public void Constants_match_existing_TS1Q_wire_format()
+    public void Constants_match_admission_wire_format()
     {
-        Assert.Equal("TS1Q", Encoding.ASCII.GetString(StreamCoreTlsAdmission.Magic));
+        Assert.Equal("LRAQ", Encoding.ASCII.GetString(StreamCoreTlsAdmission.Magic));
         Assert.Equal(1, StreamCoreTlsAdmission.Version);
         Assert.Equal(0, StreamCoreTlsAdmission.Reserved);
         Assert.Equal(8, StreamCoreTlsAdmission.HeaderSize);
@@ -98,7 +98,7 @@ public sealed class StreamCoreTlsAdmissionTests
     public async Task Missing_token_frame_fails_closed_without_calling_the_authenticator()
     {
         (InMemoryTlsCarrier client, InMemoryTlsCarrier server) = TlsTestPair.Create();
-        byte[] missing = [0x54, 0x53, 0x31, 0x51, 0x01, 0x00, 0x00, 0x00];
+        byte[] missing = [0x4C, 0x52, 0x41, 0x51, 0x01, 0x00, 0x00, 0x00];
         await client.Stream.WriteAsync(missing);
         await client.CompleteWritingAsync();
         int calls = 0;
@@ -117,7 +117,7 @@ public sealed class StreamCoreTlsAdmissionTests
     public async Task Oversized_token_length_is_rejected_before_reading_body_or_calling_authenticator()
     {
         (InMemoryTlsCarrier client, InMemoryTlsCarrier server) = TlsTestPair.Create();
-        byte[] oversizedHeader = [0x54, 0x53, 0x31, 0x51, 0x01, 0x00, 0x00, 0x2C]; // 44 > 43
+        byte[] oversizedHeader = [0x4C, 0x52, 0x41, 0x51, 0x01, 0x00, 0x00, 0x2C]; // 44 > 43
         await client.Stream.WriteAsync(oversizedHeader);
         int calls = 0;
         StreamCoreTlsException error = await Assert.ThrowsAsync<StreamCoreTlsException>(() =>
@@ -135,7 +135,7 @@ public sealed class StreamCoreTlsAdmissionTests
     public async Task Truncated_header_and_body_fail_closed()
     {
         (InMemoryTlsCarrier client, InMemoryTlsCarrier server) = TlsTestPair.Create();
-        await client.Stream.WriteAsync(new byte[] { 0x54, 0x53, 0x31 });
+        await client.Stream.WriteAsync(new byte[] { 0x4C, 0x52, 0x41 });
         await client.CompleteWritingAsync();
         StreamCoreTlsException headerError = await Assert.ThrowsAsync<StreamCoreTlsException>(() =>
             StreamCoreTlsAdmission.ReadRequestAsync(server.Stream).AsTask());
@@ -159,9 +159,9 @@ public sealed class StreamCoreTlsAdmissionTests
     {
         byte[][] invalidFrames =
         [
-            [0x42, 0x53, 0x31, 0x51, 0x01, 0x00, 0x00, 0x01, (byte)'A'],
-            [0x54, 0x53, 0x31, 0x51, 0x02, 0x00, 0x00, 0x01, (byte)'A'],
-            [0x54, 0x53, 0x31, 0x51, 0x01, 0x01, 0x00, 0x01, (byte)'A'],
+            [0x42, 0x52, 0x41, 0x51, 0x01, 0x00, 0x00, 0x01, (byte)'A'],
+            [0x4C, 0x52, 0x41, 0x51, 0x02, 0x00, 0x00, 0x01, (byte)'A'],
+            [0x4C, 0x52, 0x41, 0x51, 0x01, 0x01, 0x00, 0x01, (byte)'A'],
             BuildTokenFrame(new string('A', 42) + "="),
             BuildTokenFrame(new string('A', 42) + "+"),
             BuildTokenFrame(new string('A', 42) + "B"),

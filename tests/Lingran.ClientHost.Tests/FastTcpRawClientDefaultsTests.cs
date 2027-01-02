@@ -38,8 +38,9 @@ public sealed class FastTcpRawClientDefaultsTests
         {
             Directory.CreateDirectory(Path.Combine(root, "WinDivert"));
             File.WriteAllBytes(Path.Combine(root, "WinDivert", "WinDivert.dll"), []);
+            File.WriteAllBytes(Path.Combine(root, "WinDivert", "WinDivert64.sys"), []);
             var resolution = await FastTcpRawClientDefaults.ResolveAsync(
-                Plan("https://127.0.0.1:8443/ts1"),
+                Plan("https://127.0.0.1:8443/stream"),
                 new ClientFastTcpRawConfig(),
                 environment: Env((ConfigDefaults.FastTcpRawAdmissionKeyEnvironment, Convert.ToBase64String(AdmissionKey))),
                 platform: FastTcpRawPlatform.Windows,
@@ -54,8 +55,8 @@ public sealed class FastTcpRawClientDefaultsTests
             Assert.Equal(new Uri("https://127.0.0.1:8443/"), config.CoverBaseUri);
             Assert.Equal("127.0.0.1", config.ServerAddress);
             Assert.Equal("127.0.0.1", config.LocalAddress);
-            Assert.Equal(Path.Combine(root, "WinDivert"), config.WinDivertDllPath);
-            Assert.Equal("tcp and (tcp.SrcPort == 8444 or tcp.DstPort == 8444)", config.WinDivertFilter);
+            Assert.Equal(Path.Combine(root, "windivert"), config.WinDivertDllPath);
+            Assert.Equal(FastTcpRawWinDivertFilter.BuildClient(IPAddress.Loopback, IPAddress.Loopback, 8444), config.WinDivertFilter);
             Assert.Equal(FastTcpRawProtocolProfile.LossyWan, config.ProtocolProfile);
             Assert.Equal(ConfigDefaults.FastTcpRawAdmissionKeyEnvironment, config.AdmissionKeyEnv);
         }
@@ -82,7 +83,7 @@ public sealed class FastTcpRawClientDefaultsTests
                 ValidateOfficialWinDivertSupply = false,
             };
             var resolution = await FastTcpRawClientDefaults.ResolveAsync(
-                Plan("https://127.0.0.1:8443/ts1"), configured,
+                Plan("https://127.0.0.1:8443/stream"), configured,
                 environment: Env(("EDGE_RAW_KEY", Convert.ToHexString(AdmissionKey))),
                 platform: FastTcpRawPlatform.Linux,
                 sysClassNetRoot: root);
@@ -110,19 +111,19 @@ public sealed class FastTcpRawClientDefaultsTests
     {
         var env = Env((ConfigDefaults.FastTcpRawAdmissionKeyEnvironment, Convert.ToBase64String(AdmissionKey)));
         var rawOnly = await FastTcpRawClientDefaults.ResolveAsync(
-            Plan("https://127.0.0.1:8443/ts1"), new ClientFastTcpRawConfig { LinuxTunInterface = "tun9" },
+            Plan("https://127.0.0.1:8443/stream"), new ClientFastTcpRawConfig { LinuxTunInterface = "tun9" },
             rawOnlyMode: true, environment: env, platform: FastTcpRawPlatform.Linux);
         Assert.True(rawOnly.IsAvailable);
         Assert.Equal(8443, rawOnly.Config!.ServerPort);
 
         var derived = await FastTcpRawClientDefaults.ResolveAsync(
-            Plan("https://127.0.0.1:65534/ts1"), new ClientFastTcpRawConfig { LinuxTunInterface = "tun9" },
+            Plan("https://127.0.0.1:65534/stream"), new ClientFastTcpRawConfig { LinuxTunInterface = "tun9" },
             environment: env, platform: FastTcpRawPlatform.Linux);
         Assert.True(derived.IsAvailable);
         Assert.Equal(65535, derived.Config!.ServerPort);
 
         var overflow = await FastTcpRawClientDefaults.ResolveAsync(
-            Plan("https://127.0.0.1:65535/ts1"), new ClientFastTcpRawConfig { LinuxTunInterface = "tun9" },
+            Plan("https://127.0.0.1:65535/stream"), new ClientFastTcpRawConfig { LinuxTunInterface = "tun9" },
             environment: env, platform: FastTcpRawPlatform.Linux);
         Assert.False(overflow.IsAvailable);
         Assert.Null(overflow.Config);
@@ -138,7 +139,7 @@ public sealed class FastTcpRawClientDefaultsTests
         try
         {
             var missingKey = await FastTcpRawClientDefaults.ResolveAsync(
-                Plan("https://127.0.0.1:8443/ts1"), new ClientFastTcpRawConfig(),
+                Plan("https://127.0.0.1:8443/stream"), new ClientFastTcpRawConfig(),
                 environment: Env(), platform: FastTcpRawPlatform.Windows, winDivertSearchRoots: [root]);
             Assert.False(missingKey.IsAvailable);
             Assert.Null(missingKey.Config);
@@ -148,27 +149,27 @@ public sealed class FastTcpRawClientDefaultsTests
             Assert.Contains("StreamCore/TLS-TCP", missingKey.SkipReason, StringComparison.Ordinal);
 
             var shortKey = await FastTcpRawClientDefaults.ResolveAsync(
-                Plan("https://127.0.0.1:8443/ts1"), new ClientFastTcpRawConfig(),
+                Plan("https://127.0.0.1:8443/stream"), new ClientFastTcpRawConfig(),
                 environment: Env((ConfigDefaults.FastTcpRawAdmissionKeyEnvironment, "short")),
                 platform: FastTcpRawPlatform.Windows, winDivertSearchRoots: [root]);
             Assert.Equal("fasttcp.raw.client.admission_key_invalid", shortKey.SkipCode);
 
             var env = Env((ConfigDefaults.FastTcpRawAdmissionKeyEnvironment, Convert.ToBase64String(AdmissionKey)));
             var noTun = await FastTcpRawClientDefaults.ResolveAsync(
-                Plan("https://127.0.0.1:8443/ts1"), new ClientFastTcpRawConfig(),
+                Plan("https://127.0.0.1:8443/stream"), new ClientFastTcpRawConfig(),
                 environment: env, platform: FastTcpRawPlatform.Linux, sysClassNetRoot: root);
             Assert.Equal("fasttcp.raw.client.device_invalid", noTun.SkipCode);
             Assert.Contains("linuxTunInterface", noTun.SkipReason, StringComparison.Ordinal);
             Assert.Contains("StreamCore/TLS-TCP", noTun.SkipReason, StringComparison.Ordinal);
 
             var noWinDivert = await FastTcpRawClientDefaults.ResolveAsync(
-                Plan("https://127.0.0.1:8443/ts1"), new ClientFastTcpRawConfig(),
+                Plan("https://127.0.0.1:8443/stream"), new ClientFastTcpRawConfig(),
                 environment: env, platform: FastTcpRawPlatform.Windows, winDivertSearchRoots: [root]);
             Assert.Equal("fasttcp.raw.client.device_invalid", noWinDivert.SkipCode);
             Assert.Contains("WinDivert", noWinDivert.SkipReason, StringComparison.Ordinal);
 
             var unsupported = await FastTcpRawClientDefaults.ResolveAsync(
-                Plan("https://127.0.0.1:8443/ts1"), new ClientFastTcpRawConfig(),
+                Plan("https://127.0.0.1:8443/stream"), new ClientFastTcpRawConfig(),
                 environment: env, platform: FastTcpRawPlatform.Unsupported);
             Assert.Equal("fasttcp.raw.client.device_invalid", unsupported.SkipCode);
             Assert.Contains("Linux TUN and Windows WinDivert", unsupported.SkipReason, StringComparison.Ordinal);
@@ -190,14 +191,14 @@ public sealed class FastTcpRawClientDefaultsTests
             var env = Env((ConfigDefaults.FastTcpRawAdmissionKeyEnvironment, Convert.ToBase64String(AdmissionKey)));
 
             var resolved = await FastTcpRawClientDefaults.ResolveAsync(
-                Plan("https://127.0.0.1:8443/ts1"), new ClientFastTcpRawConfig(),
+                Plan("https://127.0.0.1:8443/stream"), new ClientFastTcpRawConfig(),
                 environment: env, platform: FastTcpRawPlatform.Linux, sysClassNetRoot: root);
             Assert.True(resolved.IsAvailable);
             Assert.Equal("tun0", resolved.Config!.LinuxTunInterface);
             Assert.Null(resolved.Config.WinDivertFilter);
 
             var multiple = await FastTcpRawClientDefaults.ResolveAsync(
-                Plan("https://127.0.0.1:8443/ts1", "https://127.0.0.1:9443/ts1"), new ClientFastTcpRawConfig(),
+                Plan("https://127.0.0.1:8443/stream", "https://127.0.0.1:9443/stream"), new ClientFastTcpRawConfig(),
                 environment: env, platform: FastTcpRawPlatform.Linux, sysClassNetRoot: root);
             Assert.False(multiple.IsAvailable);
             Assert.Equal("fasttcp.raw.client.single_node_required", multiple.SkipCode);

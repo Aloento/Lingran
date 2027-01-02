@@ -20,7 +20,7 @@ public sealed class MsQuicReceiveWindowUnitTests
         RemoteEndPoint = new IPEndPoint(IPAddress.Loopback, 4433),
         ClientAuthenticationOptions = new SslClientAuthenticationOptions
         {
-            ApplicationProtocols = [new SslApplicationProtocol("ts1")],
+            ApplicationProtocols = [new SslApplicationProtocol("lingran")],
         },
     };
 

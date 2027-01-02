@@ -42,11 +42,11 @@ lingran help
 
 ### run
 
-组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认单节点 `streamCoreV1` 组合三级链：基于 UDP 的 StreamCore → FastTCP raw（`lossyWan`，端口 `quicStream.port + 1`）→ 同端口 TLS-TCP 回退。FastTCP raw 读取共享的 `LINGRAN_FASTTCP_ADMISSION_KEY`，并自动检测已有 Linux TUN 接口或 Windows WinDivert 供应；如果密钥、设备或权限不可用，客户端打印 `cli.fasttcp_raw_skipped` 警告并继续使用 StreamCore → TLS-TCP。`fastTcpFallback: false` 跳过 raw 层；遗留 raw-only 模式（raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback`）失败关闭。`tlsTcpV1` 直接选择 TLS-TCP；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。仅当 StreamCore 活跃时，SOCKS5 UDP ASSOCIATE 使用原生 StreamCore 数据报承载（TLS-TCP、FastTCP raw 与 HTTP/3 对 UDP 失败关闭，切换走会关闭已有 UDP 关联）。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
+组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认单节点 `streamCore` 组合三级链：基于 UDP 的 StreamCore → FastTCP raw（`lossyWan`，端口 `quicStream.port + 1`）→ 同端口 TLS-TCP 回退。FastTCP raw 读取共享的 `LINGRAN_FASTTCP_ADMISSION_KEY`，并自动检测已有 Linux TUN 接口或 Windows WinDivert 供应；如果密钥、设备或权限不可用，客户端打印 `cli.fasttcp_raw_skipped` 警告并继续使用 StreamCore → TLS-TCP。`fastTcpFallback: false` 跳过 raw 层；遗留 raw-only 模式（raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback`）失败关闭。`tlsTcp` 直接选择 TLS-TCP；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。仅当 StreamCore 活跃时，SOCKS5 UDP ASSOCIATE 使用原生 StreamCore 数据报承载（TLS-TCP、FastTCP raw 与 HTTP/3 对 UDP 失败关闭，切换走会关闭已有 UDP 关联）。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
 
-StreamCoreV1 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate`）、`--streamcore-rate-mbps <n>`（仅配合 `brutal`，`0 < n <= 100000`）与 `--streamcore-udp-offload`（Linux GSO/GRO，默认关闭；不支持的内核回退到托管路径）。在非 Linux 或非 StreamCoreV1 profile 上请求 `--streamcore-udp-offload` 会被拒绝。`--tls12-compatibility` 是 ServerHost 选项，对 QUIC 会被拒绝。
+StreamCore 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate`）、`--streamcore-rate-mbps <n>`（仅配合 `brutal`，`0 < n <= 100000`）与 `--streamcore-udp-offload`（Linux GSO/GRO，默认关闭；不支持的内核回退到托管路径）。在非 Linux 或非 StreamCore profile 上请求 `--streamcore-udp-offload` 会被拒绝。`--tls12-compatibility` 是 ServerHost 选项，对 QUIC 会被拒绝。
 
-FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps 初始 pacing 与自适应弱网调优）；显式 `protocolProfile: default` 选择原始调优。Linux 上 TLS-TCP 可用时优先原生 OpenSSL 3 并请求 kTLS，否则使用平台 TLS；`LINGRAN_T1_TLS_BACKEND=portable|platform|openssl|auto` 可覆盖后端，`LINGRAN_T1_KTLS=0` 关闭 kTLS。TLS-TCP 多载体自动调优默认启用，但仅在存在有效的正数 `LINGRAN_T1_INITIAL_PROBE_MBPS` 探测值时选择高带宽配置（>=300 Mbps：4 个载体、固定 24 MiB 窗口、最多 8 条流；更低的值：1 个自适应载体；缺失/无效：单载体手动默认值）。`LINGRAN_T1_AUTO_HB=0` 禁用自动策略，`LINGRAN_T1_CARRIERS` 显式设置载体数量。
+FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps 初始 pacing 与自适应弱网调优）；显式 `protocolProfile: default` 选择原始调优。Linux 上 TLS-TCP 可用时优先原生 OpenSSL 3 并请求 kTLS，否则使用平台 TLS；`LINGRAN_TLS_TCP_TLS_BACKEND=portable|platform|openssl|auto` 可覆盖后端，`LINGRAN_TLS_TCP_KTLS=0` 关闭 kTLS。TLS-TCP 多载体自动调优默认启用，但仅在存在有效的正数 `LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS` 探测值时选择高带宽配置（>=300 Mbps：4 个载体、固定 24 MiB 窗口、最多 8 条流；更低的值：1 个自适应载体；缺失/无效：单载体手动默认值）。`LINGRAN_TLS_TCP_AUTO_HB=0` 禁用自动策略，`LINGRAN_TLS_TCP_CARRIERS` 显式设置载体数量。
 
 ### system-proxy-restore 与 system-proxy-recover
 
@@ -81,9 +81,9 @@ FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps �
 | `--system-dns-interface <name>` | Windows 目标网卡；省略时选择活动的 IPv4 默认路由网卡。可与 `--system-dns` 及两个维护命令一起使用。 |
 | `--system-dns-service <name>` | macOS `networksetup` 服务名；在 macOS 上必需。可与 `--system-dns` 及两个维护命令一起使用。 |
 | `--rule-set-store <dir>` | 使用已初始化本地更新存储的活动 bundle 替代内嵌规则集。在 `tun` 或 `l3` 下被拒绝。 |
-| `--streamcore-rate-control <mode>` | `streamCoreV1` 流的 `fate`（默认）、`brutal` 或 `bbr`。 |
+| `--streamcore-rate-control <mode>` | `streamCore` 流的 `fate`（默认）、`brutal` 或 `bbr`。 |
 | `--streamcore-rate-mbps <n>` | 仅 `brutal` 的固定发送速率；`0 < n <= 100000`。 |
-| `--streamcore-udp-offload` | 显式启用自有 StreamCoreV1 UDP socket 上的 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`。默认关闭。 |
+| `--streamcore-udp-offload` | 显式启用自有 StreamCore UDP socket 上的 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`。默认关闭。 |
 | `--system-proxy-consent <os>` | `windows`、`linux-gnome` 或 `macos`；托管系统代理变更的逐次显式同意。 |
 | `--system-proxy-app-data <dir>` | 已存在的绝对非重解析目录，用于系统代理日志。 |
 | `--system-proxy-service <name>` | macOS `networksetup` 服务名；只与 `macos` 同意一起有效。 |
@@ -94,7 +94,7 @@ FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps �
 | `--tun-state-dir <dir>` | 绝对、非重解析目录，用于独占 TUN 宿主锁与持久路由日志。 |
 | `--tun-create` | 使用官方 Wintun 驱动创建 Wintun 适配器；只与 `--tun-adapter` 一起有效。 |
 | `--tun-wintun-dll <file>` | 官方 `wintun.dll` 的绝对路径；省略时只加载可执行文件旁的 DLL。 |
-| `--l3` | 为带 `l3` 段的配置显式启用 QUIC-L3/1 原始 IP TUN 宿主。需要 `--l3-state-dir` 与 `--trust-root`；拒绝 `--tun-*`、`tun`、`systemProxy.enabled`、自定义 DNS 与 `--rule-set-store`。 |
+| `--l3` | 为带 `l3` 段的配置显式启用 QUIC-L3 原始 IP TUN 宿主。需要 `--l3-state-dir` 与 `--trust-root`；拒绝 `--tun-*`、`tun`、`systemProxy.enabled`、自定义 DNS 与 `--rule-set-store`。 |
 | `--l3-state-dir <dir>` | 绝对、非重解析状态目录，用于独占 L3 TUN 锁与路由事务日志。 |
 | `-h`, `--help` | 打印帮助并退出 0。 |
 
@@ -128,9 +128,9 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--secret-file-root <dir>` | `kind: file` 的 `SecretReference` 的根目录。 |
 | `--tls12-compatibility` | 为旧版/测试启用 TLS 1.2；文档包含 `quicStream` 或 `l3` 时被拒绝。 |
 | `--ephemeral-ports-for-testing` | 把公开监听器绑定到未使用的测试端口（仅测试）。 |
-| `--streamcore-rate-control <mode>` | `fate`（默认）、`brutal` 或 `bbr`；显式 StreamCoreV1 节奏/拥塞策略。 |
+| `--streamcore-rate-control <mode>` | `fate`（默认）、`brutal` 或 `bbr`；显式 StreamCore 节奏/拥塞策略。 |
 | `--streamcore-rate-mbps <n>` | `brutal` 的固定发送速率（Mbps）；`0 < n <= 100000`。 |
-| `--streamcore-udp-offload` | 在共享 StreamCoreV1 监听器上显式启用 Linux GSO/GRO（默认关闭）。 |
+| `--streamcore-udp-offload` | 在共享 StreamCore 监听器上显式启用 Linux GSO/GRO（默认关闭）。 |
 | `--fasttcp-bootstrap-port <port>` | 可选显式 bootstrap 目标端口；raw FastTCP 省略时自动挂载。 |
 | `--fasttcp-bootstrap-key-env <name>` | 可选 bootstrap HMAC 密钥环境变量（base64/base64url/hex，至少 32 字节）。 |
 | `--fasttcp-bootstrap-token-store <dir>` | 与 `token` 共享的持久 bearer 令牌目录（可选；显式模式默认内存）。 |

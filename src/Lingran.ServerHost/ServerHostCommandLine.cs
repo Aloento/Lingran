@@ -34,9 +34,9 @@ public static class ServerHostCommandLine
         "  --secret-file-root <directory>      Root directory for SecretReference kind=file\n" +
         "  --tls12-compatibility               Enable TLS 1.2 for legacy/test use (not anti-detection eligible)\n" +
         "  --ephemeral-ports-for-testing       Bind public listeners to unused test ports (testing only)\n" +
-        "  --streamcore-rate-control <fate|brutal|bbr>  Explicit StreamCoreV1 rate-control strategy (default fate)\n" +
-        "  --streamcore-rate-mbps <n>          Fixed StreamCoreV1 send rate in Mbps for brutal mode, 0 < n <= 100000\n" +
-        "  --streamcore-udp-offload            Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO on the shared StreamCoreV1 listener\n" +
+        "  --streamcore-rate-control <fate|brutal|bbr>  Explicit StreamCore rate-control strategy (default fate)\n" +
+        "  --streamcore-rate-mbps <n>          Fixed StreamCore send rate in Mbps for brutal mode, 0 < n <= 100000\n" +
+        "  --streamcore-udp-offload            Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO on the shared StreamCore listener\n" +
         "  --fasttcp-bootstrap-port <port>      Optional explicit bootstrap target port; raw FastTCP auto-mounts it when omitted\n" +
         "  --fasttcp-bootstrap-key-env <name>   Optional bootstrap HMAC key env (base64/base64url/hex, >=32 bytes); raw uses an ephemeral key when omitted\n" +
         "  --fasttcp-bootstrap-token-store <dir> Durable Bearer token directory shared with the token command (optional; explicit mode defaults to in-memory)\n" +
@@ -55,24 +55,24 @@ public static class ServerHostCommandLine
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
-        "When the server document contains quicStream, serve and check-config use the default StreamCoreV1\n" +
+        "When the server document contains quicStream, serve and check-config use the default StreamCore\n" +
         "carrier: StreamCore+TLS 1.3 sessions over a shared UDP listener: one session per proxied TCP flow\n" +
-        "and one authenticated TLS 1.3 + TS1Q control session per native UDP association (ALPN\n" +
-        "h3, TS1Q inside TLS). TCP exits use the existing TcpExit allow-list and connector; UDP\n" +
-        "associations carry unordered, authenticated native datagrams directly on the shared listener and the\n" +
-        "exit UDP socket is governed by the same numeric allow-list (no exit DNS, no UDP over TCP, no DATAGRAM\n" +
-        "or QUIC FEC). By default the server also listens for T1/TLS-TCP on the same bind IP literal and numeric\n" +
-        "TCP port, sharing the certificate, bearer store, allow-list and limits; set quicStream.tcpFallback=false\n" +
-        "for UDP-only StreamCore. quicStream.profile=tlsTcpV1 selects T1-only: real TCP with TLS 1.3 (ALPN\n" +
-        "h2), TS1Q admission inside TLS and a length-framed credit-windowed mux of TCP exit flows\n" +
-        "(T1 is TCP-only and UDP ASSOCIATE fails closed on the fallback path). quicStream.profile=http3Exit is\n" +
-        "the explicit\n" +
+        "and one authenticated TLS 1.3 + StreamCore admission control session per native UDP association\n" +
+        "(ALPN h3, StreamCore admission inside TLS). TCP exits use the existing TcpExit allow-list and\n" +
+        "connector; UDP associations carry unordered, authenticated native datagrams directly on the shared\n" +
+        "listener and the exit UDP socket is governed by the same numeric allow-list (no exit DNS, no UDP\n" +
+        "over TCP, no DATAGRAM or QUIC FEC). By default the server also listens for TLS-TCP on the same bind IP\n" +
+        "literal and numeric TCP port, sharing the certificate, bearer store, allow-list and limits; set\n" +
+        "quicStream.tcpFallback=false for UDP-only StreamCore. quicStream.profile=tlsTcp selects TLS-TCP-only:\n" +
+        "real TCP with TLS 1.3 (ALPN h2), StreamCore admission inside TLS and a length-framed credit-windowed\n" +
+        "mux of TCP exit flows (TLS-TCP is TCP-only and UDP ASSOCIATE fails closed on the fallback path).\n" +
+        "quicStream.profile=http3Exit is the explicit\n" +
         "opt-in HTTP/3 cover/anti-detection profile and is never the default data plane.\n" +
         "When it contains l3, they validate and use the explicit QUIC-L3 kernel gateway listener\n" +
         "(ALPN h3) beside the cover host on Linux, macOS 14+ or Windows (with l3.winDivertDllDirectory\n" +
         "pointing at a directory containing the pinned WinDivert 2.2.2 files, or using the bundled files in\n" +
         "the Windows server directory); unsupported platforms and missing supply fail closed.\n" +
-        "When quicStream.profile=streamCoreV1, the raw FastTCP listener is enabled by default beside StreamCore on\n" +
+        "When quicStream.profile=streamCore, the raw FastTCP listener is enabled by default beside StreamCore on\n" +
         "quicStream.port + 1 with the lossy-wan profile; its admission key is read from LINGRAN_FASTTCP_ADMISSION_KEY\n" +
         "(or fastTcpRaw.admissionKeyEnv). When the key, TUN interface or WinDivert supply is unavailable, only the\n" +
         "raw listener is skipped with a warning and StreamCore/TLS-TCP stay available; set\n" +
@@ -362,7 +362,7 @@ public static class ServerHostCommandLine
 
         if (configuration.QuicStream is not null)
         {
-            if (configuration.QuicStream.Profile == QuicStreamProfile.TlsTcpV1)
+            if (configuration.QuicStream.Profile == QuicStreamProfile.TlsTcp)
             {
                 TlsTcpConfiguredSettings tlsTcp = await TlsTcpServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
                 if (!tlsTcp.Succeeded)
@@ -373,7 +373,7 @@ public static class ServerHostCommandLine
                     return 1;
                 }
             }
-            else if (configuration.QuicStream.Profile == QuicStreamProfile.StreamCoreV1)
+            else if (configuration.QuicStream.Profile == QuicStreamProfile.StreamCore)
             {
                 StreamCoreConfiguredSettings streamCore = await StreamCoreServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
                 if (!streamCore.Succeeded)
@@ -431,9 +431,9 @@ public static class ServerHostCommandLine
 
     private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured, ServerHostOptions options)
     {
-        if (configured.Profile == QuicStreamProfile.TlsTcpV1)
+        if (configured.Profile == QuicStreamProfile.TlsTcp)
         {
-            output.WriteLine("profile: tlsTcpV1");
+            output.WriteLine("profile: tlsTcp");
             output.WriteLine("carrier: " + TlsTcpServerConfiguration.CarrierName);
             output.WriteLine("tls-tcp: bind=" + SingleLine(configured.Bind) +
                 " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
@@ -447,9 +447,9 @@ public static class ServerHostCommandLine
                 " udpExit=none");
             return;
         }
-        if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+        if (configured.Profile == QuicStreamProfile.StreamCore)
         {
-            output.WriteLine("profile: streamCoreV1");
+            output.WriteLine("profile: streamCore");
             output.WriteLine("carrier: " + StreamCoreServerConfiguration.CarrierName);
             output.WriteLine("streamcore: bind=" + SingleLine(configured.Bind) +
                 " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
@@ -509,9 +509,9 @@ public static class ServerHostCommandLine
     {
         if (configuration.QuicStream is not null)
         {
-            if (configuration.QuicStream.Profile == QuicStreamProfile.TlsTcpV1)
+            if (configuration.QuicStream.Profile == QuicStreamProfile.TlsTcp)
                 return await RunServeTlsTcpAsync(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
-            if (configuration.QuicStream.Profile == QuicStreamProfile.StreamCoreV1)
+            if (configuration.QuicStream.Profile == QuicStreamProfile.StreamCore)
                 return await RunServeStreamCoreAsync(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
             return await RunServeThinAsync(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
         }
@@ -710,7 +710,7 @@ public static class ServerHostCommandLine
         catch (ArgumentException exception)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
-                "The StreamCoreV1 listener options were rejected; no listener was started. " + SingleLine(exception.Message))]);
+                "The StreamCore listener options were rejected; no listener was started. " + SingleLine(exception.Message))]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -718,7 +718,7 @@ public static class ServerHostCommandLine
         catch (InvalidOperationException)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamStartFailed, "$",
-                "The StreamCoreV1 server host could not be composed; no thin listener was started.")]);
+                "The StreamCore server host could not be composed; no thin listener was started.")]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -726,7 +726,7 @@ public static class ServerHostCommandLine
         catch (System.Net.Sockets.SocketException)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamStartFailed, "$.quicStream",
-                "The StreamCoreV1 shared UDP listener could not be bound; no thin listener was started.")]);
+                "The StreamCore shared UDP listener could not be bound; no thin listener was started.")]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -742,7 +742,7 @@ public static class ServerHostCommandLine
                 " http=" + string.Join(",", listener.HttpProtocols));
         }
         output.WriteLine("carrier: " + StreamCoreServerConfiguration.CarrierName);
-        output.WriteLine("profile: streamCoreV1");
+        output.WriteLine("profile: streamCore");
         output.WriteLine("streamcore: address=" + SingleLine(host.TunnelEndpoint.Address.ToString()) +
             " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
             " alpn=" + StreamCoreServerConfiguration.AlpnText + " tls=TLS 1.3" +
@@ -785,7 +785,7 @@ public static class ServerHostCommandLine
         catch (Exception exception)
         {
             var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.quicStream",
-                "The StreamCoreV1 server could not be stopped (" + exception.GetType().Name + ").");
+                "The StreamCore server could not be stopped (" + exception.GetType().Name + ").");
             WriteDiagnostics(error, [diagnostic]);
             Flush(output, error);
             return 1;
@@ -822,7 +822,7 @@ public static class ServerHostCommandLine
         catch (ArgumentException)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
-                "The T1/TLS-TCP listener options were rejected; no listener was started.")]);
+                "The TLS-TCP listener options were rejected; no listener was started.")]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -830,7 +830,7 @@ public static class ServerHostCommandLine
         catch (InvalidOperationException)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamStartFailed, "$",
-                "The T1/TLS-TCP server host could not be composed; no listener was started.")]);
+                "The TLS-TCP server host could not be composed; no listener was started.")]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -838,7 +838,7 @@ public static class ServerHostCommandLine
         catch (System.Net.Sockets.SocketException)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamStartFailed, "$.quicStream",
-                "The T1/TLS-TCP listener could not be bound; no listener was started.")]);
+                "The TLS-TCP listener could not be bound; no listener was started.")]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -854,7 +854,7 @@ public static class ServerHostCommandLine
                 " http=" + string.Join(",", listener.HttpProtocols));
         }
         output.WriteLine("carrier: " + TlsTcpServerConfiguration.CarrierName);
-        output.WriteLine("profile: tlsTcpV1");
+        output.WriteLine("profile: tlsTcp");
         output.WriteLine("tls-tcp: address=" + SingleLine(host.TunnelEndpoint.Address.ToString()) +
             " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
             " alpn=" + TlsTcpServerConfiguration.AlpnText + " tls=TLS 1.3 udpExit=none");
@@ -881,7 +881,7 @@ public static class ServerHostCommandLine
         catch (Exception exception)
         {
             var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.quicStream",
-                "The T1/TLS-TCP server could not be stopped (" + exception.GetType().Name + ").");
+                "The TLS-TCP server could not be stopped (" + exception.GetType().Name + ").");
             WriteDiagnostics(error, [diagnostic]);
             Flush(output, error);
             return 1;
@@ -919,7 +919,7 @@ public static class ServerHostCommandLine
         catch (MsQuicHostRuntimeException)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.L3RuntimeUnavailable, "$",
-                "The QUIC-L3/1 native MsQuic runtime is unavailable; no listener was started.")]);
+                "The QUIC-L3 native MsQuic runtime is unavailable; no listener was started.")]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -943,7 +943,7 @@ public static class ServerHostCommandLine
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.L3StartFailed, "$",
-                "The QUIC-L3/1 host could not be composed (" + exception.GetType().Name + "); no listener was started.")]);
+                "The QUIC-L3 host could not be composed (" + exception.GetType().Name + "); no listener was started.")]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -986,7 +986,7 @@ public static class ServerHostCommandLine
         catch (Exception exception)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.StopFailed, "$.l3",
-                "The QUIC-L3/1 server/gateway could not be stopped cleanly (" + exception.GetType().Name + ").")]);
+                "The QUIC-L3 server/gateway could not be stopped cleanly (" + exception.GetType().Name + ").")]);
             Flush(output, error);
             return 1;
         }
@@ -1051,7 +1051,8 @@ public static class ServerHostCommandLine
             ? "linux-tun interface=" + SingleLine(raw.Device.LinuxTunInterface)
             : raw.Optional
                 ? "windivert supply=bundled-or-configured filter=" + SingleLine(raw.Device.WinDivertFilter ?? "derived")
-                : "windivert supply=operator-provided filter=explicit";
+                : "windivert supply=" + (raw.Device.WinDivertDllPath is null ? "bundled" : "operator-provided") +
+                  " filter=" + (string.IsNullOrWhiteSpace(raw.Device.WinDivertFilter) ? "auto" : "explicit");
         output.WriteLine("fasttcp-raw: device=" + device + " cover=real-kestrel tls=TLS 1.3 recordLook=on" +
             " port=" + (raw.Port is int port ? port.ToString(CultureInfo.InvariantCulture) : "quicStream") +
             " mtu=" + raw.MtuBytes.ToString(CultureInfo.InvariantCulture) +

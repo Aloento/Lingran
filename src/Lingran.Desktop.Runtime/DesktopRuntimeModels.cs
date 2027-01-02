@@ -144,7 +144,7 @@ public sealed record DesktopRuntimeConfiguredNode(string Id, string? Name);
 /// <summary>The effective carrier mode selected by the validated quicStream configuration.</summary>
 public enum DesktopRuntimeCarrierMode
 {
-    StreamCoreWithT1Fallback,
+    StreamCoreWithTlsTcpFallback,
     StreamCoreOnly,
     TlsTcpOnly,
     Http3Exit,
@@ -159,7 +159,7 @@ public enum DesktopRuntimeCarrierMode
 /// </summary>
 public sealed record DesktopRuntimeCarrierPlan
 {
-    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.StreamCoreV1;
+    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.StreamCore;
     public QuicStreamTlsBackend TlsBackend { get; init; } = QuicStreamTlsBackend.Auto;
     public QuicStreamLookProfile LookProfile { get; init; } = QuicStreamLookProfile.Default;
     public bool? TcpFallback { get; init; }
@@ -177,11 +177,11 @@ public sealed record DesktopRuntimeCarrierPlan
     /// <summary>The mode the composition entry point selects for a validated configuration.</summary>
     public DesktopRuntimeCarrierMode Mode => Profile switch
     {
-        QuicStreamProfile.TlsTcpV1 => DesktopRuntimeCarrierMode.TlsTcpOnly,
+        QuicStreamProfile.TlsTcp => DesktopRuntimeCarrierMode.TlsTcpOnly,
         QuicStreamProfile.Http3Exit => DesktopRuntimeCarrierMode.Http3Exit,
-        QuicStreamProfile.StreamCoreV1 when FastTcpFallbackEnabled => DesktopRuntimeCarrierMode.ThreeTier,
-        QuicStreamProfile.StreamCoreV1 when FastTcpRawOnlyEnabled => DesktopRuntimeCarrierMode.FastTcpRawOnly,
-        QuicStreamProfile.StreamCoreV1 when TcpFallbackEnabled => DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback,
+        QuicStreamProfile.StreamCore when FastTcpFallbackEnabled => DesktopRuntimeCarrierMode.ThreeTier,
+        QuicStreamProfile.StreamCore when FastTcpRawOnlyEnabled => DesktopRuntimeCarrierMode.FastTcpRawOnly,
+        QuicStreamProfile.StreamCore when TcpFallbackEnabled => DesktopRuntimeCarrierMode.StreamCoreWithTlsTcpFallback,
         _ => DesktopRuntimeCarrierMode.StreamCoreOnly,
     };
 
@@ -264,7 +264,7 @@ public sealed record DesktopRuntimeTrafficSnapshot
         + ActiveFlows.ToString(CultureInfo.InvariantCulture) + " active flows";
 }
 
-/// <summary>The carrier actually in use by a connected exit (StreamCoreV1, T1/TLS-TCP, explicit opt-in FastTCP raw or HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
+/// <summary>The carrier actually in use by a connected exit (StreamCore, TLS-TCP, explicit opt-in FastTCP raw or HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
 /// <summary>The carrier actually in use by a connected exit (StreamCore, TLS-TCP, FastTCP raw or HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
 public sealed record DesktopRuntimeCarrier
 {
@@ -311,7 +311,7 @@ public static class DesktopRuntimeCapabilities
     public static IReadOnlyList<DesktopRuntimeFeature> All { get; } =
     [
         new() { Id = "transport.streamcore-tls13", Name = "StreamCore over UDP with TLS 1.3", Available = true, Detail = "Default UDP carrier with native UDP datagrams; quicStream.tcpFallback defaults to true, adding TLS-TCP fallback with caller-supplied trust roots and strict hostname validation." },
-        new() { Id = "transport.tls-tcp-t1", Name = "TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCore UDP is unavailable, or selected directly with quicStream.profile: tlsTcp; TCP exits only, UDP ASSOCIATE fails closed." },
+        new() { Id = "transport.tls-tcp", Name = "TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCore UDP is unavailable, or selected directly with quicStream.profile: tlsTcp; TCP exits only, UDP ASSOCIATE fails closed." },
         new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (enabled by default)", Available = true, Detail = "Enabled by default for the default single-node StreamCore profile with the lossyWan profile and quicStream.port + 1 raw port. Addresses, cover URI, source address and raw port are derived unless explicitly set; an admission key is read from LINGRAN_FASTTCP_ADMISSION_KEY or the configured admissionKeyEnv (the key value is never shown). Linux TUN and Windows WinDivert (bundled 2.2.2 supply or an explicit path) are auto-detected; when the key, device or permission is unavailable only the raw tier is skipped with a warning, and StreamCore/TLS-TCP continue with unchanged TLS and identity checks. Explicit fastTcpFallback: true keeps the same optional skipping semantics; legacy raw-only mode still fails closed." },
         new() { Id = "transport.three-tier-fallback", Name = "StreamCore -> FastTCP raw -> TLS-TCP three-tier fallback (default)", Available = true, Detail = "Default for a single-node StreamCore configuration with tcpFallback enabled: StreamCore first, FastTCP raw second (lossyWan, default port and derived addresses), TLS-TCP last. fastTcpFallback: false is a kill switch that skips the raw tier and keeps ordinary StreamCore/TLS-TCP; tcpFallback: false selects legacy raw-only mode. A raw prerequisite failure degrades to StreamCore/TLS-TCP with a warning." },
         new() { Id = "entry.socks5-connect", Name = "SOCKS5 CONNECT", Available = true, Detail = "Served on the real loopback mixed entry endpoint." },
@@ -334,7 +334,7 @@ public static class DesktopRuntimeCapabilities
 /// <summary>Explicit, non-secret options for one configuration load. The same options remain attached to that configuration for ValidateAsync/ConnectAsync.</summary>
 public sealed record DesktopRuntimeLoadOptions
 {
-    /// <summary>PEM file of public trust anchors for the configured carrier (StreamCoreV1, T1/TLS-TCP or HTTP/3 exit). Required to compose or connect: the strict validator uses only these caller-supplied roots.</summary>
+    /// <summary>PEM file of public trust anchors for the configured carrier (StreamCore, TLS-TCP or HTTP/3 exit). Required to compose or connect: the strict validator uses only these caller-supplied roots.</summary>
     public string? TrustRootPath { get; init; }
     /// <summary>Optional PEM file of public trust anchors for encrypted DNS upstreams. Required when a DoH or DoT upstream is configured.</summary>
     public string? DnsTrustRootPath { get; init; }

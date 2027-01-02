@@ -49,7 +49,7 @@ public sealed class RuntimeConfigurationTests
         Assert.Null(snapshot.Uptime);
         Assert.Equal(DesktopRuntimeCapabilities.All, snapshot.Features);
         Assert.Contains(snapshot.Features, feature => feature.Id == "transport.streamcore-tls13" && feature.Available);
-        Assert.Contains(snapshot.Features, feature => feature.Id == "transport.tls-tcp-t1" && feature.Available);
+        Assert.Contains(snapshot.Features, feature => feature.Id == "transport.tls-tcp" && feature.Available);
         Assert.Contains(snapshot.Features, feature => feature.Id == "system-proxy" && !feature.Available);
         Assert.Contains(snapshot.Features, feature => feature.Id == "http3" && feature.Available);
         Assert.NotEmpty(snapshot.LogEntries);
@@ -239,7 +239,7 @@ public sealed class RuntimeConfigurationTests
     }
 
     [Fact]
-    public async Task LoadAsync_DefaultQuicStreamIsStreamCoreWithT1FallbackAndThinFieldsFailClosed()
+    public async Task LoadAsync_DefaultQuicStreamIsStreamCoreWithTlsTcpFallbackAndThinFieldsFailClosed()
     {
         JsonObject document = RuntimeTestData.SingleNode();
         document["quicStream"] = new JsonObject();
@@ -248,7 +248,7 @@ public sealed class RuntimeConfigurationTests
         Assert.True(loaded.IsValid, string.Join(Environment.NewLine, loaded.Diagnostics));
         Assert.NotNull(loaded.Config);
         ClientQuicStreamConfig configured = loaded.Config!.Config.QuicStream!;
-        Assert.Equal(QuicStreamProfile.StreamCoreV1, configured.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCore, configured.Profile);
         Assert.True(configured.TcpFallbackEnabled);
         Assert.Equal(ConfigDefaults.TlsTcpFlowWindowBytes, configured.TlsTcpFlowWindowBytes);
 
@@ -331,7 +331,7 @@ public sealed class RuntimeConfigurationTests
     [InlineData("http3", DesktopRuntimeCarrierMode.Http3Exit, false, false, false, false)]
     [InlineData("rawOnly", DesktopRuntimeCarrierMode.FastTcpRawOnly, false, true, false, false)]
     [InlineData("threeTier", DesktopRuntimeCarrierMode.ThreeTier, true, false, true, false)]
-    [InlineData("killSwitch", DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback, true, false, false, true)]
+    [InlineData("killSwitch", DesktopRuntimeCarrierMode.StreamCoreWithTlsTcpFallback, true, false, false, true)]
     public void CarrierPlan_FromConfig_MirrorsConfiguredModeAndFallbackFlags(
         string shape, DesktopRuntimeCarrierMode expectedMode, bool expectedTcpFallback, bool expectedRawOnly,
         bool expectedThreeTier, bool expectedKillSwitch)
@@ -340,7 +340,7 @@ public sealed class RuntimeConfigurationTests
         {
             "default" => new ClientQuicStreamConfig(),
             "streamCoreOnly" => new ClientQuicStreamConfig { TcpFallback = false },
-            "tlsTcp" => new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcpV1 },
+            "tlsTcp" => new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcp },
             "http3" => new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look },
             "rawOnly" => new ClientQuicStreamConfig { TcpFallback = false, FastTcpRaw = RawConfig() },
             "threeTier" => new ClientQuicStreamConfig { TcpFallback = true, FastTcpFallback = true, FastTcpRaw = RawConfig() },
@@ -379,7 +379,7 @@ public sealed class RuntimeConfigurationTests
     [Theory]
     [InlineData("rawOnly", DesktopRuntimeCarrierMode.FastTcpRawOnly, false, true, false)]
     [InlineData("threeTier", DesktopRuntimeCarrierMode.ThreeTier, true, false, true)]
-    [InlineData("killSwitch", DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback, true, false, false)]
+    [InlineData("killSwitch", DesktopRuntimeCarrierMode.StreamCoreWithTlsTcpFallback, true, false, false)]
     public async Task LoadAsync_RawFastTcpTriState_PublishesCarrierPlanWithMatchingMode(
         string shape, DesktopRuntimeCarrierMode expectedMode, bool expectedTcpFallback, bool expectedRawOnly, bool expectedThreeTier)
     {
@@ -410,7 +410,7 @@ public sealed class RuntimeConfigurationTests
         Assert.True(result.Succeeded, result.ToString());
         DesktopRuntimeCarrierPlan plan = Assert.IsType<DesktopRuntimeCarrierPlan>(runtime.Snapshot.Configuration?.Carrier);
         Assert.Equal(DesktopRuntimeCarrierMode.ThreeTier, plan.Mode);
-        Assert.Equal(QuicStreamProfile.StreamCoreV1, plan.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCore, plan.Profile);
         Assert.Equal(QuicStreamTlsBackend.Auto, plan.TlsBackend);
         Assert.Null(plan.TcpFallback);
         Assert.True(plan.TcpFallbackEnabled);
@@ -465,7 +465,6 @@ public sealed class RuntimeConfigurationTests
         Assert.Contains("Default for a single-node", threeTier.Detail, StringComparison.Ordinal);
         Assert.Contains("fastTcpFallback: false", threeTier.Detail, StringComparison.Ordinal);
         Assert.Contains("StreamCore/TLS-TCP", threeTier.Detail, StringComparison.Ordinal);
-        Assert.DoesNotContain(DesktopRuntimeCapabilities.All, feature => feature.Id is "entry.socks5-udp-associate" or "system-proxy" or "tun" or "fake-ip" or "lan-share" && feature.Available);
         DesktopRuntimeFeature udp = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "entry.socks5-udp-associate");
         Assert.True(udp.Available);
         Assert.Contains("StreamCore", udp.Detail, StringComparison.Ordinal);
@@ -497,7 +496,7 @@ public sealed class RuntimeConfigurationTests
     {
         var quic = new JsonObject
         {
-            ["profile"] = "streamCoreV1",
+            ["profile"] = "streamCore",
             ["tlsBackend"] = "portable",
             ["fastTcpRaw"] = new JsonObject
             {

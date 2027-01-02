@@ -4,15 +4,15 @@ using Lingran.Nodes;
 
 namespace Lingran.Desktop.Core.Services;
 
-/// <summary>The two non-secret TS1 document kinds that can be previewed.</summary>
-public enum Ts1ImportKind
+/// <summary>The two non-secret Lingran document kinds that can be previewed.</summary>
+public enum LingranImportKind
 {
     Manifest,
     Config,
 }
 
-/// <summary>One non-secret node field set shown after a TS1 preview. Credential tokens are never copied here.</summary>
-public sealed record Ts1ImportNode(
+/// <summary>One non-secret node field set shown after a Lingran preview. Credential tokens are never copied here.</summary>
+public sealed record LingranImportNode(
     string Id,
     string DisplayName,
     string? Region,
@@ -23,10 +23,10 @@ public sealed record Ts1ImportNode(
     string CredentialId);
 
 /// <summary>An immutable, non-secret preview result. Failures contain only a code and a JSON path.</summary>
-public sealed record Ts1ImportPreview(
+public sealed record LingranImportPreview(
     bool IsSuccess,
-    Ts1ImportKind? Kind,
-    IReadOnlyList<Ts1ImportNode> Nodes,
+    LingranImportKind? Kind,
+    IReadOnlyList<LingranImportNode> Nodes,
     int RegionGroupCount,
     int HiddenCredentialCount,
     string? ErrorCode,
@@ -36,54 +36,54 @@ public sealed record Ts1ImportPreview(
     public int NodeCount => Nodes.Count;
 
     /// <summary>Creates a successful preview result.</summary>
-    public static Ts1ImportPreview Success(
-        Ts1ImportKind kind,
-        IReadOnlyList<Ts1ImportNode> nodes,
+    public static LingranImportPreview Success(
+        LingranImportKind kind,
+        IReadOnlyList<LingranImportNode> nodes,
         int regionGroupCount,
         int hiddenCredentialCount) =>
         new(true, kind, nodes, regionGroupCount, hiddenCredentialCount, null, null);
 
     /// <summary>Creates a rejected preview with no nodes and no untrusted message text.</summary>
-    public static Ts1ImportPreview Failure(string errorCode, string? errorPath) =>
-        new(false, null, Array.Empty<Ts1ImportNode>(), 0, 0, errorCode, errorPath);
+    public static LingranImportPreview Failure(string errorCode, string? errorPath) =>
+        new(false, null, Array.Empty<LingranImportNode>(), 0, 0, errorCode, errorPath);
 }
 
-/// <summary>Port for strict, read-only TS1 manifest/config preview.</summary>
-public interface ITs1ImportPreviewService
+/// <summary>Port for strict, read-only Lingran manifest/config preview.</summary>
+public interface ILingranImportPreviewService
 {
-    /// <summary>Parses and previews a TS1 document; never writes state and never returns credential material.</summary>
-    Ts1ImportPreview Preview(string document);
+    /// <summary>Parses and previews a Lingran document; never writes state and never returns credential material.</summary>
+    LingranImportPreview Preview(string document);
 }
 
-/// <summary>Strict TS1 preview backed by the existing manifest and config codecs.</summary>
-public sealed class Ts1ImportPreviewService : ITs1ImportPreviewService
+/// <summary>Strict Lingran preview backed by the existing manifest and config codecs.</summary>
+public sealed class LingranImportPreviewService : ILingranImportPreviewService
 {
     /// <inheritdoc />
-    public Ts1ImportPreview Preview(string document)
+    public LingranImportPreview Preview(string document)
     {
         ArgumentNullException.ThrowIfNull(document);
         if (string.IsNullOrWhiteSpace(document))
         {
-            return Ts1ImportPreview.Failure("empty_input", null);
+            return LingranImportPreview.Failure("empty_input", null);
         }
 
-        if (Encoding.UTF8.GetByteCount(document) > Ts1Limits.MaxDocumentBytes)
+        if (Encoding.UTF8.GetByteCount(document) > LingranLimits.MaxDocumentBytes)
         {
-            return Ts1ImportPreview.Failure("too_large", null);
+            return LingranImportPreview.Failure("too_large", null);
         }
 
         try
         {
             if (LooksLikeConfig(document))
             {
-                Ts1ConfigDocument? parsed = null;
+                LingranConfigDocument? parsed = null;
                 try
                 {
-                    parsed = Ts1ConfigCodec.Parse(document);
-                    IReadOnlyList<Ts1ImportNode> nodes = ConvertNodes(parsed.Manifest.Nodes);
+                    parsed = LingranConfigCodec.Parse(document);
+                    IReadOnlyList<LingranImportNode> nodes = ConvertNodes(parsed.Manifest.Nodes);
                     int regions = CountRegionGroups(parsed.Manifest.Nodes);
-                    return Ts1ImportPreview.Success(
-                        Ts1ImportKind.Config, nodes, regions, parsed.Credentials.Count);
+                    return LingranImportPreview.Success(
+                        LingranImportKind.Config, nodes, regions, parsed.Credentials.Count);
                 }
                 finally
                 {
@@ -91,20 +91,20 @@ public sealed class Ts1ImportPreviewService : ITs1ImportPreviewService
                 }
             }
 
-            Ts1NodeManifest manifest = Ts1ManifestCodec.Parse(document);
-            return Ts1ImportPreview.Success(
-                Ts1ImportKind.Manifest,
+            LingranNodeManifest manifest = LingranManifestCodec.Parse(document);
+            return LingranImportPreview.Success(
+                LingranImportKind.Manifest,
                 ConvertNodes(manifest.Nodes),
                 CountRegionGroups(manifest.Nodes),
                 0);
         }
-        catch (Ts1FormatException ex)
+        catch (LingranFormatException ex)
         {
-            return Ts1ImportPreview.Failure(ex.Code, ex.Path);
+            return LingranImportPreview.Failure(ex.Code, ex.Path);
         }
         catch (Exception)
         {
-            return Ts1ImportPreview.Failure("unexpected", null);
+            return LingranImportPreview.Failure("unexpected", null);
         }
     }
 
@@ -116,12 +116,12 @@ public sealed class Ts1ImportPreviewService : ITs1ImportPreviewService
             {
                 AllowTrailingCommas = false,
                 CommentHandling = JsonCommentHandling.Disallow,
-                MaxDepth = Ts1Limits.MaxJsonDepth,
+                MaxDepth = LingranLimits.MaxJsonDepth,
             });
             return json.RootElement.ValueKind == JsonValueKind.Object
                 && json.RootElement.TryGetProperty("format", out JsonElement format)
                 && format.ValueKind == JsonValueKind.String
-                && string.Equals(format.GetString(), Ts1Formats.Config, StringComparison.Ordinal);
+                && string.Equals(format.GetString(), LingranFormats.Config, StringComparison.Ordinal);
         }
         catch (JsonException)
         {
@@ -129,13 +129,13 @@ public sealed class Ts1ImportPreviewService : ITs1ImportPreviewService
         }
     }
 
-    private static IReadOnlyList<Ts1ImportNode> ConvertNodes(IReadOnlyList<Ts1Node> nodes)
+    private static IReadOnlyList<LingranImportNode> ConvertNodes(IReadOnlyList<LingranNode> nodes)
     {
-        Ts1ImportNode[] result = new Ts1ImportNode[nodes.Count];
+        LingranImportNode[] result = new LingranImportNode[nodes.Count];
         for (int index = 0; index < nodes.Count; index++)
         {
-            Ts1Node node = nodes[index];
-            result[index] = new Ts1ImportNode(
+            LingranNode node = nodes[index];
+            result[index] = new LingranImportNode(
                 node.Id,
                 node.DisplayName,
                 node.Region,
@@ -149,10 +149,10 @@ public sealed class Ts1ImportPreviewService : ITs1ImportPreviewService
         return result;
     }
 
-    private static int CountRegionGroups(IReadOnlyList<Ts1Node> nodes)
+    private static int CountRegionGroups(IReadOnlyList<LingranNode> nodes)
     {
         HashSet<string> regions = new(StringComparer.Ordinal);
-        foreach (Ts1Node node in nodes)
+        foreach (LingranNode node in nodes)
         {
             regions.Add(string.IsNullOrEmpty(node.Region) ? string.Empty : node.Region);
         }

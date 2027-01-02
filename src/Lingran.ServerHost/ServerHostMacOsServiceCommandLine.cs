@@ -5,7 +5,7 @@ using Lingran.L3.Hosts;
 namespace Lingran.ServerHost;
 
 /// <summary>
-/// macOS LaunchDaemon packaging command for the explicit QUIC-L3/1 gateway. render/install validate the strict server
+/// macOS LaunchDaemon packaging command for the explicit QUIC-L3 gateway. render/install validate the strict server
 /// document and macOS gateway option mapping before producing or installing a service definition. install/uninstall/
 /// status operate only on the system launchd domain and require root on macOS; foreign or modified files are never
 /// touched. status and uninstall never need the configuration file.

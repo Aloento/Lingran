@@ -110,7 +110,7 @@ internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
             if (snapshot is null)
             {
                 return _current ?? throw new InvalidOperationException(
-                    "The cover host has no current server certificate to use for the StreamCoreV1 listener.");
+                    "The cover host has no current server certificate to use for the StreamCore listener.");
             }
             if (_current is not null
                 && string.Equals(_current.Fingerprint, snapshot.Sha256Fingerprint, StringComparison.OrdinalIgnoreCase))
@@ -122,7 +122,7 @@ internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
                 || leaf is null || context is null)
             {
                 return _current ?? throw new InvalidOperationException(
-                    "The cover host has no current server certificate to use for the StreamCoreV1 listener.");
+                    "The cover host has no current server certificate to use for the StreamCore listener.");
             }
             StreamCoreServerCertificate candidate;
             try
@@ -173,8 +173,8 @@ internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
 }
 
 /// <summary>
-/// Host composition of <see cref="ServerHostType"/> with a shared-UDP StreamCoreV1 TCP-exit listener
-/// (standard ALPN <c>h3</c>, TLS 1.3 with TS1Q admission inside TLS). The listener is separate
+/// Host composition of <see cref="ServerHostType"/> with a shared-UDP StreamCore TCP-exit listener
+/// (standard ALPN <c>h3</c>, TLS 1.3 with StreamCore admission inside TLS). The listener is separate
 /// from the cover HTTPS endpoint and starts only when this wrapper is constructed. Each admitted
 /// StreamCore session maps to one proxied TCP flow using the existing TcpExit protocol, bearer
 /// authentication, destination allow-list and TCP connector.
@@ -214,19 +214,19 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
     /// <summary>The actual bound StreamCore UDP endpoint.</summary>
     public IPEndPoint TunnelEndpoint => UdpServer.LocalEndPoint;
 
-    /// <summary>Whether the T1/TLS-TCP fallback listener is enabled for this host.</summary>
+    /// <summary>Whether the TLS-TCP fallback listener is enabled for this host.</summary>
     public bool IsTlsTcpFallbackEnabled => _tlsTcpFallback is not null;
 
-    /// <summary>The T1/TLS-TCP fallback listener, or null when quicStream.tcpFallback=false.</summary>
+    /// <summary>The TLS-TCP fallback listener, or null when quicStream.tcpFallback=false.</summary>
     public TlsTcpServer? TlsTcpFallbackServer => _tlsTcpFallback;
 
-    /// <summary>The actual bound T1/TLS-TCP fallback endpoint, or null when it is not enabled.</summary>
+    /// <summary>The actual bound TLS-TCP fallback endpoint, or null when it is not enabled.</summary>
     public IPEndPoint? TlsTcpFallbackEndpoint => _tlsTcpFallback?.LocalEndPoint;
 
-    /// <summary>Engine-owned T1 fallback listener and session counters, or null when it is not enabled.</summary>
+    /// <summary>Engine-owned TLS-TCP fallback listener and session counters, or null when it is not enabled.</summary>
     public TlsTcpServerStats? GetTlsTcpFallbackStats() => _tlsTcpFallback?.GetStats();
 
-    /// <summary>Whether the explicit raw-packet FastTCP listener is running beside the UDP/T1 listeners.</summary>
+    /// <summary>Whether the explicit raw-packet FastTCP listener is running beside the UDP/TLS-TCP listeners.</summary>
     public bool IsFastTcpRawEnabled => _fastTcpRaw is not null;
 
     internal FastTcpRawServerRuntime? FastTcpRaw => _fastTcpRaw;
@@ -247,7 +247,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
     internal StreamCoreUdpAssociationStats? GetUdpAssociationStats() => _udpAssociations?.GetStats();
 
     /// <summary>
-    /// Validates the explicit streamCoreV1 configuration (token store, bind, port, flow limit, rejected
+    /// Validates the explicit streamCore configuration (token store, bind, port, flow limit, rejected
     /// QUIC-only opt-ins), starts the cover host, clones its current certificate snapshot and starts the
     /// shared UDP listener. A failure cleans up both.
     /// </summary>
@@ -256,16 +256,16 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(configuration);
         hostOptions ??= new ServerHostOptions();
-        if (configuration.QuicStream is not { Profile: QuicStreamProfile.StreamCoreV1 })
+        if (configuration.QuicStream is not { Profile: QuicStreamProfile.StreamCore })
         {
-            throw new ArgumentException("The server configuration must contain a quicStream section with profile streamCoreV1.",
+            throw new ArgumentException("The server configuration must contain a quicStream section with profile streamCore.",
                 nameof(configuration));
         }
         StreamCoreConfiguredSettings mapped = await StreamCoreServerConfiguration.CreateAsync(
             configuration, hostOptions, cancellationToken).ConfigureAwait(false);
         if (!mapped.Succeeded)
         {
-            throw new InvalidOperationException("The StreamCoreV1 server configuration was rejected: "
+            throw new InvalidOperationException("The StreamCore server configuration was rejected: "
                 + string.Join(" | ", mapped.Diagnostics.Select(static d => d.Code + ": " + d.Message)));
         }
         StreamCoreServerSettings settings = mapped.Settings!;
@@ -303,12 +303,12 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 if (settings.TlsTcpFallbackEnabled && rawOptions.Port is null)
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
-                        "Raw FastTCP with quicStream.tcpFallback=true requires an explicit fastTcpRaw.port distinct from quicStream.port; the raw TUN/WinDivert listener and the kernel T1/TCP listener cannot share the same TCP port."));
+                        "Raw FastTCP with quicStream.tcpFallback=true requires an explicit fastTcpRaw.port distinct from quicStream.port; the raw TUN/WinDivert listener and the kernel TLS-TCP/TCP listener cannot share the same TCP port."));
                 }
                 if (rawOptions.Port is int explicitRawPort && explicitRawPort == settings.Port)
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw.port",
-                        "fastTcpRaw.port must differ from quicStream.port so the raw FastTCP listener and the kernel UDP/T1 listeners stay separate."));
+                        "fastTcpRaw.port must differ from quicStream.port so the raw FastTCP listener and the kernel UDP/TLS-TCP listeners stay separate."));
                 }
                 if (effectiveOptions.FastTcpBootstrap is null || !ReferenceEquals(effectiveOptions.FastTcpBootstrap.Authority, rawOptions.Authority))
                 {
@@ -318,7 +318,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 if (effectiveOptions.FastTcpBootstrap.TargetPort != rawPort)
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
-                        "The bootstrap target port must equal the raw FastTCP streamCoreV1 listen port."));
+                        "The bootstrap target port must equal the raw FastTCP streamCore listen port."));
                 }
                 if (rawOptions.Optional)
                 {
@@ -502,7 +502,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         try { await Host.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         try { _stopCts.Dispose(); } catch (Exception) { }
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        if (failures.Count > 1) throw new AggregateException("Disposing the StreamCoreV1 server host failed.", failures);
+        if (failures.Count > 1) throw new AggregateException("Disposing the StreamCore server host failed.", failures);
     }
 
     internal sealed class SessionProcessor
@@ -569,7 +569,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             }
             catch (StreamCoreTlsException)
             {
-                // Classified StreamCore/TLS/TS1Q failure. CreateServerAsync already owns or disposed the transport;
+                // Classified StreamCore/TLS/admission failure. CreateServerAsync already owns or disposed the transport;
                 // no plaintext, TLS 1.2 or unauthenticated TcpExit path exists.
             }
             catch (Exception)
@@ -867,7 +867,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             Task toClient = PumpExitToSessionAsync(exitConnection, session, relayCts, failure);
             await Task.WhenAll(toExit, toClient).ConfigureAwait(false);
             if (Volatile.Read(ref failure.ExitIoError) != 0)
-                throw new IOException("The TCP exit connection failed during the StreamCoreV1 relay.");
+                throw new IOException("The TCP exit connection failed during the StreamCore relay.");
         }
 
         private async Task PumpSessionToExitAsync(

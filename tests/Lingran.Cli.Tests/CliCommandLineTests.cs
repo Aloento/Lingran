@@ -127,24 +127,24 @@ public sealed class CliCommandLineTests
         string defaultsPath = directory.WriteConfig(CliTestConfig.SingleNode());
         CliHarnessResult defaults = await CliHarness.RunAsync(["check-config", "--config", defaultsPath]);
         Assert.Equal(0, defaults.ExitCode);
-        Assert.Contains("carrier: StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback", defaults.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("carrier: StreamCore → FastTCP raw → TLS-TCP fallback", defaults.StandardOutput, StringComparison.Ordinal);
         Assert.DoesNotContain("quic-fec:", defaults.StandardOutput, StringComparison.Ordinal);
         Assert.DoesNotContain("quic-udp-fec:", defaults.StandardOutput, StringComparison.Ordinal);
 
         JsonObject disabled = CliTestConfig.SingleNode();
-        disabled["quicStream"] = new JsonObject { ["profile"] = "streamCoreV1", ["tcpFallback"] = false };
+        disabled["quicStream"] = new JsonObject { ["profile"] = "streamCore", ["tcpFallback"] = false };
         string disabledPath = directory.WriteConfig(disabled);
         CliHarnessResult noFallback = await CliHarness.RunAsync(["check-config", "--config", disabledPath]);
         Assert.Equal(0, noFallback.ExitCode);
-        Assert.Contains("carrier: StreamCoreV1", noFallback.StandardOutput, StringComparison.Ordinal);
-        Assert.DoesNotContain("T1/TLS-TCP fallback", noFallback.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("carrier: StreamCore", noFallback.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("TLS-TCP fallback", noFallback.StandardOutput, StringComparison.Ordinal);
 
         JsonObject tcpOnly = CliTestConfig.SingleNode();
-        tcpOnly["quicStream"] = new JsonObject { ["profile"] = "tlsTcpV1" };
+        tcpOnly["quicStream"] = new JsonObject { ["profile"] = "tlsTcp" };
         string tcpOnlyPath = directory.WriteConfig(tcpOnly);
-        CliHarnessResult t1 = await CliHarness.RunAsync(["check-config", "--config", tcpOnlyPath]);
-        Assert.Equal(0, t1.ExitCode);
-        Assert.Contains("carrier: T1/TLS-TCP", t1.StandardOutput, StringComparison.Ordinal);
+        CliHarnessResult tlsTcp = await CliHarness.RunAsync(["check-config", "--config", tcpOnlyPath]);
+        Assert.Equal(0, tlsTcp.ExitCode);
+        Assert.Contains("carrier: TLS-TCP", tlsTcp.StandardOutput, StringComparison.Ordinal);
     }
 
     [Fact]

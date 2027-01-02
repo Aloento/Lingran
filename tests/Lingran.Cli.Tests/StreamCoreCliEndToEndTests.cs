@@ -11,9 +11,9 @@ using Lingran.ServerHost;
 namespace Lingran.Cli.Tests;
 
 /// <summary>
-/// Real socket end-to-end StreamCoreV1 product path without native dependencies: server CLI serve from a
+/// Real socket end-to-end StreamCore product path without native dependencies: server CLI serve from a
 /// config document starts the shared StreamCore UDP listener and TLS 1.3 endpoint, and client CLI run
-/// selects StreamCoreV1 and carries a SOCKS5 TCP exit flow through TLS 1.3 + TS1Q + StreamCore to the
+/// selects StreamCore and carries a SOCKS5 TCP exit flow through TLS 1.3 + admission + StreamCore to the
 /// server's TcpExit relay and a real echo socket. Runs with the native SslStream backend on Linux/Windows 11
 /// and with the pure C# portable TLS 1.3 backend on Windows 10 via tlsBackend auto or portable.
 /// </summary>
@@ -108,7 +108,7 @@ public sealed class StreamCoreCliEndToEndTests
     [Theory]
     [InlineData("auto")]
     [InlineData("portable")]
-    public async Task Server_serve_and_client_run_carry_a_socks_tcp_exit_flow_over_StreamCoreV1_TLS13(string tlsBackend)
+    public async Task Server_serve_and_client_run_carry_a_socks_tcp_exit_flow_over_StreamCore_TLS13(string tlsBackend)
     {
         using var temp = new CliTempDirectory();
         using var pki = CliSyntheticPki.Create(ServerName, ServerName, "127.0.0.1");
@@ -157,7 +157,7 @@ public sealed class StreamCoreCliEndToEndTests
             {
                 ["bind"] = "127.0.0.1",
                 ["port"] = 18443,
-                ["profile"] = "streamCoreV1",
+                ["profile"] = "streamCore",
                 ["tlsBackend"] = tlsBackend,
                 ["tokenStoreDirectory"] = storeDirectory,
                 ["allow"] = new JsonArray
@@ -178,12 +178,12 @@ public sealed class StreamCoreCliEndToEndTests
             int checkExit = await ServerHostCommandLine.RunAsync(
                 ["check-config", "--config", serverConfigPath, "--allow-external-certificate-files"],
                 checkOutput, checkError, lifetime.Token);
-            Assert.True(checkExit == 0, "check-config rejected the StreamCoreV1 profile. stdout: " + checkOutput
+            Assert.True(checkExit == 0, "check-config rejected the StreamCore profile. stdout: " + checkOutput
                 + " stderr: " + checkError);
             string checkText = checkOutput.ToString();
             Assert.Contains("check-config: accepted", checkText, StringComparison.Ordinal);
-            Assert.Contains("profile: streamCoreV1", checkText, StringComparison.Ordinal);
-            Assert.Contains("carrier: StreamCoreV1", checkText, StringComparison.Ordinal);
+            Assert.Contains("profile: streamCore", checkText, StringComparison.Ordinal);
+            Assert.Contains("carrier: StreamCore", checkText, StringComparison.Ordinal);
             Assert.Contains("alpn=h3", checkText, StringComparison.Ordinal);
             Assert.Contains("tlsBackend=" + tlsBackend, checkText, StringComparison.Ordinal);
         }
@@ -204,13 +204,13 @@ public sealed class StreamCoreCliEndToEndTests
         {
             await WaitUntilAsync(
                 () => serverOutput.Text.Contains("serve: listening", StringComparison.Ordinal)
-                      && serverOutput.Text.Contains("carrier: StreamCoreV1", StringComparison.Ordinal)
+                      && serverOutput.Text.Contains("carrier: StreamCore", StringComparison.Ordinal)
                       && serverOutput.Text.Contains("streamcore:", StringComparison.Ordinal),
                 StartupTimeout,
-                "The server CLI did not start the StreamCoreV1 listener. stdout: " + serverOutput.Text
+                "The server CLI did not start the StreamCore listener. stdout: " + serverOutput.Text
                 + " stderr: " + serverError.Text);
             string serverStartup = serverOutput.Text;
-            Assert.Contains("carrier: StreamCoreV1", serverStartup, StringComparison.Ordinal);
+            Assert.Contains("carrier: StreamCore", serverStartup, StringComparison.Ordinal);
             Assert.Contains("alpn=h3", serverStartup, StringComparison.Ordinal);
             Assert.Contains("tls=TLS 1.3", serverStartup, StringComparison.Ordinal);
             Assert.Contains("tlsBackend=" + tlsBackend, serverStartup, StringComparison.Ordinal);
@@ -269,7 +269,7 @@ public sealed class StreamCoreCliEndToEndTests
                 },
                 ["quicStream"] = new JsonObject
                 {
-                    ["profile"] = "streamCoreV1",
+                    ["profile"] = "streamCore",
                     ["tlsBackend"] = tlsBackend,
                 },
             };
@@ -282,7 +282,7 @@ public sealed class StreamCoreCliEndToEndTests
                 clientOutput, clientError, clientCancellation.Token);
             await WaitUntilAsync(
                 () => (clientOutput.Text.Contains("run: listening on 127.0.0.1:" + proxyPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-                       && clientOutput.Text.Contains("carrier: StreamCoreV1", StringComparison.Ordinal))
+                       && clientOutput.Text.Contains("carrier: StreamCore", StringComparison.Ordinal))
                       || clientRun.IsCompleted,
                 StartupTimeout,
                 "The client CLI did not start its loopback listener. stdout: " + clientOutput.Text
@@ -290,15 +290,15 @@ public sealed class StreamCoreCliEndToEndTests
             Assert.False(clientRun.IsCompleted,
                 "Client run exited before its listener started. stdout: " + clientOutput.Text
                 + " stderr: " + clientError.Text);
-            Assert.Contains("carrier: StreamCoreV1", clientOutput.Text, StringComparison.Ordinal);
+            Assert.Contains("carrier: StreamCore", clientOutput.Text, StringComparison.Ordinal);
             await WaitUntilAsync(
-                () => clientOutput.Text.Contains("exit: edge-a state=Connected carrier=StreamCoreV1", StringComparison.Ordinal)
+                () => clientOutput.Text.Contains("exit: edge-a state=Connected carrier=StreamCore", StringComparison.Ordinal)
                       || clientRun.IsCompleted,
                 StartupTimeout,
-                "The StreamCoreV1 exit session did not reach Connected. stdout: " + clientOutput.Text
+                "The StreamCore exit session did not reach Connected. stdout: " + clientOutput.Text
                 + " stderr: " + clientError.Text);
             Assert.False(clientRun.IsCompleted,
-                "Client run exited before connecting its StreamCoreV1 exit session. stdout: " + clientOutput.Text
+                "Client run exited before connecting its StreamCore exit session. stdout: " + clientOutput.Text
                 + " stderr: " + clientError.Text);
 
             byte[] payload = ClientHostWireClient.CreatePayload(8193);
@@ -326,11 +326,11 @@ public sealed class StreamCoreCliEndToEndTests
             int clientExit = await clientRun.WaitAsync(StopTimeout);
             Assert.Equal(0, clientExit);
             string clientFinal = clientOutput.Text;
-            Assert.Contains("carrier: StreamCoreV1", clientFinal, StringComparison.Ordinal);
+            Assert.Contains("carrier: StreamCore", clientFinal, StringComparison.Ordinal);
             Assert.Contains(
                 "run: listening on 127.0.0.1:" + proxyPort.ToString(CultureInfo.InvariantCulture),
                 clientFinal, StringComparison.Ordinal);
-            Assert.Contains("exit: edge-a state=Connected carrier=StreamCoreV1", clientFinal, StringComparison.Ordinal);
+            Assert.Contains("exit: edge-a state=Connected carrier=StreamCore", clientFinal, StringComparison.Ordinal);
             Assert.Contains("run: stopping", clientFinal, StringComparison.Ordinal);
             Assert.Contains("run: stopped", clientFinal, StringComparison.Ordinal);
             Assert.DoesNotContain(secret, clientFinal + clientError.Text, StringComparison.Ordinal);
@@ -341,7 +341,7 @@ public sealed class StreamCoreCliEndToEndTests
             int serverExit = await serverRun.WaitAsync(StopTimeout);
             Assert.Equal(0, serverExit);
             string serverFinal = serverOutput.Text;
-            Assert.Contains("profile: streamCoreV1", serverFinal, StringComparison.Ordinal);
+            Assert.Contains("profile: streamCore", serverFinal, StringComparison.Ordinal);
             Assert.Contains("serve: stopping", serverFinal, StringComparison.Ordinal);
             Assert.Contains("serve: stopped", serverFinal, StringComparison.Ordinal);
             Assert.DoesNotContain(secret, serverFinal + serverError.Text, StringComparison.Ordinal);

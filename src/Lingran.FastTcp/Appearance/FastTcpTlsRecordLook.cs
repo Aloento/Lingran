@@ -23,7 +23,7 @@ public enum FastTcpRecordLookError
 /// the inner StreamCore v3 datagram are XOR-masked with a ChaCha20 keystream derived from the per-flow mask key
 /// (admission key, both initial sequence numbers and both endpoints) and the segment's TCP sequence number, so
 /// passive DPI no longer sees a fixed 'TS' header. No extra AEAD is added: StreamCore's inner DATA AEAD and TLS 1.3 /
-/// TS1Q authentication remain authoritative and this mask is only an obfuscation look, never a security boundary.
+/// StreamCore admission authentication remain authoritative and this mask is only an obfuscation look, never a security boundary.
 /// </summary>
 public static class FastTcpTlsRecordLook
 {

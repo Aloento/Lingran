@@ -15,7 +15,7 @@ Lingran 是为高丢包、不稳定网络链路优化的全能 C# L3 代理。�
 | 查看桌面流量统计包含哪些内容 | [桌面流量统计](client.md#桌面流量统计) |
 | 选择 StreamCore + FastTCP raw + TLS-TCP 回退、直接 TLS-TCP、HTTP/3 cover 或 QUIC-L3 | [协议与模式](protocols.md) |
 | 查询命令、参数、默认值与退出码 | [CLI 参考](cli.md) |
-| 配置 QUIC-L3/1 原始 IP 宿主 | [QUIC-L3/1 宿主](l3-host.md) |
+| 配置 QUIC-L3 原始 IP 宿主 | [QUIC-L3 宿主](l3-host.md) |
 | 通过前台 Windows TUN 捕获 IPv4 TCP | [Windows TUN](windows-tun.md) |
 | 保护密钥、令牌与信任 | [安全与信任](security.md) |
 | 修复错误或被拒绝的连接 | [故障排查](troubleshooting.md) |
@@ -27,8 +27,8 @@ Lingran 是为高丢包、不稳定网络链路优化的全能 C# L3 代理。�
 
 | 模式 | 适用场景 | 配置方式 |
 | :--- | :--- | :--- |
-| **StreamCore + FastTCP raw + TLS-TCP 回退**（默认） | 需要默认单节点链：UDP 主路径、raw FastTCP 中间层与新流 TCP 回退 | 两端 `quicStream.profile: streamCoreV1`（省略时相同）、相同的 UDP/TCP 绑定 IP 与端口及 cover 端口。三级链自动启用：raw 使用 `quicStream.port + 1`（端口 65535 需显式 raw 端口）、`lossyWan`，两端读取 `LINGRAN_FASTTCP_ADMISSION_KEY`。两端需提供 Linux TUN/CAP_NET_ADMIN 或操作者提供的 WinDivert 与提升权限；否则 raw 会警告并跳过，StreamCore → TLS-TCP 继续工作。[详情](protocols.md#streamcorefasttcp-raw-与-tls-tcp-回退) |
-| **仅 T1/TLS-TCP** | 需要纯 TCP 运行或明确排除 UDP 的诊断 | 两端 `quicStream.profile: tlsTcpV1`；仅 TCP 出口，内核 TCP 拥塞控制，需要信任根。Linux 可用时优先原生 OpenSSL 3 与 kTLS；多载体自动调优仅在存在有效探测值时生效。[详情](protocols.md#tls-13-与-tls-tcp) |
+| **StreamCore + FastTCP raw + TLS-TCP 回退**（默认） | 需要默认单节点链：UDP 主路径、raw FastTCP 中间层与新流 TCP 回退 | 两端 `quicStream.profile: streamCore`（省略时相同）、相同的 UDP/TCP 绑定 IP 与端口及 cover 端口。三级链自动启用：raw 使用 `quicStream.port + 1`（端口 65535 需显式 raw 端口）、`lossyWan`，两端读取 `LINGRAN_FASTTCP_ADMISSION_KEY`。两端需提供 Linux TUN/CAP_NET_ADMIN 或操作者提供的 WinDivert 与提升权限；否则 raw 会警告并跳过，StreamCore → TLS-TCP 继续工作。[详情](protocols.md#streamcorefasttcp-raw-与-tls-tcp-回退) |
+| **仅 TLS-TCP** | 需要纯 TCP 运行或明确排除 UDP 的诊断 | 两端 `quicStream.profile: tlsTcp`；仅 TCP 出口，内核 TCP 拥塞控制，需要信任根。Linux 可用时优先原生 OpenSSL 3 与 kTLS；多载体自动调优仅在存在有效探测值时生效。[详情](protocols.md#tls-13-与-tls-tcp) |
 | **HTTP/3 cover** | 出口需要共享公开的 HTTP/3 cover 端口 | 两端 `quicStream.profile: http3Exit`；服务端 `quicStream` 端口必须匹配某个 cover 监听器。可选客户端 `lookProfile: u2Look`；仅 TCP 出口。[详情](protocols.md#http3-cover-配置) |
 | **FastTCP raw 自定义调优** | 需要显式 raw 端口、bootstrap 地址、协议配置或设备路径，或使用遗留 raw-only 模式 | 两端覆盖 `quicStream.fastTcpRaw`（raw 端口需一致）；`fastTcpFallback: false` 跳过中间层，服务端 `fastTcpRaw.enabled: false` 禁用 raw 监听器，raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback` 则选择 raw-only。默认密钥变量为 `LINGRAN_FASTTCP_ADMISSION_KEY`。[详情](protocols.md#fasttcp-raw-载体) |
 | **QUIC-L3 原始 IP** | 需要带转发、NAT 与 ICMP 的 IPv4/IPv6 TUN 隧道 | 服务端使用 `l3` 配置段替代 `quicStream`；客户端 `l3` 配置段加 `run --l3 --l3-state-dir <dir>` 与 `--trust-root`。[详情](l3-host.md) |

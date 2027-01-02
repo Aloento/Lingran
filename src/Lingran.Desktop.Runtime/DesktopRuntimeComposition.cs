@@ -240,13 +240,13 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 IReadOnlyList<ClientHostExit>? exits = null;
                 bool wantsThreeTier = configured.FastTcpFallbackEnabled;
                 bool rawOnly = configured.FastTcpRawOnlyEnabled;
-                if (configured.Profile == QuicStreamProfile.StreamCoreV1 && (wantsThreeTier || rawOnly))
+                if (configured.Profile == QuicStreamProfile.StreamCore && (wantsThreeTier || rawOnly))
                 {
                     if (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled)
                     {
                         return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
                             "fasttcp.raw.client.bootstrap_invalid", "$.quicStream.fastTcpFallback",
-                            "fastTcpFallback=true requires quicStream.profile=streamCoreV1 with tcpFallback enabled.")]);
+                            "fastTcpFallback=true requires quicStream.profile=streamCore with tcpFallback enabled.")]);
                     }
                     Func<string, string?> environmentAccessor = options.SecretEnvironment is null
                         ? static name => Environment.GetEnvironmentVariable(name)
@@ -308,11 +308,11 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 }
                 if (exits is null)
                 {
-                    if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+                    if (configured.Profile == QuicStreamProfile.StreamCore)
                     {
                         exits = BindOrdinaryStreamCore();
                     }
-                    else if (configured.Profile == QuicStreamProfile.TlsTcpV1)
+                    else if (configured.Profile == QuicStreamProfile.TlsTcp)
                     {
                         var tlsTcpOptions = new TlsTcpClientOptions
                         {

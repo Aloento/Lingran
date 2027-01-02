@@ -28,13 +28,13 @@ public sealed class ServerHostOptions
     /// </summary>
     public bool UseEphemeralPortsForTesting { get; init; }
 
-    /// <summary>Explicit StreamCoreV1 rate-control mode (--streamcore-rate-control); null keeps Fate.</summary>
+    /// <summary>Explicit StreamCore rate-control mode (--streamcore-rate-control); null keeps Fate.</summary>
     public RateControlMode? StreamCoreRateControlMode { get; init; }
 
-    /// <summary>Fixed StreamCoreV1 send rate in Mbps for Brutal mode (--streamcore-rate-mbps).</summary>
+    /// <summary>Fixed StreamCore send rate in Mbps for Brutal mode (--streamcore-rate-mbps).</summary>
     public double? StreamCoreBrutalRateMbps { get; init; }
 
-    /// <summary>Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO for the shared StreamCoreV1 UDP listener (--streamcore-udp-offload). Default off.</summary>
+    /// <summary>Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO for the shared StreamCore UDP listener (--streamcore-udp-offload). Default off.</summary>
     public bool StreamCoreUdpOffload { get; init; }
 
     /// <summary>Resolver for SecretReferenceKind.Environment. Null reports resolver-not-configured.</summary>
@@ -75,14 +75,14 @@ public sealed class ServerHostOptions
     public Func<L3WindowsGatewayOptions, IL3GatewayBackend>? L3WindowsGatewayBackendFactory { get; init; }
 
     /// <summary>
-    /// Test-only seam replacing the per-session TLS/TS1Q establishment of <see cref="StreamCoreServerHost"/>
+    /// Test-only seam replacing the per-session TLS/admission establishment of <see cref="StreamCoreServerHost"/>
     /// with an in-process StreamCore session. Production leaves this null and always runs
-    /// <c>StreamCoreTlsSecurity.CreateServerAsync</c> (TLS 1.3 + ALPN h3 + TS1Q).
+    /// <c>StreamCoreTlsSecurity.CreateServerAsync</c> (TLS 1.3 + ALPN h3 + StreamCore admission).
     /// </summary>
     internal Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? StreamCoreSessionFactory { get; init; }
 
     /// <summary>
-    /// Optional TLS 1.3 stream backend for the explicit T1/TLS-TCP listener. Null uses the platform
+    /// Optional TLS 1.3 stream backend for the explicit TLS-TCP listener. Null uses the platform
     /// SslStream backend; a portable TLS 1.3 factory can be injected on hosts whose Schannel has no TLS 1.3.
     /// </summary>
     public ITlsTcpStreamFactory? TlsTcpStreamFactory { get; init; }
@@ -96,7 +96,7 @@ public sealed class ServerHostOptions
 
     /// <summary>
     /// Raw-packet FastTCP listener carried by the Linux TUN or Windows WinDivert native provider. When null and
-    /// quicStream.profile=streamCoreV1, the host automatically enables it on quicStream.port+1 when its admission key
+    /// quicStream.profile=streamCore, the host automatically enables it on quicStream.port+1 when its admission key
     /// and packet device are available; unavailable prerequisites skip only this listener with a warning, leaving
     /// StreamCore and TLS-TCP running. The listener rides beside the real Cover front door: unauthenticated or replayed
     /// flows are relayed to the real Kestrel cover backend, never to static content.
@@ -109,7 +109,7 @@ public sealed class ServerHostOptions
     internal string? RawLinuxSysClassNetRoot { get; init; }
 }
 
-/// <summary>Configuration for the raw-packet FastTCP listener (streamCoreV1 + bootstrap front door).</summary>
+/// <summary>Configuration for the raw-packet FastTCP listener (streamCore + bootstrap front door).</summary>
 public sealed class ServerHostFastTcpRawOptions
 {
     /// <summary>Native packet device configuration. Opened only at serve/start time, never by check-config.</summary>
@@ -124,7 +124,7 @@ public sealed class ServerHostFastTcpRawOptions
     /// <summary>
     /// Optional dedicated TCP port (1..65535) for the raw FastTCP listener. Null keeps the legacy meaning:
     /// the raw listener uses quicStream.port and therefore requires quicStream.tcpFallback=false. When set it
-    /// must differ from quicStream.port so the raw listener can coexist with the kernel T1 listener; the
+    /// must differ from quicStream.port so the raw listener can coexist with the kernel TLS-TCP listener; the
     /// bootstrap endpoint target port must equal this port.
     /// </summary>
     public int? Port { get; init; }

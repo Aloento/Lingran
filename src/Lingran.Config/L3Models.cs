@@ -12,7 +12,7 @@ public enum L3ClientCaptureMode
     Full = 1,
 }
 
-/// <summary>Explicit capture intent for the QUIC-L3/1 client host. Routes are canonical CIDR text.</summary>
+/// <summary>Explicit capture intent for the QUIC-L3 client host. Routes are canonical CIDR text.</summary>
 public sealed record L3ClientCaptureConfig
 {
     public L3ClientCaptureMode Mode { get; init; } = L3ClientCaptureMode.Split;
@@ -33,7 +33,7 @@ public sealed record L3ClientCaptureConfig
 }
 
 /// <summary>
-/// Opt-in client QUIC-L3/1 (standard ALPN h3) host configuration. Omitting this section keeps the ordinary
+/// Opt-in client QUIC-L3 (standard ALPN h3) host configuration. Omitting this section keeps the ordinary
 /// client carrier paths unchanged. The referenced node supplies the remote host,
 /// server name and bearer-token credential; <see cref="Port"/> is the dedicated L3 UDP port. The L3 host never
 /// changes OS DNS or system-proxy settings.
@@ -76,7 +76,7 @@ public sealed record ClientL3Config
 }
 
 /// <summary>
-/// One server-side QUIC-L3/1 destination allow rule. Protocols are a non-empty subset of
+/// One server-side QUIC-L3 destination allow rule. Protocols are a non-empty subset of
 /// tcp, udp, icmp and icmpv6. Ports are only valid for tcp/udp rules. TCP/UDP rules must either set
 /// <see cref="AnyPorts"/> or supply explicit destination ports.
 /// </summary>
@@ -106,7 +106,7 @@ public sealed record L3AllowRuleConfig
 }
 
 /// <summary>
-/// Opt-in server QUIC-L3/1 listener plus Linux kernel gateway deployment. Omitting this section leaves the cover
+/// Opt-in server QUIC-L3 listener plus Linux kernel gateway deployment. Omitting this section leaves the cover
 /// host unchanged. The listener requires a real bearer token store, explicit public-only destination allow rules,
 /// explicit leases/pools and an explicit egress interface. It never shares configuration with quicStream.
 /// </summary>

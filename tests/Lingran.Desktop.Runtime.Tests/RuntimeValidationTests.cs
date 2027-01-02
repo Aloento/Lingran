@@ -111,7 +111,7 @@ public sealed class RuntimeValidationTests
     public async Task ValidateAsync_DefaultThreeTierWithoutRawKey_KeepsStreamCoreAndReportsTheRawTierWarning()
     {
         JsonObject document = RuntimeTestData.SingleNode();
-        document["nodes"]![0]!["endpoint"] = "https://127.0.0.1:8443/ts1";
+        document["nodes"]![0]!["endpoint"] = "https://127.0.0.1:8443/stream";
         await using var runtime = new DesktopClientRuntime();
         DesktopRuntimeOperationResult load = await runtime.LoadAsync(
             document.ToJsonString(), RuntimeTestData.ExplicitSecrets());

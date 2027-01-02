@@ -245,8 +245,8 @@ public static class ConfigValidator
         const string path = "$.quicStream";
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
         ValidateQuicStreamTlsBackend(quicStream.Profile, quicStream.TlsBackend, path + ".tlsBackend", bag);
-        var streamCore = quicStream.Profile == QuicStreamProfile.StreamCoreV1;
-        var tlsTcp = quicStream.Profile == QuicStreamProfile.TlsTcpV1;
+        var streamCore = quicStream.Profile == QuicStreamProfile.StreamCore;
+        var tlsTcp = quicStream.Profile == QuicStreamProfile.TlsTcp;
         if (quicStream.TcpFallback == true && !streamCore)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
         bool tlsTcpActive = tlsTcp || quicStream.TcpFallbackEnabled;
@@ -309,7 +309,7 @@ public static class ConfigValidator
         {
             bag.Add(ConfigErrorCodes.OutOfRange, path + ".receiveWindowBudgetBytes");
         }
-        // StreamCoreV1 maps each admitted transport session to exactly one proxied TCP flow; the
+        // StreamCore maps each admitted transport session to exactly one proxied TCP flow; the
         // shared UDP listener's engine-owned session table is bounded to 1024 entries.
         if (streamCore && quicStream.MaxConcurrentFlows > 1024)
             bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxConcurrentFlows");
@@ -320,7 +320,7 @@ public static class ConfigValidator
     private static void ValidateServerFastTcpRaw(ServerQuicStreamConfig quicStream, ServerFastTcpRawConfig raw, string path, DiagnosticBag bag)
     {
         string rawPath = path + ".fastTcpRaw";
-        if (quicStream.Profile != QuicStreamProfile.StreamCoreV1)
+        if (quicStream.Profile != QuicStreamProfile.StreamCore)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, rawPath);
         if (raw.Port is int rawPort)
         {
@@ -354,11 +354,11 @@ public static class ConfigValidator
             bag.Add(ConfigErrorCodes.InvalidEnum, path + ".lookProfile");
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
         ValidateQuicStreamTlsBackend(quicStream.Profile, quicStream.TlsBackend, path + ".tlsBackend", bag);
-        if (quicStream.TcpFallback == true && quicStream.Profile != QuicStreamProfile.StreamCoreV1)
+        if (quicStream.TcpFallback == true && quicStream.Profile != QuicStreamProfile.StreamCore)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
         switch (quicStream.Profile)
         {
-            case QuicStreamProfile.StreamCoreV1:
+            case QuicStreamProfile.StreamCore:
                 if (quicStream.LookProfile != QuicStreamLookProfile.Default)
                     bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".lookProfile");
                 if (quicStream.TcpFallbackEnabled)
@@ -367,7 +367,7 @@ public static class ConfigValidator
                 else if (quicStream.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
                     bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tlsTcpFlowWindowBytes");
                 break;
-            case QuicStreamProfile.TlsTcpV1:
+            case QuicStreamProfile.TlsTcp:
                 if (quicStream.LookProfile != QuicStreamLookProfile.Default)
                     bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".lookProfile");
                 ValidateBoundedInt(quicStream.TlsTcpFlowWindowBytes, ConfigLimits.MinTlsTcpFlowWindowBytes,
@@ -380,7 +380,7 @@ public static class ConfigValidator
         }
         if (quicStream.FastTcpFallback is bool fastTcpFallback)
         {
-            if (quicStream.Profile != QuicStreamProfile.StreamCoreV1)
+            if (quicStream.Profile != QuicStreamProfile.StreamCore)
                 bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".fastTcpFallback");
             if (fastTcpFallback && !quicStream.TcpFallbackEnabled)
                 bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
@@ -392,9 +392,9 @@ public static class ConfigValidator
     private static void ValidateClientFastTcpRaw(ClientQuicStreamConfig quicStream, ClientFastTcpRawConfig raw, ImmutableArray<NodeConfig> nodes, string path, DiagnosticBag bag)
     {
         string rawPath = path + ".fastTcpRaw";
-        if (quicStream.Profile != QuicStreamProfile.StreamCoreV1)
+        if (quicStream.Profile != QuicStreamProfile.StreamCore)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, rawPath);
-        bool threeTierRequested = quicStream.Profile == QuicStreamProfile.StreamCoreV1
+        bool threeTierRequested = quicStream.Profile == QuicStreamProfile.StreamCore
             && quicStream.FastTcpFallback != false && quicStream.TcpFallbackEnabled;
         if (quicStream.FastTcpFallback == true && nodes.Length != 1)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".fastTcpFallback");
@@ -525,7 +525,7 @@ public static class ConfigValidator
             bag.Add(ConfigErrorCodes.InvalidEnum, path);
             return;
         }
-        if (backend != QuicStreamTlsBackend.Auto && profile != QuicStreamProfile.StreamCoreV1)
+        if (backend != QuicStreamTlsBackend.Auto && profile != QuicStreamProfile.StreamCore)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path);
     }
 

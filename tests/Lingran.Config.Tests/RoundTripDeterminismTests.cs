@@ -79,7 +79,7 @@ public sealed class RoundTripDeterminismTests
     public void Canonical_output_ignores_input_field_order_and_whitespace()
     {
         const string reordered = """
-            {"policy":{"ruleSetIds":["baseline","ads"],"defaultPool":"primary"},"pools":[{"selector":"auto","members":["edge-a","edge-b"],"id":"primary"}],"nodes":[{"endpoint":"https://edge-a.example.com:8443/ts1","credential":{"name":"canary_node_credential_72bd6","kind":"environment"},"serverName":"edge-a.example.com","name":"Edge A","id":"edge-a"},{"endpoint":"https://edge-b.example.net/ts1","id":"edge-b"}],"version":1}
+            {"policy":{"ruleSetIds":["baseline","ads"],"defaultPool":"primary"},"pools":[{"selector":"auto","members":["edge-a","edge-b"],"id":"primary"}],"nodes":[{"endpoint":"https://edge-a.example.com:8443/lingran","credential":{"name":"canary_node_credential_72bd6","kind":"environment"},"serverName":"edge-a.example.com","name":"Edge A","id":"edge-a"},{"endpoint":"https://edge-b.example.net/lingran","id":"edge-b"}],"version":1}
             """;
         var parsed = Fixtures.Parse(ConfigCodec.ParseClient(reordered));
         Assert.Equal(Fixtures.Client(), parsed);

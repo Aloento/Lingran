@@ -17,7 +17,7 @@ public sealed class ServerHostFastTcpRawDefaultsTests
         using IssuedBearerToken issued = await service.IssueAsync("raw-defaults", TimeSpan.FromMinutes(5));
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: 18443), store, "127.0.0.1", 4443, 443);
-        document["quicStream"]!["profile"] = "streamCoreV1";
+        document["quicStream"]!["profile"] = "streamCore";
         document["quicStream"]!["tcpFallback"] = true;
         return document;
     }
@@ -42,6 +42,7 @@ public sealed class ServerHostFastTcpRawDefaultsTests
     private static string WinDivertRoot(string root)
     {
         File.WriteAllBytes(Path.Combine(root, "WinDivert.dll"), []);
+        File.WriteAllBytes(Path.Combine(root, "WinDivert64.sys"), []);
         return root;
     }
 
@@ -66,7 +67,7 @@ public sealed class ServerHostFastTcpRawDefaultsTests
         Assert.Contains("check-config: accepted", stdout, StringComparison.Ordinal);
         Assert.Contains("fasttcp-bootstrap: targetPort=4444", stdout, StringComparison.Ordinal);
         Assert.Contains("auto=true", stdout, StringComparison.Ordinal);
-        Assert.Contains("fasttcp-raw: device=windivert supply=bundled-or-configured filter=tcp and tcp.DstPort == 4444", stdout, StringComparison.Ordinal);
+        Assert.Contains("fasttcp-raw: device=windivert supply=bundled-or-configured filter=" + Lingran.FastTcp.Raw.FastTcpRawWinDivertFilter.BuildServer(System.Net.IPAddress.Loopback, 4444), stdout, StringComparison.Ordinal);
         Assert.Contains("port=4444", stdout, StringComparison.Ordinal);
         Assert.Contains("protocolProfile=lossy-wan", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain(Convert.ToBase64String(key), stdout + stderr, StringComparison.Ordinal);
@@ -91,7 +92,7 @@ public sealed class ServerHostFastTcpRawDefaultsTests
         Assert.Contains("StreamCore and TLS-TCP remain available.", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("fasttcp-raw:", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("fasttcp-bootstrap:", stdout, StringComparison.Ordinal);
-        Assert.Contains("carrier: StreamCoreV1", stdout, StringComparison.Ordinal);
+        Assert.Contains("carrier: StreamCore", stdout, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -149,7 +150,7 @@ public sealed class ServerHostFastTcpRawDefaultsTests
         Assert.Equal(key, options.AdmissionKey);
         Assert.NotNull(options.Authority);
         Assert.Equal(root, options.Device.WinDivertDllPath);
-        Assert.Equal("tcp and tcp.DstPort == 4444", options.Device.WinDivertFilter);
+        Assert.Equal(Lingran.FastTcp.Raw.FastTcpRawWinDivertFilter.BuildServer(System.Net.IPAddress.Loopback, 4444), options.Device.WinDivertFilter);
 
         ServerHostFastTcpRawResolution missingKey = ServerHostFastTcpRawDefaults.Resolve(defaults,
             environment: static _ => null, platform: FastTcpRawPlatform.Windows, winDivertSearchRoots: [root]);

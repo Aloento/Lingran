@@ -7,7 +7,7 @@ public sealed class ConfigDiagnosticProbeTests
 {
     private const string DnsFakeIpPrefix = "config.dns-fake-ip.";
     private const string EncryptedDnsPrefix = "config.encrypted-dns.";
-    private const string Ts1AuthPrefix = "config.ts1-auth.";
+    private const string LingranAuthPrefix = "config.lingran-auth.";
     private const string LocalPortsAclPrefix = "config.local-ports-acl.";
     private const string SystemProxyPrefix = "config.system-proxy.";
 
@@ -202,94 +202,94 @@ public sealed class ConfigDiagnosticProbeTests
     }
 
     [Fact]
-    public async Task Ts1Auth_MissingCredentialReference_IsNotSupported()
+    public async Task LingranAuth_MissingCredentialReference_IsNotSupported()
     {
         var probes = ConfigDiagnosticProbes.Create(ConfigProbeTestData.Options(
-            ConfigProbeTestData.Client(), ts1Auth: ValidTs1Facts()));
-        var result = await RunAsync(probes.Ts1Auth, ConfigDiagnosticCheckIds.Ts1Auth);
+            ConfigProbeTestData.Client(), lingranAuth: ValidLingranFacts()));
+        var result = await RunAsync(probes.LingranAuth, ConfigDiagnosticCheckIds.LingranAuth);
 
         Assert.Equal(MeasurementState.Measured, result.State);
         Assert.Equal(EvidenceConclusion.NotSupported, result.Conclusion);
-        Assert.Equal("credential-reference-missing", Value(result, Ts1AuthPrefix + "outcome"));
-        Assert.Equal("1", Value(result, Ts1AuthPrefix + "node-count"));
-        Assert.Equal("0", Value(result, Ts1AuthPrefix + "credential-reference-count"));
-        Assert.Equal("1", Value(result, Ts1AuthPrefix + "missing-credential-reference-count"));
+        Assert.Equal("credential-reference-missing", Value(result, LingranAuthPrefix + "outcome"));
+        Assert.Equal("1", Value(result, LingranAuthPrefix + "node-count"));
+        Assert.Equal("0", Value(result, LingranAuthPrefix + "credential-reference-count"));
+        Assert.Equal("1", Value(result, LingranAuthPrefix + "missing-credential-reference-count"));
     }
 
     [Fact]
-    public async Task Ts1Auth_AllObservedValid_IsSupported()
+    public async Task LingranAuth_AllObservedValid_IsSupported()
     {
         var probes = ConfigDiagnosticProbes.Create(ConfigProbeTestData.Options(
-            ConfigProbeTestData.Client(withCredential: true), ts1Auth: ValidTs1Facts()));
-        var result = await RunAsync(probes.Ts1Auth, ConfigDiagnosticCheckIds.Ts1Auth);
+            ConfigProbeTestData.Client(withCredential: true), lingranAuth: ValidLingranFacts()));
+        var result = await RunAsync(probes.LingranAuth, ConfigDiagnosticCheckIds.LingranAuth);
 
         Assert.Equal(MeasurementState.Measured, result.State);
         Assert.Equal(EvidenceConclusion.Supported, result.Conclusion);
-        Assert.Equal("validated", Value(result, Ts1AuthPrefix + "outcome"));
-        Assert.Equal("1", Value(result, Ts1AuthPrefix + "node-count"));
-        Assert.Equal("1", Value(result, Ts1AuthPrefix + "credential-reference-count"));
-        Assert.Equal("0", Value(result, Ts1AuthPrefix + "missing-credential-reference-count"));
-        Assert.Equal("matches", Value(result, Ts1AuthPrefix + "certificate-identity"));
-        Assert.Equal("valid", Value(result, Ts1AuthPrefix + "authentication-material"));
-        Assert.Equal("within-validity-window", Value(result, Ts1AuthPrefix + "clock"));
-        Assert.True(HasLimitation(result, Ts1AuthPrefix + "config-and-facts-only"));
+        Assert.Equal("validated", Value(result, LingranAuthPrefix + "outcome"));
+        Assert.Equal("1", Value(result, LingranAuthPrefix + "node-count"));
+        Assert.Equal("1", Value(result, LingranAuthPrefix + "credential-reference-count"));
+        Assert.Equal("0", Value(result, LingranAuthPrefix + "missing-credential-reference-count"));
+        Assert.Equal("matches", Value(result, LingranAuthPrefix + "certificate-identity"));
+        Assert.Equal("valid", Value(result, LingranAuthPrefix + "authentication-material"));
+        Assert.Equal("within-validity-window", Value(result, LingranAuthPrefix + "clock"));
+        Assert.True(HasLimitation(result, LingranAuthPrefix + "config-and-facts-only"));
     }
 
     [Fact]
-    public async Task Ts1Auth_ObservedFailures_AreNotSupported()
+    public async Task LingranAuth_ObservedFailures_AreNotSupported()
     {
         var client = ConfigProbeTestData.Client(withCredential: true);
-        var failures = new (Ts1AuthFacts Facts, string Outcome)[]
+        var failures = new (LingranAuthFacts Facts, string Outcome)[]
         {
-            (ValidTs1Facts() with { CertificateMatchesConfiguredIdentity = false }, "certificate-identity-mismatch"),
-            (ValidTs1Facts() with { AuthenticationMaterialValid = false }, "authentication-material-invalid"),
-            (ValidTs1Facts() with { ClockWithinValidityWindow = false }, "clock-outside-validity-window"),
+            (ValidLingranFacts() with { CertificateMatchesConfiguredIdentity = false }, "certificate-identity-mismatch"),
+            (ValidLingranFacts() with { AuthenticationMaterialValid = false }, "authentication-material-invalid"),
+            (ValidLingranFacts() with { ClockWithinValidityWindow = false }, "clock-outside-validity-window"),
         };
 
         foreach (var (facts, outcome) in failures)
         {
-            var probes = ConfigDiagnosticProbes.Create(ConfigProbeTestData.Options(client, ts1Auth: facts));
-            var result = await RunAsync(probes.Ts1Auth, ConfigDiagnosticCheckIds.Ts1Auth);
+            var probes = ConfigDiagnosticProbes.Create(ConfigProbeTestData.Options(client, lingranAuth: facts));
+            var result = await RunAsync(probes.LingranAuth, ConfigDiagnosticCheckIds.LingranAuth);
             Assert.Equal(MeasurementState.Measured, result.State);
             Assert.Equal(EvidenceConclusion.NotSupported, result.Conclusion);
-            Assert.Equal(outcome, Value(result, Ts1AuthPrefix + "outcome"));
+            Assert.Equal(outcome, Value(result, LingranAuthPrefix + "outcome"));
         }
     }
 
     [Fact]
-    public async Task Ts1Auth_MissingObservations_AreIndeterminate()
+    public async Task LingranAuth_MissingObservations_AreIndeterminate()
     {
         var probes = ConfigDiagnosticProbes.Create(ConfigProbeTestData.Options(
             ConfigProbeTestData.Client(withCredential: true)));
-        var result = await RunAsync(probes.Ts1Auth, ConfigDiagnosticCheckIds.Ts1Auth);
+        var result = await RunAsync(probes.LingranAuth, ConfigDiagnosticCheckIds.LingranAuth);
 
         Assert.Equal(MeasurementState.Measured, result.State);
         Assert.Equal(EvidenceConclusion.Indeterminate, result.Conclusion);
-        Assert.Equal("observations-missing", Value(result, Ts1AuthPrefix + "outcome"));
-        Assert.Equal("unknown", Value(result, Ts1AuthPrefix + "certificate-identity"));
-        Assert.Equal("unknown", Value(result, Ts1AuthPrefix + "authentication-material"));
-        Assert.Equal("unknown", Value(result, Ts1AuthPrefix + "clock"));
-        Assert.True(HasLimitation(result, Ts1AuthPrefix + "observations-missing"));
+        Assert.Equal("observations-missing", Value(result, LingranAuthPrefix + "outcome"));
+        Assert.Equal("unknown", Value(result, LingranAuthPrefix + "certificate-identity"));
+        Assert.Equal("unknown", Value(result, LingranAuthPrefix + "authentication-material"));
+        Assert.Equal("unknown", Value(result, LingranAuthPrefix + "clock"));
+        Assert.True(HasLimitation(result, LingranAuthPrefix + "observations-missing"));
     }
 
     [Fact]
-    public async Task Ts1Auth_UnresolvedDefaultPool_IsUnavailable()
+    public async Task LingranAuth_UnresolvedDefaultPool_IsUnavailable()
     {
         var options = ConfigProbeTestData.Options(
-            ConfigProbeTestData.Client(withCredential: true), ts1Auth: ValidTs1Facts());
-        var missingPool = new Ts1AuthDiagnosticProbe(options.Client with { Pools = [] }, options.Ts1Auth);
-        var missingPoolResult = await RunAsync(missingPool, ConfigDiagnosticCheckIds.Ts1Auth);
+            ConfigProbeTestData.Client(withCredential: true), lingranAuth: ValidLingranFacts());
+        var missingPool = new LingranAuthDiagnosticProbe(options.Client with { Pools = [] }, options.LingranAuth);
+        var missingPoolResult = await RunAsync(missingPool, ConfigDiagnosticCheckIds.LingranAuth);
         Assert.Equal(MeasurementState.Unavailable, missingPoolResult.State);
         Assert.Equal(EvidenceConclusion.Indeterminate, missingPoolResult.Conclusion);
-        Assert.Equal("default-pool-missing", Value(missingPoolResult, Ts1AuthPrefix + "outcome"));
-        Assert.True(HasLimitation(missingPoolResult, Ts1AuthPrefix + "invalid-config"));
+        Assert.Equal("default-pool-missing", Value(missingPoolResult, LingranAuthPrefix + "outcome"));
+        Assert.True(HasLimitation(missingPoolResult, LingranAuthPrefix + "invalid-config"));
 
-        var missingNode = new Ts1AuthDiagnosticProbe(
+        var missingNode = new LingranAuthDiagnosticProbe(
             options.Client with { Nodes = [ConfigProbeTestData.Node("node-b", withCredential: true)] },
-            options.Ts1Auth);
-        var missingNodeResult = await RunAsync(missingNode, ConfigDiagnosticCheckIds.Ts1Auth);
+            options.LingranAuth);
+        var missingNodeResult = await RunAsync(missingNode, ConfigDiagnosticCheckIds.LingranAuth);
         Assert.Equal(MeasurementState.Unavailable, missingNodeResult.State);
-        Assert.Equal("default-pool-invalid", Value(missingNodeResult, Ts1AuthPrefix + "outcome"));
+        Assert.Equal("default-pool-invalid", Value(missingNodeResult, LingranAuthPrefix + "outcome"));
     }
 
     [Fact]
@@ -546,7 +546,7 @@ public sealed class ConfigDiagnosticProbeTests
         {
             (probes.DnsFakeIp, ConfigDiagnosticCheckIds.DnsFakeIp),
             (probes.EncryptedDns, ConfigDiagnosticCheckIds.EncryptedDns),
-            (probes.Ts1Auth, ConfigDiagnosticCheckIds.Ts1Auth),
+            (probes.LingranAuth, ConfigDiagnosticCheckIds.LingranAuth),
             (probes.LocalPortsAcl, ConfigDiagnosticCheckIds.LocalPortsAcl),
             (probes.SystemProxy, ConfigDiagnosticCheckIds.SystemProxy),
         };
@@ -612,7 +612,7 @@ public sealed class ConfigDiagnosticProbeTests
         var registry = DiagnosticRegistry.CreateDefault();
         registry.RegisterProbe(ConfigDiagnosticCheckIds.DnsFakeIp, new ThrowingProbe());
         registry.RegisterProbe(ConfigDiagnosticCheckIds.EncryptedDns, probes.EncryptedDns);
-        registry.RegisterProbe(ConfigDiagnosticCheckIds.Ts1Auth, probes.Ts1Auth);
+        registry.RegisterProbe(ConfigDiagnosticCheckIds.LingranAuth, probes.LingranAuth);
         registry.RegisterProbe(ConfigDiagnosticCheckIds.LocalPortsAcl, probes.LocalPortsAcl);
         registry.RegisterProbe(ConfigDiagnosticCheckIds.SystemProxy, probes.SystemProxy);
 
@@ -648,7 +648,7 @@ public sealed class ConfigDiagnosticProbeTests
         {
             (probes.DnsFakeIp, ConfigDiagnosticCheckIds.DnsFakeIp),
             (probes.EncryptedDns, ConfigDiagnosticCheckIds.EncryptedDns),
-            (probes.Ts1Auth, ConfigDiagnosticCheckIds.Ts1Auth),
+            (probes.LingranAuth, ConfigDiagnosticCheckIds.LingranAuth),
             (probes.LocalPortsAcl, ConfigDiagnosticCheckIds.LocalPortsAcl),
             (probes.SystemProxy, ConfigDiagnosticCheckIds.SystemProxy),
         };
@@ -689,7 +689,7 @@ public sealed class ConfigDiagnosticProbeTests
         PlaintextFallbackObserved = false,
     };
 
-    private static Ts1AuthFacts ValidTs1Facts() => new()
+    private static LingranAuthFacts ValidLingranFacts() => new()
     {
         CertificateMatchesConfiguredIdentity = true,
         AuthenticationMaterialValid = true,
