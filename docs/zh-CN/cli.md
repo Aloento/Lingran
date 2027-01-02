@@ -7,9 +7,9 @@
 ## 客户端命令
 
 ```text
-lingran check-config --config <file> [--secret-file-root <dir>] [--check-secrets] [--trust-root <file>] [--dns-trust-root <file>] [--l3 --l3-state-dir <dir>] [--rule-set-store <dir>] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--system-dns --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]]
+lingran check-config --config <file> [--secret-file-root <dir>] [--check-secrets] [--trust-root <file>] [--dns-trust-root <file>] [--rule-set-store <dir>] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--system-dns --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]]
 lingran simulate-policy --config <file> --facts <file> [--rule-set-store <dir>]
-lingran run --config <file> [--secret-file-root <dir>] [--trust-root <file>] [--dns-trust-root <file>] [--rule-set-store <dir>] [--streamcore-rate-control fate|brutal|bbr] [--streamcore-rate-mbps <n>] [--streamcore-udp-offload] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--tun-adapter <name> --tun-state-dir <dir> [--tun-create] [--tun-wintun-dll <file>]] [--l3 --l3-state-dir <dir>] [--system-dns --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]]
+lingran run --config <file> [--secret-file-root <dir>] [--trust-root <file>] [--dns-trust-root <file>] [--rule-set-store <dir>] [--streamcore-rate-control fate|brutal|bbr] [--streamcore-rate-mbps <n>] [--streamcore-udp-offload] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--tun-state-dir <dir>] [--tun-adapter <name>] [--tun-create] [--tun-wintun-dll <file>] [--system-dns --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]]
 lingran system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]
 lingran system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]
 lingran system-dns-restore --system-dns-state-dir <dir> [--system-dns-interface <name>] [--system-dns-service <name>]
@@ -23,7 +23,7 @@ lingran help
 
 ### check-config
 
-解析并校验 JSON 文档、绝对路径与默认路由策略，不打开 socket。`--check-secrets` 还会解析凭据并校验宿主组合（证书/私钥、监听器与载体配置），需要 `--trust-root`。退出码：`0` 接受，`1` 运行时或策略失败，`2` 用法错误，`3` check-config 拒绝。带 `--system-dns` 时还会校验接管策略与状态目录，并打印选中的目标、监听器与直连上游模式；它不绑定 53 端口、不写日志，也不修改操作系统 DNS 设置。
+解析并校验 JSON 文档、绝对路径与默认路由策略，不打开 socket。`mode` 为 `split` 或 `full` 的 `tun` 配置段也会在此校验，包括 TUN 选项与路由检查，但不打开设备、不创建状态目录、不修改路由也不提权。`--check-secrets` 还会解析凭据并校验宿主组合（证书/私钥、监听器与载体配置），需要 `--trust-root`。退出码：`0` 接受，`1` 运行时或策略失败，`2` 用法错误，`3` check-config 拒绝。带 `--system-dns` 时还会校验接管策略与状态目录，并打印选中的目标、监听器与直连上游模式；它不绑定 53 端口、不写日志，也不修改操作系统 DNS 设置。
 
 ### simulate-policy
 
@@ -42,17 +42,19 @@ lingran help
 
 ### run
 
-组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认单节点 `streamCore` 组合三级链：基于 UDP 的 StreamCore → FastTCP raw（`lossyWan`，端口 `quicStream.port + 1`）→ 同端口 TLS-TCP 回退。FastTCP raw 读取共享的 `LINGRAN_FASTTCP_ADMISSION_KEY`，并自动检测已有 Linux TUN 接口或 Windows WinDivert 供应；如果密钥、设备或权限不可用，客户端打印 `cli.fasttcp_raw_skipped` 警告并继续使用 StreamCore → TLS-TCP。`fastTcpFallback: false` 跳过 raw 层；遗留 raw-only 模式（raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback`）失败关闭。`tlsTcp` 直接选择 TLS-TCP；`http3Exit` 选择 HTTP/3 cover 配置。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。仅当 StreamCore 活跃时，SOCKS5 UDP ASSOCIATE 使用原生 StreamCore 数据报承载（TLS-TCP、FastTCP raw 与 HTTP/3 对 UDP 失败关闭，切换走会关闭已有 UDP 关联）。`--l3 --l3-state-dir <dir>` 是独立的显式模式，需要 `l3` 配置段与 `--trust-root`。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
+组合配置的客户端宿主，启动回环 SOCKS5/HTTP CONNECT 监听器并等待 Ctrl+C。默认单节点 `streamCore` 组合三承载链：基于 UDP 的 StreamCore → FastTCP raw（`lossyWan`，端口 `quicStream.port + 1`）→ 同端口 TLS-TCP 回退；三种承载都承载 TCP、UDP 与 ICMPv4/ICMPv6 echo。StreamCore 与 FastTCP raw 对 UDP 与 ICMP echo 使用原生不可靠数据报；TLS-TCP 在 TLS-TCP 流内以有界 FIFO 消息流承载 UDP 关联，并在单条流内串行承载 ICMP echo，因此较慢，但在只有 TCP 可用时可用。FastTCP raw 读取共享的 `LINGRAN_FASTTCP_ADMISSION_KEY`，并自动检测已有 Linux TUN 接口或 Windows WinDivert 供应；如果密钥、设备或权限不可用，客户端打印 `cli.fasttcp_raw_skipped` 警告并继续使用 StreamCore → TLS-TCP。`fastTcpFallback: false` 跳过 raw 层；遗留 raw-only 模式（raw 块配合 `tcpFallback: false` 且未设置 `fastTcpFallback`）失败关闭。`tlsTcp` 直接选择 TLS-TCP。`--trust-root` 必需（1–64 个 PEM CERTIFICATE 块），并替代平台信任用于所有 `quicStream` 载体。SOCKS5 UDP ASSOCIATE 经活跃承载的 UDP 路径传输；切换活跃承载会关闭已有 UDP 与 ICMP 关联，绝不迁移它们。`--system-dns` 是另一个显式 opt-in，会把系统解析器重定向到本地转发器；见下文。
 
 当配置需要当前进程缺少的权限时，交互式 `run` 会按需请求提权；见下文“按需提权”。
 
-StreamCore 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate`）、`--streamcore-rate-mbps <n>`（仅配合 `brutal`，`0 < n <= 100000`）与 `--streamcore-udp-offload`（Linux GSO/GRO，默认关闭；不支持的内核回退到托管路径）。在非 Linux 或非 StreamCore profile 上请求 `--streamcore-udp-offload` 会被拒绝。`--tls12-compatibility` 是 ServerHost 选项，对 QUIC 会被拒绝。
+**自动 TUN 宿主。** 当配置包含 `mode` 为 `split` 或 `full` 的 `tun` 配置段时，`run` 还会自动启动跨平台 TUN 宿主以及全局/分流 VPN 数据路径；不需要单独的显式启用参数。`run` 仍需要 `--trust-root` 与至少一个已连接的直接中继端点（否则为 `cli.tun_relay_unavailable`）。`--tun-state-dir <dir>` 在 Windows、Linux 与 macOS 上均可选，默认使用 LocalApplicationData/Lingran/tun 并提供安全临时回退。`--tun-adapter <name>`（默认 `Lingran`）、`--tun-create` 与 `--tun-wintun-dll <file>` 是 Windows 专用的可选控制项；Linux 与 macOS 拒绝这些参数，并自动选择平台 TUN 设备。TUN `full` 捕获全部 IPv4 流量，并在 `tun.includeIpv6` 启用（默认 true）时捕获 IPv6；`split` 只捕获配置的 CIDR。自定义 DNS、`systemProxy.enabled`、`--rule-set-store` 与 `--system-dns` 不能与 TUN 组合。发往 UDP/53 的 DNS 是普通隧道 UDP 载荷，不是本地 DNS 代理。TCP 由进程内用户态栈终结，TCP、UDP 与 ICMP 流经同一 ClientHost 策略与选中的承载分发，没有直连回退。回滚失败会保留日志并以非零退出；启动恢复要求适配器存在。见 [TUN 与 VPN](tun.md)。
+
+StreamCore 选项：`--streamcore-rate-control fate|brutal|bbr`（默认 `fate`）、`--streamcore-rate-mbps <n>`（仅配合 `brutal`，`0 < n <= 100000`）与 `--streamcore-udp-offload`（Linux GSO/GRO，默认关闭；不支持的内核回退到托管路径）。在非 Linux 或非 StreamCore profile 上请求 `--streamcore-udp-offload` 会被拒绝。`--tls12-compatibility` 是 ServerHost 选项，对 `quicStream` 会被拒绝。
 
 FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps 初始 pacing 与自适应弱网调优）；显式 `protocolProfile: default` 选择原始调优。Linux 上 TLS-TCP 可用时优先原生 OpenSSL 3 并请求 kTLS，否则使用平台 TLS；`LINGRAN_TLS_TCP_TLS_BACKEND=portable|platform|openssl|auto` 可覆盖后端，`LINGRAN_TLS_TCP_KTLS=0` 关闭 kTLS。TLS-TCP 多载体自动调优默认启用，但仅在存在有效的正数 `LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS` 探测值时选择高带宽配置（>=300 Mbps：4 个载体、固定 24 MiB 窗口、最多 8 条流；更低的值：1 个自适应载体；缺失/无效：单载体手动默认值）。`LINGRAN_TLS_TCP_AUTO_HB=0` 禁用自动策略，`LINGRAN_TLS_TCP_CARRIERS` 显式设置载体数量。
 
 ### 按需提权
 
-在打开特权设备或修改系统状态之前，如果当前进程缺少所需权限，且标准输入、输出和错误都连接到交互式终端，CLI 会请求提权。Windows 使用 UAC 提示；Linux 与 macOS 使用 `sudo`，并通过 `--preserve-env` 保留 `LINGRAN_*` 变量以及任何配置的 FastTCP admission key 环境变量。Lingran 从不读取密码，密码仅由原生 sudo 提示处理。必选操作包括 `run --system-dns`、`run --tun-adapter ... --tun-state-dir ...`、`run --l3 --l3-state-dir ...`、`system-dns-restore`、`system-dns-recover` 以及 Linux 的 `network-tuning apply`/`restore`。默认三级链把 FastTCP raw 提权视为可选操作：仅当 raw 密钥、设备和配置都能解析，且当前进程缺少网络管理员权限时才请求；拒绝或取消后打印警告并继续使用 StreamCore → TLS-TCP。遗留 raw-only 模式失败关闭。无法自动请求时（stdio 重定向、`LINGRAN_NO_ELEVATION=1`，或提权重启后仍缺少权限），CLI 打印提权错误和可直接复制的命令。必选提权被拒绝、取消或启动失败时退出码为 `126`；状态与校验命令从不请求提权。提权成功时，交互式父进程等待提权子进程，并以子进程退出码结束。提权后的子进程带有 `LINGRAN_ELEVATION_ATTEMPT=1`，用于防止重复启动循环。
+在打开特权设备或修改系统状态之前，如果当前进程缺少所需权限，且标准输入、输出和错误都连接到交互式终端，CLI 会请求提权。Windows 使用 UAC 提示；Linux 与 macOS 使用 `sudo`，并通过 `--preserve-env` 保留 `LINGRAN_*` 变量以及任何配置的 FastTCP admission key 环境变量。Lingran 从不读取密码，密码仅由原生 sudo 提示处理。必选操作包括 `run --system-dns`、`tun.mode` 为 `split` 或 `full` 且操作系统要求提权来打开 TUN 设备或修改路由的 `run`、`system-dns-restore`、`system-dns-recover` 以及 Linux 的 `network-tuning apply`/`restore`。默认三级链把 FastTCP raw 提权视为可选操作：仅当 raw 密钥、设备和配置都能解析，且当前进程缺少网络管理员权限时才请求；拒绝或取消后打印警告并继续使用 StreamCore → TLS-TCP。遗留 raw-only 模式失败关闭。无法自动请求时（stdio 重定向、`LINGRAN_NO_ELEVATION=1`，或提权重启后仍缺少权限），CLI 打印提权错误和可直接复制的命令。必选提权被拒绝、取消或启动失败时退出码为 `126`；状态与校验命令从不请求提权。提权成功时，交互式父进程等待提权子进程，并以子进程退出码结束。提权后的子进程带有 `LINGRAN_ELEVATION_ATTEMPT=1`，用于防止重复启动循环。
 
 ### system-proxy-restore 与 system-proxy-recover
 
@@ -62,7 +64,7 @@ FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps �
 
 `--system-dns` 是 `run` 的显式 opt-in（`check-config` 也接受以做校验），必须配合 `--system-dns-state-dir <已存在的绝对非重解析目录>`；目录中若存在 `journal.json` 与 `writer.lock`，它们必须是普通文件。它要求自定义 DNS 使用 IP 字面量端点并由 `--dns-trust-root` 保护的加密 `doh`/`dot` 上游，或位于回环地址的 `udp`/`tcp` 上游；`system` 模式、Fake-IP、远程明文与主机名端点都会被拒绝。Windows 上可用 `--system-dns-interface <名称>` 指定网卡；省略时使用活动的 IPv4 默认路由网卡。macOS 上必须用 `--system-dns-service <名称>` 选择确切的 `networksetup` 服务。Linux 拒绝这两个目标参数。
 
-客户端在 UDP 与 TCP 上同时绑定 `127.0.0.1:53` 与 `[::1]:53`，并把查询直接转发到配置的上游，而不是经代理隧道。绑定或策略失败不会修改系统 DNS。修改前会写入带完整性校验的原始解析器状态日志；步骤失败或被取消时回滚已完成的改动并返回非零；若无法验证回滚结果，则保留日志并需要恢复。正常退出与取消会在监听器停止前恢复已修改的内容。未解决的日志会阻止下一次接管（`cli.system_dns_recovery_required`），直到用相同状态目录、目标参数和足够权限运行 `system-dns-restore`（写回捕获的值）或 `system-dns-recover`（恢复被中断的会话）。恢复失败会保留日志并返回非零。没有崩溃自动恢复或看门狗。`--system-dns` 与 `--l3`、`--tun-*` 冲突。
+客户端在 UDP 与 TCP 上同时绑定 `127.0.0.1:53` 与 `[::1]:53`，并把查询直接转发到配置的上游，而不是经代理隧道。绑定或策略失败不会修改系统 DNS。修改前会写入带完整性校验的原始解析器状态日志；步骤失败或被取消时回滚已完成的改动并返回非零；若无法验证回滚结果，则保留日志并需要恢复。正常退出与取消会在监听器停止前恢复已修改的内容。未解决的日志会阻止下一次接管（`cli.system_dns_recovery_required`），直到用相同状态目录、目标参数和足够权限运行 `system-dns-restore`（写回捕获的值）或 `system-dns-recover`（恢复被中断的会话）。恢复失败会保留日志并返回非零。没有崩溃自动恢复或看门狗。`--system-dns` 与 TUN 模式（`tun.mode` 为 split/full）及 `--tun-*` 选项冲突。
 
 交互式 `run --system-dns`、`system-dns-restore` 与 `system-dns-recover` 在需要时会自动请求提权（见上文“按需提权”）。
 
@@ -84,13 +86,13 @@ FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps �
 | `--facts <file>` | 仅 `simulate-policy`。严格合成流事实 JSON。 |
 | `--secret-file-root <dir>` | 仅属主可访问的目录，包含文件凭据引用（`kind: file`）。 |
 | `--check-secrets` | 仅 `check-config`：解析凭据并校验宿主组合；需要 `--trust-root`。 |
-| `--trust-root <file>` | PEM CERTIFICATE 包（1–64 个锚点），替代平台信任用于 StreamCore、FastTCP raw、TLS-TCP 与 http3Exit；`run` 与 `check-config --check-secrets` 必需。 |
+| `--trust-root <file>` | PEM CERTIFICATE 包（1–64 个锚点），替代平台信任用于 StreamCore、FastTCP raw 与 TLS-TCP；`run` 与 `check-config --check-secrets` 必需。 |
 | `--dns-trust-root <file>` | 用于 DoH/DoT DNS 上游的 PEM CERTIFICATE 包（1–64 个锚点）；自定义 DNS 使用任一加密上游时必需。 |
-| `--system-dns` | 仅 `run` 与 `check-config`：启用带本地回环 DNS 转发器的操作系统解析器接管。需要 `--system-dns-state-dir` 与自定义加密或回环 DNS 策略；`run` 需要管理员权限，交互式且缺少权限时会请求 UAC/sudo（见“按需提权”）。与 `--l3`、`--tun-*` 冲突。 |
+| `--system-dns` | 仅 `run` 与 `check-config`：启用带本地回环 DNS 转发器的操作系统解析器接管。需要 `--system-dns-state-dir` 与自定义加密或回环 DNS 策略；`run` 需要管理员权限，交互式且缺少权限时会请求 UAC/sudo（见“按需提权”）。与 TUN 模式及 `--tun-*` 冲突。 |
 | `--system-dns-state-dir <dir>` | 已存在的绝对、非重解析目录，用于接管日志；带 `--system-dns` 以及 `system-dns-restore`/`system-dns-recover` 时必需。 |
 | `--system-dns-interface <name>` | Windows 目标网卡；省略时选择活动的 IPv4 默认路由网卡。可与 `--system-dns` 及两个维护命令一起使用。 |
 | `--system-dns-service <name>` | macOS `networksetup` 服务名；在 macOS 上必需。可与 `--system-dns` 及两个维护命令一起使用。 |
-| `--rule-set-store <dir>` | 使用已初始化本地更新存储的活动 bundle 替代内嵌规则集。在 `tun` 或 `l3` 下被拒绝。 |
+| `--rule-set-store <dir>` | 使用已初始化本地更新存储的活动 bundle 替代内嵌规则集。启用 TUN 模式时被拒绝。 |
 | `--streamcore-rate-control <mode>` | `streamCore` 流的 `fate`（默认）、`brutal` 或 `bbr`。 |
 | `--streamcore-rate-mbps <n>` | 仅 `brutal` 的固定发送速率；`0 < n <= 100000`。 |
 | `--streamcore-udp-offload` | 显式启用自有 StreamCore UDP socket 上的 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`。默认关闭。 |
@@ -100,12 +102,10 @@ FastTCP raw 默认在两端使用 `protocolProfile: lossyWan`（BBR、100 Mbps �
 | `--store <dir>` | 仅 `rule-sets-bootstrap`：新的空目录或已初始化的存储。 |
 | `--consent` | `network-tuning apply` 与 `restore` 必需；从不隐含于配置或 `run`。 |
 | `--persist` | 仅 `network-tuning apply`：安装自有 `sysctl.d` drop-in 以持久化。 |
-| `--tun-adapter <name>` | `run` 的 Windows TUN opt-in；需要 `tun` 配置段与 `--tun-state-dir`。与 `--l3` 互斥。 |
-| `--tun-state-dir <dir>` | 绝对、非重解析目录，用于独占 TUN 宿主锁与持久路由日志。 |
-| `--tun-create` | 使用官方 Wintun 驱动创建 Wintun 适配器；只与 `--tun-adapter` 一起有效。 |
-| `--tun-wintun-dll <file>` | 官方 `wintun.dll` 的绝对路径；省略时只加载可执行文件旁的 DLL。 |
-| `--l3` | 为带 `l3` 段的配置显式启用 QUIC-L3 原始 IP TUN 宿主。需要 `--l3-state-dir` 与 `--trust-root`；拒绝 `--tun-*`、`tun`、`systemProxy.enabled`、自定义 DNS 与 `--rule-set-store`。 |
-| `--l3-state-dir <dir>` | 绝对、非重解析状态目录，用于独占 L3 TUN 锁与路由事务日志。 |
+| `--tun-state-dir <dir>` | 当 `tun.mode` 为 split 或 full 时，可选的绝对、非重解析目录，用于独占 TUN 宿主锁与持久路由事务日志。默认使用 LocalApplicationData/Lingran/tun 并提供安全临时回退；Windows、Linux 与 macOS 均接受。 |
+| `--tun-adapter <name>` | Windows 专用可选 Wintun 适配器名称，用于启用 TUN 的 `run`；默认 `Lingran`。Linux 与 macOS 自动选择平台 TUN 设备并拒绝该参数。 |
+| `--tun-create` | Windows 专用可选；使用官方 Wintun 驱动创建 Wintun 适配器，而不是打开已有适配器。Linux 与 macOS 拒绝。 |
+| `--tun-wintun-dll <file>` | Windows 专用可选官方 `wintun.dll` 绝对路径；省略时只加载可执行文件旁的 DLL。Linux 与 macOS 拒绝。 |
 | `-h`, `--help` | 打印帮助并退出 0。 |
 
 ## ServerHost 命令
@@ -115,7 +115,6 @@ Lingran.ServerHost serve --config <file> [options]
 Lingran.ServerHost check-config --config <file> [options]
 Lingran.ServerHost token <issue|list|revoke|rotate> --store <dir> [options]
 Lingran.ServerHost service install|uninstall|status [options]
-Lingran.ServerHost service render|install|status|uninstall [options]   # macOS L3 LaunchDaemon helper
 ```
 
 `serve` 校验严格文档并启动 cover/出口监听器；`check-config` 只校验不绑定。`--config` 与 `--store` 在文档要求处必须为绝对路径。令牌管理：
@@ -136,7 +135,7 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--config <file>` | 显式 ServerConfig JSON；`serve` 与 `check-config` 必需。 |
 | `--allow-external-certificate-files` | 允许来自路径或密钥的手动 PEM/PFX 材料；`manualPem` 与 `manualPfx` 在两个命令上都需要。 |
 | `--secret-file-root <dir>` | `kind: file` 的 `SecretReference` 的根目录。 |
-| `--tls12-compatibility` | 为旧版/测试启用 TLS 1.2；文档包含 `quicStream` 或 `l3` 时被拒绝。 |
+| `--tls12-compatibility` | 为旧版/测试启用 TLS 1.2；文档包含 `quicStream` 时被拒绝。 |
 | `--ephemeral-ports-for-testing` | 把公开监听器绑定到未使用的测试端口（仅测试）。 |
 | `--streamcore-rate-control <mode>` | `fate`（默认）、`brutal` 或 `bbr`；显式 StreamCore 节奏/拥塞策略。 |
 | `--streamcore-rate-mbps <n>` | `brutal` 的固定发送速率（Mbps）；`0 < n <= 100000`。 |
@@ -152,19 +151,18 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--fasttcp-raw-protocol-profile <default\|lossy-wan>` | raw FastTCP 协议配置；`lossy-wan`（默认）选择 BBR、100 Mbps 初始 pacing 与自适应弱网调优，且必须与客户端一致。 |
 | `--windows-service <name>`、`--windows-service-log <file>` | `serve` 之前的 Windows 启动器选项；在服务控制管理器下运行，并把 stdout/stderr 追加到绝对文件。 |
 
-Raw FastTCP 根据配置或默认值在 StreamCore 旁自动启用：端口 `quicStream.port + 1`、配置 `lossyWan`、密钥变量 `LINGRAN_FASTTCP_ADMISSION_KEY`、自动检测 Linux TUN 或 Windows WinDivert 供应，并使用 `tokenStoreDirectory` 在真实 cover 监听器上自动挂载 bootstrap 端点。缺少密钥、设备或权限时会打印警告，cover/StreamCore/TLS-TCP 继续运行。`fastTcpRaw.enabled: false` 关闭 raw 监听器；显式 `enabled: true` 或显式 `--fasttcp-raw-*` CLI 参数保持严格，缺少前置条件时失败。见[服务器配置](server.md#quicstream-字段)。
+Raw FastTCP 根据配置或默认值在 StreamCore 旁自动启用：端口 `quicStream.port + 1`、配置 `lossyWan`、密钥变量 `LINGRAN_FASTTCP_ADMISSION_KEY`、自动检测 Linux TUN 或 Windows WinDivert 供应，并使用 `tokenStoreDirectory` 在真实 cover 监听器上自动挂载 bootstrap 端点。它承载 TCP、UDP 与 ICMPv4/ICMPv6 echo，其中 UDP 与 ICMP echo 使用原生外观数据报通道。缺少密钥、设备或权限时会打印警告，cover/StreamCore/TLS-TCP 继续运行。`fastTcpRaw.enabled: false` 关闭 raw 监听器；显式 `enabled: true` 或显式 `--fasttcp-raw-*` CLI 参数保持严格，缺少前置条件时失败。见[服务器配置](server.md#quicstream-字段)。
 
-服务管理（见[服务器配置](server.md#服务管理)与 [macOS L3 辅助](l3-host.md)）：
+服务管理（见[服务器配置](server.md#服务管理)）：
 
 ```text
 Lingran.ServerHost service install --config <file> [--name <name>] [--user <user>] [--group <group>] [--dry-run]        # Linux/macOS
 Lingran.ServerHost service install --config <file> [--name <name>] [--log <file>] [--no-start] [--dry-run]        # Windows
 Lingran.ServerHost service uninstall [--name <name>]
 Lingran.ServerHost service status [--name <name>]
-Lingran.ServerHost service render    --config <file> [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>] [--server-executable <file>]   # macOS L3
 ```
 
-默认名称是 `lingran-server`；`--user`/`--group` 仅 Linux/macOS，`--log`/`--no-start` 仅 Windows。macOS L3 LaunchDaemon 辅助默认标签为 `com.lingran.l3-gateway`，在 macOS 上省略 `--name` 等通用选项时选中（预览/安装一致时请带 `--label`）。失败关闭行为与平台细节见[服务器配置](server.md)。
+默认名称是 `lingran-server`；`--user`/`--group` 仅 Linux/macOS，`--log`/`--no-start` 仅 Windows。失败关闭行为与平台细节见[服务器配置](server.md)。
 
 ## 退出码与输出
 
@@ -178,6 +176,7 @@ Lingran.ServerHost service render    --config <file> [--allow-external-certifica
 - [客户端配置](client.md)与[服务器配置](server.md)的 JSON 字段。
 - [协议与模式](protocols.md)的载体与配置。
 - [故障排查](troubleshooting.md)的常见错误代码。
+- [TUN 与 VPN](tun.md) 的捕获配置、权限与限制。
 
 ---
 

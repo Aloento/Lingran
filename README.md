@@ -7,27 +7,26 @@
 > [!NOTE]
 > **The name:** The Chinese name **泠然** (Lingran) comes from *Zhuangzi*, “Free and Easy Wandering” (《庄子·逍遥游》): “夫列子御风而行，泠然善也。” It evokes something light, crisp and graceful—riding on the wind.
 
-**A full-featured C# L3 proxy, optimized for high-loss and unstable networks.**
+**A full-featured C# proxy for high-loss and unstable networks, with TCP, UDP and ICMP over three carriers and TUN/VPN on every platform.**
 
 **English** | [简体中文](README.zh-CN.md) · [Documentation](docs/en/index.md) · [Quick start](docs/en/quick-start.md)
 
 ## What it is
 
-Lingran is a C# L3 proxy built for high-loss and unstable links. Applications use a loopback HTTP or SOCKS5 proxy, or an explicit raw-IP TUN path; the client applies policy, pools, rule sets and optional in-process DNS, then carries allowed traffic to an exit server. The default single-node data plane is a three-tier chain: **StreamCore over UDP with TLS 1.3**, **FastTCP raw** on a dedicated port with the lossy-WAN profile, and **TLS-TCP** fallback for new flows. FastTCP raw activates when the shared admission-key environment variable and a raw device are available; if either is missing, both peers report a clear warning and continue over StreamCore and TLS-TCP without weakening certificate or identity checks. **QUIC-L3** provides an explicit raw-IP TUN tunnel with IPv4/IPv6 forwarding, NAT and ICMP. The server authenticates bearer tokens and enforces a numeric destination allowlist; it never acts as an open relay and there is no direct fallback.
+Lingran is a C# proxy and TUN/VPN client built for high-loss and unstable links. Applications use a loopback HTTP or SOCKS5 proxy, or captured tunnels on Windows, Linux, macOS, Android and iOS; the client applies policy, pools, rule sets and optional in-process DNS, then carries allowed traffic to an exit server. The default single-node data plane is an ordered three-carrier chain: **StreamCore over UDP with TLS 1.3**, **FastTCP raw** on a dedicated port with the lossy-WAN profile, and **TLS-TCP**. Each carrier carries TCP, UDP and ICMPv4/ICMPv6 echo end to end: StreamCore and FastTCP raw use native unreliable datagram paths, while TLS-TCP uses bounded per-association message streams inside its TLS flows and is slower but always available when the TCP path works. FastTCP raw activates when the shared admission-key environment variable and a raw device are available; if either is missing, both peers report a clear warning and continue over StreamCore and TLS-TCP without weakening certificate or identity checks. The server authenticates bearer tokens and enforces a numeric destination allowlist; it never acts as an open relay and there is no direct fallback.
 
 ## Features
 
 | Feature | Notes |
 | :--- | :--- |
-| **QUIC-L3 raw-IP tunnel** | Explicit opt-in (`l3` section plus `--l3 --l3-state-dir`). TLS 1.3 with standard ALPN `h3`, StreamCore admission, dynamic leases and full or split TUN capture. Clients on Linux, Windows and macOS; gateways use kernel forwarding/NAT/ICMP on Linux and macOS 14+, and the WinDivert 2.2.2 gateway on Windows (bundled with Windows x64 archives, or an explicit directory). See [L3 host](docs/en/l3-host.md). |
-| **StreamCore + FastTCP raw + TLS-TCP fallback** | Default chain for a single node (`quicStream.profile: streamCore`). StreamCore uses a shared UDP listener with TLS 1.3 and standard ALPN `h3`, one session per TCP flow and one authenticated TLS/StreamCore admission control session per native UDP association, rate control `fate`/`brutal`/`bbr`, and opt-in Linux GSO/GRO offload. FastTCP raw listens on `quicStream.port + 1` (8444 in the templates) with `protocolProfile: lossyWan`; TLS-TCP falls back on the same port as StreamCore for new flows. Unavailable tiers never migrate or replay existing flows. |
-| **TLS-TCP** | Automatic fallback or explicit `tlsTcp`. Real TCP with TLS 1.3 and standard HTTPS ALPN `h2`, length-framed credit-windowed multiplexing, and native OpenSSL 3 with kTLS preferred on Linux when available. Elsewhere it uses platform TLS 1.3, or the pure C# portable backend where platform TLS 1.3 is unavailable. See [Protocols](docs/en/protocols.md). |
-| **FastTCP raw carrier** | Default middle tier when the admission key and raw device are available (`quicStream.fastTcpRaw`, `protocolProfile: lossyWan`). The raw port defaults to `quicStream.port + 1`. Windows auto-discovers the bundled WinDivert 2.2.2 x64 DLL and driver (or an explicit path); Linux auto-detects an existing TUN interface. Set `LINGRAN_FASTTCP_ADMISSION_KEY` to the same key on both ends. `fastTcpFallback: false` skips the tier; raw-only remains explicit with `tcpFallback: false`. Missing key/device degrades with a warning. |
-| **HTTP/3 cover** | Explicit `http3Exit` on both ends, sharing a public HTTPS/HTTP/3 cover port. TCP exits only; optional client-only `lookProfile: u2Look`. |
-| **Windows TUN** | Explicit foreground opt-in for numeric IPv4 TCP capture through Wintun 0.14.1 (bundled with Windows x64 archives) with elevation. Requires the `tun` section and `run --tun-adapter ... --tun-state-dir ...`. See [Windows TUN](docs/en/windows-tun.md). |
-| **Loopback proxy, DNS and policy** | HTTP CONNECT and SOCKS5 CONNECT on loopback; in-process DNS over UDP, TCP, DoH and DoT; ordered first-match policy, pools, protection floor and 16 embedded rule sets with GitHub feed updates. SOCKS5 UDP ASSOCIATE uses native unreliable StreamCore datagrams while StreamCore is the active carrier; other carriers carry TCP exits only and reject UDP. See [Client](docs/en/client.md). |
-| **Exit server** | HTTPS cover site (welcome, static or reverse mirror), manual PEM/PFX, self-signed or host-owned ACME certificates, bearer token issue/list/revoke/rotate, numeric TCP/UDP allowlists, foreground `serve` and optional `service` management commands. See [Server](docs/en/server.md). |
-| **Desktop and mobile** | Fluent 2 desktop app on the same client runtime; Android and iOS QUIC-L3 clients load shared client JSON (`files/l3/` on Android, App Group on iOS) and can import configuration JSON and trust roots in the app. See [Android](docs/en/android-client.md) and [iOS](docs/en/ios-client.md). |
+| **StreamCore + FastTCP raw + TLS-TCP** | Default chain for a single node (`quicStream.profile: streamCore`). StreamCore runs on a shared UDP listener with TLS 1.3 and ALPN `h3`, one session per TCP flow, rate control `fate`/`brutal`/`bbr` and opt-in Linux GSO/GRO offload. FastTCP raw listens on `quicStream.port + 1` (8444 in the templates) with `protocolProfile: lossyWan`; TLS-TCP shares the StreamCore port for new flows. Lower tiers are used only when better tiers are unavailable, and existing flows never migrate or replay. |
+| **TCP, UDP and ICMP on every carrier** | StreamCore carries UDP associations as authenticated unreliable `LRUD` datagrams and ICMPv4/ICMPv6 echo through portless encrypted control associations. FastTCP raw carries native appearance datagrams for UDP and ICMP echo without falling back to its reliable TCP stream. TLS-TCP carries UDP associations in bounded FIFO message streams and serialized ICMP echo over its TLS flows. Exit allowlists authorize TCP and UDP by destination CIDR and port, and ICMP echo by destination CIDR. |
+| **TLS-TCP** | Automatic fallback or explicit `tlsTcp`. Real TCP with TLS 1.3 and ALPN `h2`, length-framed credit-windowed multiplexing, and native OpenSSL 3 with kTLS preferred on Linux when available. Elsewhere it uses platform TLS 1.3, or the pure C# portable backend where platform TLS 1.3 is unavailable. See [Protocols](docs/en/protocols.md). |
+| **FastTCP raw carrier** | Default middle tier when the admission key and raw device are available (`quicStream.fastTcpRaw`, `protocolProfile: lossyWan`). The raw port defaults to `quicStream.port + 1`. Windows auto-discovers the bundled WinDivert 2.2.2 x64 DLL and driver (or an explicit path); Linux auto-detects an existing TUN interface. Set `LINGRAN_FASTTCP_ADMISSION_KEY` to the same key on both ends. Missing key or device degrades with a warning. |
+| **TUN and VPN on every platform** | CLI and Desktop run a full or split TUN through one shared user-space pipeline: TCP is terminated by the in-process TCP stack, and TCP, UDP (including DNS sent to UDP/53) and ICMPv6 when IPv6 is captured are dispatched through the same policy and selected carrier, with no direct fallback. Android and iOS run a full-tunnel VPN with the same client composition. See [TUN and VPN](docs/en/tun.md). |
+| **Loopback proxy, DNS and policy** | HTTP CONNECT and SOCKS5 CONNECT on loopback; SOCKS5 UDP ASSOCIATE over the active carrier's UDP path; in-process DNS over UDP, TCP, DoH and DoT; ordered first-match policy, pools, protection floor and 16 embedded rule sets with GitHub feed updates. See [Client](docs/en/client.md). |
+| **Exit server** | HTTPS cover site (welcome, static or reverse mirror), manual PEM/PFX, self-signed or host-owned ACME certificates, bearer token issue/list/revoke/rotate, numeric allow rules shared by TCP, UDP and ICMP echo, foreground `serve` and optional `service` management commands. See [Server](docs/en/server.md). |
+| **Desktop and mobile** | Fluent 2 desktop app on the same client runtime; Android and iOS clients load the standard client JSON, trust roots and credential files from app-private storage or the iOS App Group and can import configuration JSON and trust roots in the app. See [Android](docs/en/android-client.md) and [iOS](docs/en/ios-client.md). |
 
 ## Quick start
 
@@ -38,7 +37,7 @@ Follow the full [Quick start: server and client](docs/en/quick-start.md). In sho
 3. Copy the packaged server template to `server.json`, replace placeholders such as `edge.example.com`, create an allowlist entry and a bearer token, validate with `check-config`, then run `serve`.
 4. Copy the packaged client template to `client.json`, set your endpoint hostname, export the token as `LINGRAN_EDGE_A_TOKEN`, validate with `lingran check-config --config client.json --check-secrets --trust-root pki/ca.pem`, then run `lingran run --config client.json --trust-root pki/ca.pem` and point applications at `127.0.0.1:7890`.
 
-For the default FastTCP raw tier, set the same `LINGRAN_FASTTCP_ADMISSION_KEY` (at least 16 bytes) on both ends and make the raw device available (Linux TUN with CAP_NET_ADMIN/root or the bundled WinDivert driver on Windows with elevation). Without the key or device, Lingran warns and continues over StreamCore and TLS-TCP.
+For the default FastTCP raw tier, set the same `LINGRAN_FASTTCP_ADMISSION_KEY` (at least 16 bytes) on both ends and make the raw device available (Linux TUN with CAP_NET_ADMIN/root or the bundled WinDivert driver on Windows with elevation). Without the key or device, Lingran warns and continues over StreamCore and TLS-TCP. To capture system traffic instead of configuring a loopback proxy, set `tun.mode` to `split` or `full`; the CLI starts its TUN host automatically. See [TUN and VPN](docs/en/tun.md).
 
 ## Documentation
 
@@ -49,14 +48,14 @@ For the default FastTCP raw tier, set the same `LINGRAN_FASTTCP_ADMISSION_KEY` (
 | [Quick start](docs/en/quick-start.md) | TLS files, token issuance and the first proxied request |
 | [Server configuration](docs/en/server.md) | Certificates, cover, listeners, allowlists, tokens and service management |
 | [Client configuration](docs/en/client.md) | Proxy, nodes, pools, policy, rule sets, DNS, TUN, system proxy and tuning |
-| [Protocols and modes](docs/en/protocols.md) | StreamCore, TLS-TCP, FastTCP, HTTP/3 cover and QUIC-L3 at a glance |
+| [Protocols and modes](docs/en/protocols.md) | StreamCore, FastTCP raw and TLS-TCP carriers for TCP, UDP and ICMP |
 | [CLI reference](docs/en/cli.md) | Commands, flags, defaults and exit codes for `lingran` and `ServerHost` |
+| [TUN and VPN](docs/en/tun.md) | Shared TUN data path, permissions, platform limits and real-world validation status |
+| [Windows TUN](docs/en/windows-tun.md) | Wintun, NetTCPIP, firewall allowances, journals, cleanup and limits |
 | [Security and trust](docs/en/security.md) | Trust boundaries, secrets, permissions and limits |
-| [Troubleshooting](docs/en/troubleshooting.md) | Fixes for configuration, certificates, transport, DNS, TUN, L3 and policy errors |
-| [QUIC-L3 host](docs/en/l3-host.md) | Raw-IP TUN tunnel configuration, gateways and platform requirements |
-| [Windows TUN](docs/en/windows-tun.md) | Foreground IPv4 TCP capture, journals, cleanup and limits |
-| [Android client](docs/en/android-client.md) | App-private configuration, credentials, VPN capture and limits |
-| [iOS client](docs/en/ios-client.md) | App Group configuration, packet tunnel and limits |
+| [Troubleshooting](docs/en/troubleshooting.md) | Fixes for configuration, certificates, transport, DNS, TUN and policy errors |
+| [Android client](docs/en/android-client.md) | App-private configuration, credentials and full-tunnel VPN |
+| [iOS client](docs/en/ios-client.md) | App Group configuration, full-tunnel VPN and limits |
 | [Release notes](docs/en/release-notes.md) | v1.0.0 scope, upgrade notes and known limitations |
 
 ## Build and test
@@ -78,18 +77,18 @@ python packaging/release/smoke.py --bundle artifacts/release/lingran-1.0.0-linux
 
 ## Security and permissions
 
-- Never put bearer tokens or private keys in configuration JSON. Use environment or owner-only file references for credentials, and keep certificate files, token stores and state directories owner-only.
+- Never put bearer tokens or private keys in configuration JSON. Use environment or owner-only file references for credentials, and keep certificate files, token stores and TUN state directories owner-only.
 - The local proxy listens on loopback only and is not a LAN-sharing proxy. There is no direct fallback, open relay or exit-side DNS lookup.
 - Certificates must match the client-used hostname and be trusted through an explicit `--trust-root` (and a separate `--dns-trust-root` for encrypted DNS).
-- TUN and L3 modes require explicit flags, administrator/elevated privileges where applicable, and careful handling of route journals and state directories. See [Security and trust](docs/en/security.md).
+- TUN and VPN capture need administrator/elevated privileges where the OS requires them, and careful handling of route journals and state directories. TUN capture is fail-closed and never routes around the selected carrier. See [TUN and VPN](docs/en/tun.md) and [Security and trust](docs/en/security.md).
 
 ## Known limitations
 
-- StreamCore carries TCP exits and native SOCKS5 UDP datagrams while active; TLS-TCP, HTTP/3 cover and FastTCP raw carry TCP exits only and fail closed for UDP. QUIC-L3 carries IPv4/IPv6 raw IP and is a separate explicit mode.
-- Desktop and mobile apps provide in-app configuration import from a JSON file or clipboard. Android and iOS clients load their shared client JSON from app-private or App Group storage. Android packages are debug-signed and the iOS simulator package is unsigned; no store-signed mobile release or IPA is provided.
-- Custom DNS and Fake-IP do not run inside TUN or L3 capture modes; an OS-wide kill switch is not provided, and system DNS takeover is an explicit opt-in. The desktop runtime measures TCP payload traffic and live speed for flows through its local loopback entry; CLI, TUN, L3 and mobile hosts do not report those desktop counters.
-- Windows TUN and the Windows L3 gateway require elevation to load their kernel drivers. Windows x64 archives include the unmodified official `wintun.dll` 0.14.1 and WinDivert 2.2.2 x64 `WinDivert.dll`/`WinDivert64.sys`; WinDivert is licensed LGPL-3.0-only (selected from its upstream dual license) with license, notice, provenance and checksums under `licenses/`.
-- System DNS takeover, HTTP/3 cover, Linux GSO/GRO and Windows TUN require explicit opt-in or configuration where noted. FastTCP raw with `lossyWan` is part of the default three-tier configuration and is skipped with a clear warning if its admission key or raw device/permission is unavailable. Linux TLS-TCP auto-tuning only selects high-bandwidth multi-carrier tuning when a valid `LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS` probe is present; otherwise it keeps single-carrier defaults.
+- All three carriers carry TCP, UDP and ICMPv4/ICMPv6 echo, but their behavior differs: StreamCore and FastTCP raw use native unreliable datagrams; TLS-TCP carries UDP and ICMP inside bounded streams in TLS-TCP flows, so it is slower and subject to per-association ordering and loss behavior. Switching the active carrier closes existing UDP and ICMP flows; they are never migrated. TCP and UDP exit rules require both the destination CIDR and a listed port; ICMP echo requires only the destination CIDR.
+- Full-platform TUN/VPN code exists for CLI, Desktop, Android and iOS, with Windows Wintun/NetTCPIP/firewall transaction code and Linux/macOS routing backends. Automated coverage uses fake backends and in-process tests; real elevation, real TUN devices and end-to-end VPN traffic have not yet been validated on target machines. Validate your topology before relying on capture. See [TUN and VPN](docs/en/tun.md).
+- TUN and VPN capture do not provide custom DNS, Fake-IP, a local DNS listener, an OS-wide kill switch or system-proxy integration. DNS queries sent to UDP/53 are ordinary tunneled UDP payload; no capture path bypasses policy. Mobile clients are full-tunnel only and reject `tun.mode: split`.
+- Desktop traffic counters cover only TCP payload through the desktop runtime's loopback entry; CLI, TUN, VPN and mobile hosts do not report them. Android packages are debug-signed and the iOS simulator package is unsigned; no store-signed mobile release or IPA is provided.
+- Windows x64 archives include the unmodified official `wintun.dll` 0.14.1 for proxy TUN and raw FastTCP, and WinDivert 2.2.2 x64 `WinDivert.dll`/`WinDivert64.sys` for raw FastTCP; Raw FastTCP also uses an existing Linux TUN interface on Linux. Both drivers require elevation. WinDivert is licensed LGPL-3.0-only (selected from its upstream dual license) with license, notice, provenance and checksums under `licenses/`. Linux TLS-TCP auto-tuning selects high-bandwidth multi-carrier tuning only when a valid `LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS` probe is present; otherwise it keeps single-carrier defaults.
 
 ## License
 

@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/index.md) · [README](../../README.md)
 
-Lingran is a full-featured C# L3 proxy optimized for high-loss and unstable networks. The default single-node data plane is the three-tier chain **StreamCore over UDP with TLS 1.3 → FastTCP raw → TLS-TCP fallback** for new flows. FastTCP raw uses `lossyWan` and needs the shared admission key plus a raw device; when either is unavailable it is skipped with a warning and StreamCore/TLS-TCP continue. **QUIC-L3** provides an explicit raw-IP TUN tunnel; other transports and capture modes are explicit opt-ins. The server serves an HTTPS cover site, authenticates bearer tokens and enforces numeric allowlists.
+Lingran is a full-featured C# proxy and TUN/VPN client optimized for high-loss and unstable networks. Its single-node data plane is an ordered three-carrier chain — **StreamCore over UDP with TLS 1.3, FastTCP raw and TLS-TCP** — and every carrier carries TCP, UDP and ICMPv4/ICMPv6 echo. FastTCP raw uses `lossyWan` and needs the shared admission key plus a raw device; when either is unavailable it is skipped with a warning and StreamCore/TLS-TCP continue. CLI and Desktop can capture system traffic through a full or split TUN, and the Android and iOS clients run a full-tunnel VPN over the same client composition. The server serves an HTTPS cover site, authenticates bearer tokens and enforces numeric allowlists; there is no direct fallback.
 
 ## Start here
 
@@ -13,26 +13,25 @@ Lingran is a full-featured C# L3 proxy optimized for high-loss and unstable netw
 | Configure the exit server, certificates, tokens and service management | [Server configuration](server.md) |
 | Configure the local proxy, nodes, pools, policy, DNS and tuning | [Client configuration](client.md) |
 | See what desktop traffic metrics include | [Desktop traffic metrics](client.md#desktop-traffic-metrics) |
-| Choose StreamCore + FastTCP raw + TLS-TCP fallback, direct TLS-TCP, HTTP/3 cover or QUIC-L3 | [Protocols and modes](protocols.md) |
+| Understand the three carriers and their TCP, UDP and ICMP paths | [Protocols and modes](protocols.md) |
 | Look up commands, flags, defaults and exit codes | [CLI reference](cli.md) |
-| Configure the QUIC-L3 raw-IP host | [QUIC-L3 host](l3-host.md) |
-| Capture IPv4 TCP through foreground Windows TUN | [Windows TUN](windows-tun.md) |
+| Run a full or split TUN on Windows, Linux or macOS | [TUN and VPN](tun.md) |
+| Review Windows-specific Wintun, NetTCPIP and firewall behavior | [Windows TUN](windows-tun.md) |
 | Protect keys, tokens and trust | [Security and trust](security.md) |
 | Fix an error or refused connection | [Troubleshooting](troubleshooting.md) |
-| Configure the Android L3 client | [Android client](android-client.md) |
-| Configure the iOS L3 client | [iOS client](ios-client.md) |
+| Configure the Android VPN client | [Android client](android-client.md) |
+| Configure the iOS VPN client | [iOS client](ios-client.md) |
 | Review the v1.0.0 scope and limitations | [Release notes](release-notes.md) |
 
 ## Choose a mode
 
 | Mode | Use it when… | What to configure |
 | :--- | :--- | :--- |
-| **StreamCore + FastTCP raw + TLS-TCP fallback** (default) | You want the default single-node chain with UDP primary transport, raw FastTCP middle tier and TCP fallback for new flows | Both sides `quicStream.profile: streamCore` (also the default when omitted), the same UDP/TCP bind IP and port, and cover port. The chain is automatic: raw uses `quicStream.port + 1` (port 65535 requires an explicit raw port), `lossyWan`, and `LINGRAN_FASTTCP_ADMISSION_KEY` on both ends. Provide on both ends a Linux TUN interface with CAP_NET_ADMIN/root or Windows' bundled WinDivert 2.2.2 x64 DLL and driver with elevation; otherwise raw warns and is skipped while StreamCore → TLS-TCP continues. [Details](protocols.md#streamcore-fasttcp-raw-and-tls-tcp-fallback) |
-| **TLS-TCP only** | You need TCP-only operation or explicit diagnosis without UDP | Both sides `quicStream.profile: tlsTcp`; TCP exits only, kernel TCP congestion control, trust roots required. Linux prefers native OpenSSL 3 with kTLS when available; multi-carrier auto-tuning acts only with a valid probe. [Details](protocols.md#tls-13-and-tls-tcp) |
-| **HTTP/3 cover** | Exits should share a public HTTP/3-capable cover port | Both sides `quicStream.profile: http3Exit`; server `quicStream` port must match a cover listener. Optional client `lookProfile: u2Look`; TCP exits only. [Details](protocols.md#http3-cover-profile) |
-| **FastTCP raw custom tuning** | You want explicit raw ports, bootstrap addresses, protocol profile or device paths, or the legacy raw-only mode | Override `quicStream.fastTcpRaw` on both ends (matching raw ports); `fastTcpFallback: false` skips the middle tier, server `fastTcpRaw.enabled: false` disables its raw listener, and `tcpFallback: false` with a raw block and no `fastTcpFallback` selects raw-only. Default key variable is `LINGRAN_FASTTCP_ADMISSION_KEY`. [Details](protocols.md#fasttcp-raw-carrier) |
-| **QUIC-L3 raw IP** | You need an IPv4/IPv6 TUN tunnel with forwarding, NAT and ICMP | Server `l3` section instead of `quicStream`; client `l3` section plus `run --l3 --l3-state-dir <dir>` and `--trust-root`. [Details](l3-host.md) |
-| **Windows TUN** | You need foreground numeric IPv4 TCP capture on Windows | `tun` section plus `run --tun-adapter ... --tun-state-dir ...`, Wintun 0.14.1 (bundled with Windows x64 archives) and elevation. [Details](windows-tun.md) |
+| **StreamCore + FastTCP raw + TLS-TCP** (default) | You want the default single-node chain carrying TCP, UDP and ICMPv4/ICMPv6 echo | Both sides `quicStream.profile: streamCore` (the default when omitted), the same UDP/TCP bind IP and port, and cover port. Raw uses `quicStream.port + 1` (port 65535 requires an explicit raw port), `lossyWan`, and `LINGRAN_FASTTCP_ADMISSION_KEY` on both ends. Provide on both ends a Linux TUN interface with CAP_NET_ADMIN/root or Windows' bundled WinDivert 2.2.2 x64 DLL and driver with elevation; otherwise raw warns and is skipped while StreamCore → TLS-TCP continues. [Details](protocols.md#streamcore-fasttcp-raw-and-tls-tcp-fallback) |
+| **TLS-TCP direct** | You need a TLS/TCP-only carrier while still carrying TCP, UDP and ICMP | Both sides `quicStream.profile: tlsTcp`; TLS 1.3 with ALPN `h2`; kernel TCP congestion control and explicit trust roots. Linux prefers native OpenSSL 3 with kTLS when available; multi-carrier auto-tuning acts only with a valid probe. UDP associations use bounded FIFO message streams inside TLS flows, and ICMP echo is serialized inside one flow, so this path is slower but works wherever TCP works. [Details](protocols.md#tls-13-and-tls-tcp) |
+| **FastTCP raw tuning or opt-out** | You want explicit raw ports, bootstrap addresses, protocol profile or device paths, or to remove the middle tier | Override `quicStream.fastTcpRaw` on both ends (matching raw ports); `fastTcpFallback: false` skips the middle tier and server `fastTcpRaw.enabled: false` disables its raw listener. The default key variable is `LINGRAN_FASTTCP_ADMISSION_KEY`. Explicit `tcpFallback: false` without `fastTcpFallback` remains an explicit raw-only mode. [Details](protocols.md#fasttcp-raw-carrier) |
+| **TUN global or split VPN on CLI/Desktop** | You need system-wide or route-based capture through the same three carriers | Set `tun.mode` to `full` or `split` (with CIDR `routes`); the CLI TUN host starts automatically and Desktop exposes a structured TUN editor. Full captures all IPv4 plus IPv6 when `includeIpv6` is enabled (the default); split captures only configured CIDRs. Needs Wintun/WinDivert on Windows, kernel TUN on Linux, utun on macOS, plus elevation where required. [Details](tun.md) |
+| **Android or iOS full-tunnel VPN** | You need a full-device VPN on mobile | Use the standard `client.json`, `trust-roots.pem` and `secrets/` in app-private storage (Android) or the App Group container (iOS), with `tun.mode: full`. Mobile runs the same ProxyTunClient composition for TCP, UDP and ICMP with no direct fallback; `tun.mode: split` is rejected. [Details](tun.md#platforms-and-permissions) |
 
 ## Reference and legal
 

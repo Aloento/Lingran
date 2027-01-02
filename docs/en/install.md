@@ -8,9 +8,9 @@ Lingran ships as unsigned, self-contained portable archives for Windows x64, Lin
 
 | Target | Requirements |
 | :--- | :--- |
-| Windows x64 | Windows 10 or later, x64. The archive stages Wintun 0.14.1, WinDivert 2.2.2 (`WinDivert.dll` and `WinDivert64.sys`) and MsQuic 2.6.5 beside each app. Elevation (Administrator) is required for Windows TUN, raw FastTCP and the Windows L3 gateway; ordinary proxy use does not require elevation. Interactive CLI runs and Desktop request Windows UAC when that elevation is needed, and non-interactive CLI runs print a copy-pasteable command. |
-| Linux x64/arm64 | glibc-based distribution with system `libssl3t64` and `libnuma1` (Ubuntu 24.04 package names). Root is required only for privileged ports, TUN/L3 and Linux `network-tuning`. |
-| macOS x64/arm64 | macOS 13 or later for the MsQuic dylibs; macOS 14 or later for the native L3 gateway. |
+| Windows x64 | Windows 10 or later, x64. The archive stages Wintun 0.14.1, WinDivert 2.2.2 (`WinDivert.dll` and `WinDivert64.sys`) and MsQuic 2.6.5 beside each app. Elevation (Administrator) is required for proxy TUN (Wintun plus NetTCPIP) and for raw FastTCP (WinDivert); ordinary proxy use does not require elevation. Interactive CLI runs and Desktop request Windows UAC when that elevation is needed, and non-interactive CLI runs print a copy-pasteable command. |
+| Linux x64/arm64 | glibc-based distribution with system `libssl3t64` and `libnuma1` (Ubuntu 24.04 package names). Root is required only for privileged ports, TUN and Linux `network-tuning`. |
+| macOS x64/arm64 | macOS 13 or later for the MsQuic dylibs. TUN capture needs administrator rights to open the utun device and change routes. |
 | Build host | .NET SDK **11.0.101** (pinned by `global.json`), Python **3.10+**, git and network access or a populated `tmp/native-supply-cache`. PowerShell 7 is optional. |
 
 The release pipeline targets these RIDs: `win-x64`, `linux-x64`, `linux-arm64`, `osx-x64` and `osx-arm64`. Only the pinned MsQuic 2.6.5 OpenSSL runtime is supported; do not replace it with another version or a hardware-specific build. Self-contained apps do not require a .NET runtime on the target machine.
@@ -39,8 +39,8 @@ Windows x64 archives additionally contain `smoke.ps1`, a thin PowerShell wrapper
 
 Wintun and WinDivert serve different Windows data paths and cannot replace each other:
 
-- **Wintun 0.14.1** creates a TUN virtual network adapter used by the explicit Windows TUN mode and the Windows client/L3 tunnel adapters. It carries IP packets for a Wintun adapter and does not intercept arbitrary host traffic or provide NAT/forwarding filters.
-- **WinDivert 2.2.2** captures and re-injects packets below the Windows network stack without creating a network adapter. It backs the explicit raw FastTCP client/server carrier and the Windows L3 gateway/NAT engine.
+- **Wintun 0.14.1** creates the TUN virtual network adapter used by proxy TUN capture on Windows (CLI, Desktop and the mobile Windows runtime). It carries IP packets for that adapter; the host applies addresses, MTU, routes and scoped ICMP firewall allowances through NetTCPIP/PowerShell and the TUN transaction journal.
+- **WinDivert 2.2.2** captures and re-injects packets below the Windows network stack without creating a network adapter. It backs the raw FastTCP client/server carrier for TCP, UDP and ICMP echo. Proxy TUN does not use WinDivert.
 
 Windows x64 archives therefore ship both unmodified official distributions beside every app. Loading either kernel driver requires an elevated Administrator token; ordinary proxy use leaves both unloaded. WinDivert is dual-licensed `LGPL-3.0-only OR GPL-2.0-only`; Lingran selects `LGPL-3.0-only` and includes the verbatim upstream license texts (LGPLv3, GPLv3 and GPLv2), attribution notice, provenance, hashes and the upstream source/written-offer statement under `licenses/`. Wintun 0.14.1 remains under the Wintun Prebuilt Binaries License. This is the implemented license record, not a formal legal review.
 
@@ -85,18 +85,18 @@ These require an already built APK or unsigned simulator app from the correspond
 
 - **Server:** copy `config/server.example.json` to the absolute deployment path, replace the example hostname and allowlist, and issue a bearer token. Put the PKI files in place with owner-only permissions on the key. On Unix run `chmod 600` on `server.pem` and `server-key.pem`; on Windows allow only your account, `SYSTEM` and `Administrators`. See [Quick start](quick-start.md) and [Server configuration](server.md).
 - **Client:** copy `config/client.example.json` to `client.json`, set the endpoint hostname, and put the token in the environment variable named by the template. For FastTCP raw, set the same `LINGRAN_FASTTCP_ADMISSION_KEY` on both ends; otherwise raw is skipped with a warning. Pass `--trust-root` with the CA that signs the server certificate. Keep `client.json` free of raw tokens and private keys. See [Client configuration](client.md).
-- **Optional modes:** Windows TUN, QUIC-L3, system-proxy integration and Linux network tuning are explicit opt-ins with their own flags and requirements. FastTCP raw and `lossyWan` are part of the default single-node three-tier chain, and are skipped with a warning when the shared key or raw device/permission is unavailable. See [Protocols and modes](protocols.md), [Windows TUN](windows-tun.md) and [QUIC-L3 host](l3-host.md).
+- **Capture and optional modes:** a `tun` section with `mode: split` or `full` makes the CLI TUN host start automatically, and Desktop provides the same full/split choice; `--tun-state-dir` is optional on every platform, while `--tun-adapter`, `--tun-create` and `--tun-wintun-dll` are Windows-only optional controls. Android and iOS run a full-tunnel VPN from the same client JSON. System-proxy integration and Linux network tuning remain explicit opt-ins. FastTCP raw and `lossyWan` are part of the default single-node three-tier chain, and are skipped with a warning when the shared key or raw device/permission is unavailable. See [Protocols and modes](protocols.md), [Windows TUN](windows-tun.md) and [TUN and VPN](tun.md).
 
 ## Optional host features
 
 - **Service management:** `ServerHost service install|uninstall|status` can register the server with systemd, launchd or the Windows Service Control Manager; this requires elevation and does not happen during extraction. See [Server configuration](server.md).
 - **System proxy:** `lingran run` can apply an explicit system-proxy transaction with consent flags and journals; restore or recover with the commands in the [CLI reference](cli.md).
 - **Linux network tuning:** `lingran network-tuning apply|status|restore` changes only `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` maxima (up to 32 MiB) and requires root plus `--consent`.
-- **Raw FastTCP:** default middle tier for the single-node chain, using `lossyWan` and port `quicStream.port + 1` unless overridden. Needs the shared `LINGRAN_FASTTCP_ADMISSION_KEY` on both ends and Linux TUN with CAP_NET_ADMIN/root or the bundled WinDivert 2.2.2 x64 DLL and driver with elevation on Windows (verified at load; an explicit `winDivertDllPath` overrides the location). Missing prerequisites produce a clear warning and automatic fallback to StreamCore/TLS-TCP; explicit `fastTcpRaw` overrides, opt-outs and the legacy raw-only mode remain supported.
+- **Raw FastTCP:** default middle tier for the single-node chain, using `lossyWan` and port `quicStream.port + 1` unless overridden, and carrying TCP, UDP and ICMPv4/ICMPv6 echo. Needs the shared `LINGRAN_FASTTCP_ADMISSION_KEY` on both ends and Linux TUN with CAP_NET_ADMIN/root or the bundled WinDivert 2.2.2 x64 DLL and driver with elevation on Windows (verified at load; an explicit `winDivertDllPath` overrides the location). Missing prerequisites produce a clear warning and automatic fallback to StreamCore/TLS-TCP; explicit `fastTcpRaw` overrides, opt-outs and the legacy raw-only mode remain supported.
 
 ## Security and limits
 
-Portable archives are unsigned and not installers. Keep certificate files, keys, token stores and L3/TUN state directories owner-only. Never disable certificate validation, enable legacy `--tls12-compatibility` for QUIC, or expose the loopback proxy listener on a LAN interface. See [Security and trust](security.md) and [Known limitations in the release notes](release-notes.md) for the current scope.
+Portable archives are unsigned and not installers. Keep certificate files, keys, token stores and TUN state directories owner-only. Never disable certificate validation, enable legacy `--tls12-compatibility` for StreamCore/TLS-TCP, or expose the loopback proxy listener on a LAN interface. See [Security and trust](security.md) and [Known limitations in the release notes](release-notes.md) for the current scope.
 
 ## License
 

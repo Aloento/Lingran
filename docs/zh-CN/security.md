@@ -6,10 +6,10 @@
 
 ## 信任模型
 
-- **传输：** StreamCore（UDP）、FastTCP raw、TLS-TCP 与 QUIC-L3 仅使用 TLS 1.3；从不提供或接受 0-RTT。客户端用显式信任根（`--trust-root`）校验服务器证书并替代平台信任。加密 DNS 使用单独的 `--dns-trust-root`。
-- **配置：** `streamCore`（默认）、`tlsTcp`（直接 TLS-TCP）、`http3Exit`（cover）与 `fastTcpRaw`（raw FastTCP 中间层）是受支持的 `quicStream` 选择；Windows TUN 与原始 IP 的 QUIC-L3 是独立的显式选项。默认单节点 `streamCore` 链启用 `lossyWan` 的 FastTCP raw，并推导端口、bootstrap URI 与密钥环境变量；raw 需要共享准入密钥与 raw 设备/权限。缺少前置条件时会警告并只跳过 raw 层，StreamCore 与 TLS-TCP 继续工作。未知或不受支持的 profile 名称与字段会被校验拒绝。已有流与失败的 Open 绝不重放；新流通过有界探测/熔断器使用剩余层级，证书、主机名与令牌校验绝不放松。
-- **准入：** 出口会校验 bearer 令牌，并授权数值目标与端口。缺少认证不是绕过。对于 cover 请求，缺失或无效令牌按普通 cover 流量处理，而不是返回可能暴露隧道的错误页。
-- **非开放中继：** 服务器允许列表默认拒绝，仅接受数值 CIDR，不接受主机名。TCP 与 UDP 允许列表相互独立。QUIC-L3 有自己的允许列表，包含协议与可选端口。
+- **传输：** StreamCore、FastTCP raw 与 TLS-TCP 仅使用 TLS 1.3；从不提供或接受 0-RTT。客户端用显式信任根（`--trust-root`）校验服务器证书并替代平台信任。加密 DNS 使用单独的 `--dns-trust-root`。
+- **配置与承载：** `quicStream.profile` 为 `streamCore`（默认）或 `tlsTcp`。FastTCP raw 是 StreamCore 的可选中间层，默认选择 `lossyWan`，并推导端口、bootstrap URI 与密钥环境变量；raw 需要共享准入密钥与 raw 设备/权限。三种承载都承载 TCP、UDP 与 ICMPv4/ICMPv6 echo。缺少 raw 前置条件时会警告并只跳过 raw 层，StreamCore 与 TLS-TCP 继续工作。未知或已移除的 profile 名称与字段会被校验拒绝。各层按最优优先尝试，只有更优层不可用或失联时才使用下一层；只有新流会切换，已有流绝不迁移或重放；所有层都不可用时新流失败关闭。证书、主机名与令牌校验绝不放松。
+- **准入：** 出口会校验 bearer 令牌并授权数值目标；TCP 与 UDP 还需要允许的端口。缺少认证不是绕过。对于 cover 请求，缺失或无效令牌按普通 cover 流量处理，而不是返回可能暴露隧道的错误页。
+- **非开放中继：** 服务器允许列表默认拒绝，仅包含数值 CIDR 与端口，绝不接受主机名。TCP 与 UDP 必须同时匹配目标 CIDR 与列出的端口；ICMPv4/ICMPv6 echo 没有端口，只有目标地址位于已配置 CIDR 内时才获允许。规则由三种承载共用，出口不进行任何 DNS 解析。
 
 ## 密钥、证书与权限
 
@@ -33,29 +33,29 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 
 ## 网络行为与失败关闭
 
-- 本地代理只监听回环 IP 字面量；拒绝局域网共享（`lanShare.enabled`）。支持的入口是 HTTP CONNECT、SOCKS5 CONNECT 与 SOCKS5 UDP ASSOCIATE。仅当 StreamCore 是活跃载体时，UDP 使用经过认证的原生 StreamCore 数据报；TLS-TCP、FastTCP raw 与 HTTP/3 对 UDP 失败关闭。出口对 UDP 执行数值允许列表，不做 DNS 查询，并且只在认证与授权完成后绑定客户端数据端点。
-- 当选中的出口失败时，被策略允许的流量没有直连回退。受保护、`block` 与 `reject` 决策都不会变成直连绕过。新流会跳过不健康的出口；已有流不会在传输中途改道。
-- 服务器出口不执行 DNS 解析。策略域名解析在客户端显式 `dns.mode: custom` 下进程内完成，不回退到操作系统解析器；普通 `run` 不启动 DNS 监听器。显式启用系统 DNS 接管时（`run --system-dns` 或桌面「系统 DNS」开关，默认关闭），客户端仅在回环地址绑定 `127.0.0.1:53` 与 `[::1]:53` 的 UDP 与 TCP 监听器，并把查询直接转发到配置的上游。这些 DNS 查询**不经过代理隧道**，DNS 上游可以看到它们。接管只接受使用 IP 字面量端点并由显式 `--dns-trust-root` 信任的加密 DoH/DoT 上游，或仅位于回环地址的明文 UDP/TCP 上游；system 模式、Fake-IP 与主机名端点会被拒绝。
-- 系统 DNS 接管、TUN、系统代理集成与 L3 都是带逐次参数、同意或显式桌面设置的 opt-in。系统 DNS 与系统代理变更会写入日志、失败时回滚，必须恢复或还原；未解决的日志会阻止新的接管。Linux `network-tuning` 从不自动执行，需要 root 与 `--consent`，只修改 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 上限（最高 32 MiB），绝不触碰 `net.core.*`。
-- Windows L3 网关使用随包（或显式配置）的 WinDivert 2.2.2 驱动，而不是 WFP 内核 NAT。共享的 `L3QuicServer` 会为超大的下行租约数据包合成有界的、发往发送方的 IPv4 Fragmentation Needed / IPv6 Packet Too Big 错误；WinDivert 转发 ICMP 错误路径只放行这些精确类型/代码的允许目标。见 [QUIC-L3 宿主](l3-host.md)。Windows TUN 使用 Wintun 0.14.1 并需要提升权限。
+- 本地代理只监听回环 IP 字面量；拒绝局域网共享（`lanShare.enabled`）。支持的入口是 HTTP CONNECT、SOCKS5 CONNECT 与 SOCKS5 UDP ASSOCIATE。UDP 经活跃承载传输：StreamCore 与 FastTCP raw 使用原生不可靠加密数据报，TLS-TCP 在一条 TLS-TCP 流内以有界 FIFO 消息流承载每个 UDP 关联，并在单条流内串行承载 ICMP echo。切换活跃承载会关闭已有 UDP 与 ICMP 关联，绝不迁移它们。出口对每条流执行数值允许列表，不做 DNS 查询；客户端数据端点只在认证与授权完成后绑定。
+- 当选中的出口或承载失败时，被允许的流量没有直连回退。受保护、`block` 与 `reject` 决策都不会变成直连绕过。新流会跳过不健康的出口与承载；已有流不会在传输中途改道。
+- **TUN 与 VPN：** `mode` 为 `split` 或 `full` 的 `tun` 配置段会让 CLI 自动进入 ProxyTunHost，桌面端运行同一全局/分流 TUN 路径；Android 与 iOS 运行全局隧道 VPN，并以 `mobile.config.tun_split_unsupported` 拒绝 `tun.mode: split`。TCP 由进程内用户态栈终结，并与被捕获的 UDP、ICMPv4/ICMPv6 echo 一样，经共享的 ClientHost 策略与选中的承载分发。受保护目标保持旁路，私有网段捕获需要显式路由启用，回环、本机、广播、平台保留目标与已解析的中继端点受到保护，并且需要至少一个已连接的直接中继端点。TUN 拒绝 `systemProxy.enabled`、自定义 DNS、`--rule-set-store` 与 `--system-dns`；发往 UDP/53 的 DNS 是普通隧道 UDP 载荷。启动失败会回滚或保留日志；回滚失败会进入故障状态并以非零退出。
+- 服务器出口不执行 DNS 解析。策略域名解析在客户端显式 `dns.mode: custom` 下进程内完成，不回退到操作系统解析器；普通 `run` 不启动 DNS 监听器。显式启用系统 DNS 接管时（`run --system-dns` 或桌面「系统 DNS」开关，默认关闭，且不能与 TUN 同时使用），客户端仅在回环地址绑定 `127.0.0.1:53` 与 `[::1]:53` 的 UDP 与 TCP 监听器，并把查询直接转发到配置的上游。这些 DNS 查询**不经过代理隧道**，DNS 上游可以看到它们。接管只接受使用 IP 字面量端点并由显式 `--dns-trust-root` 信任的加密 DoH/DoT 上游，或仅位于回环地址的明文 UDP/TCP 上游；system 模式、Fake-IP 与主机名端点会被拒绝。
+- **平台状态：** Windows 代理 TUN 使用随包的 Wintun 0.14.1 适配器，并通过 NetTCPIP/PowerShell 修改地址、路由与限定范围的入站 ICMP 防火墙规则，这些改动由持久事务日志记录并归属该事务；Linux 与 macOS 使用各自的平台 TUN 与路由后端。加载 Wintun 或 WinDivert 需要提升权限。WinDivert 2.2.2 只支撑 raw FastTCP 客户端/服务端载体，不用于代理 TUN。系统 DNS 接管、系统代理集成与 Linux `network-tuning` 仍为显式 opt-in；DNS/代理变更写入日志、失败时回滚，必须恢复或还原，未解决的日志会阻止新的接管。Linux `network-tuning` 从不自动执行，需要 root 与 `--consent`，只修改 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 上限（最高 32 MiB），绝不触碰 `net.core.*`。
 
 ## Cover 流量与隐私
 
-`http3Exit` 在 HTTP/1.1、HTTP/2 与 HTTP/3 之间共享一个 cover 端口，客户端在发出需要认证的出口请求之前先发送未认证的 cover 探测。可选的仅客户端 `lookProfile: u2Look` 选择托管的 QUIC 栈，不改变服务端语义。吞吐取决于网络条件、内核与硬件。
+Cover 是在已配置 `listeners` 上提供的普通 HTTPS；未认证的 cover 请求以及 bearer 令牌缺失或无效的请求会收到已配置的 cover 站点。StreamCore、FastTCP raw 与 TLS-TCP 只在认证与准入完成后承载隧道流量。不存在替代的 cover 协议配置，也不存在替代的客户端外观栈。TUN/VPN 只把捕获的流量经选中的承载转发，并不是匿名系统；出口运营者可以看到策略允许的目标地址与流量元数据。吞吐取决于网络条件、内核与硬件。
 
 ## 运营检查清单
 
 - **服务管理：** 可选的 C# ServerHost `service install|uninstall|status` 命令管理 systemd、launchd 或 Windows SCM，需要提升权限；不会自动安装任何东西。见[服务器配置](server.md)。
-- 证书、私钥、令牌存储与状态目录应仅属主可访问，并放在仓库之外。
+- 证书、私钥、令牌存储、TUN 状态目录与日志应仅属主可访问，并放在仓库之外。
 - 部署前替换示例域名、端点、允许列表与路径。
-- 使用能满足需求的最小目标 CIDR 与端口范围；TCP 与 UDP 允许列表保持独立；客户端丢失或可疑时轮换令牌。
-- 显式传递 `--trust-root`，需要时传递 `--dns-trust-root`；绝不要关闭证书校验，也不要对 QUIC 使用 `--tls12-compatibility`。
-- 保护 TUN/L3/系统代理/系统 DNS 状态目录，不要删除活动日志，重启前先解决回滚或恢复失败的错误。系统 DNS 会话被中断后，用相同状态目录、目标参数与管理员权限运行 `lingran system-dns-recover` 或 `system-dns-restore`。
+- 使用能满足需求的最小目标 CIDR 与仅必需的端口。TCP 与 UDP 要求 CIDR 与端口同时匹配，但 ICMPv4/ICMPv6 echo 仅按目标 CIDR 授权，因此每个列出的 CIDR 也允许向其中地址发送 echo。客户端丢失或可疑时轮换令牌。
+- 显式传递 `--trust-root`，需要时传递 `--dns-trust-root`；绝不要关闭证书校验，也不要对 `quicStream` 使用 `--tls12-compatibility`。
+- 保护 TUN、系统代理与系统 DNS 状态目录，不要删除活动日志，重启前先解决回滚或恢复失败的错误。系统 DNS 会话被中断后，用相同状态目录、目标参数与管理员权限运行 `lingran system-dns-recover` 或 `system-dns-restore`。
 - 检查日志中的认证失败、载体回退/就绪失败与配置校验错误；按照[故障排查](troubleshooting.md)处理，而不是放宽允许列表。
 
 ## 限制
 
-Lingran 不提供签名安装器或完整通用操作系统服务管理，也不提供全系统断路开关或 Fake-IP。可选的系统 DNS 接管只是把系统解析器重定向到本地回环转发器：DNS 上游流量直连而不进隧道，代理不是全系统断路开关，异常终止会留下日志，必须显式恢复。在平台工具、权限或解析器布局无法安全控制的环境中不提供系统 DNS 管理。Android 与 iOS 客户端从应用私有文件加载配置。各平台权限与限制见 [QUIC-L3 宿主](l3-host.md) 与[故障排查](troubleshooting.md)。
+Lingran 不提供签名安装器或完整通用操作系统服务管理，也不提供全系统断路开关或 Fake-IP。TUN/VPN 捕获取决于平台权限、设备与路由控制；Windows Wintun/NetTCPIP/防火墙与 Linux/macOS 路由后端已有代码与 fake-backend 测试，但真实提权与真机 TUN/VPN 路径尚未经过端到端验证。移动客户端只支持全局隧道。系统 DNS 接管只是把系统解析器重定向到本地回环转发器：DNS 上游流量直连而不进隧道，异常终止会留下日志，必须显式恢复。在平台工具、权限或解析器布局无法安全控制的环境中不提供系统 DNS 管理，且不能与 TUN 同时使用。各平台权限与限制见 [TUN 与 VPN](tun.md) 与[故障排查](troubleshooting.md)。
 
 ---
 
