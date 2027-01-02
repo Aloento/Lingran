@@ -418,46 +418,6 @@
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicLifecycleTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicLoopbackTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicPmtuTests.cs",
-      "reason": "Synthetic shared-address-space L3 lease pool fixtures for downstream PMTU loopback tests; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicNegativeTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicNegativeTests.cs",
-      "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicReviewRegressionTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/L3QuicSmokeTests.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Quic.Tests/RawL3Peer.cs",
-      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
       "path": "tests/Lingran.L3.Tests/ControlCodecTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
@@ -517,51 +477,6 @@
       "reason": "Synthetic project-local .local worktree identity; not a personal mailbox and the .local domain is non-routable."
     },
     {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/BackendLifecycleTests.cs",
-      "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/NetlinkAndAdapterTests.cs",
-      "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/NftAndOptionsTests.cs",
-      "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/TestDoubles.cs",
-      "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Hosts.Tests/TestDoubles.cs",
-      "reason": "Synthetic L3 host gateway fixtures using documentation-only public test addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Hosts.Tests/NetlinkAndAdapterTests.cs",
-      "reason": "Synthetic L3 host gateway fixtures using documentation-only public test addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
-      "reason": "Synthetic L3 netns kernel gate fixtures for the default shared-address-space lease pool; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
-      "reason": "Synthetic L3 netns kernel gate fixtures for private/ULA/mandatory-drop boundary checks; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "tests/Lingran.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
-      "reason": "Synthetic L3 netns kernel gate fixtures for link-local/metadata mandatory-drop checks; not deployed endpoints"
-    },
-    {
       "rule": "ip.linklocal",
       "path": "scripts/v1/l3-linux-netns-test.sh",
       "reason": "Disposable netns gate peer fixture for metadata/link-local mandatory-drop checks; not deployed endpoints"
@@ -592,76 +507,6 @@
       "reason": "Synthetic shared-address-space L3 client/server E2E fixtures over loopback; not deployed endpoints"
     },
     {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
-      "reason": "macOS gateway backend unit fixtures for the shared-address-space test pool/conntrack parser; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayCleanerTests.cs",
-      "reason": "macOS PF cleaner unit fixtures for the shared-address-space test pool; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
-      "reason": "macOS gateway integration gate fixtures for the shared-address-space test pool; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
-      "reason": "macOS gateway parser/probe unit fixtures for the shared-address-space test pool; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
-      "reason": "macOS gateway backend unit fixtures using synthetic LAN/egress subnet addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayCleanerTests.cs",
-      "reason": "macOS PF cleaner parser fixtures using synthetic LAN/egress addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
-      "reason": "macOS gateway integration fixtures including metadata-copy/private mandatory-drop test addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.private",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
-      "reason": "macOS gateway parser/probe fixtures using synthetic LAN/egress addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
-      "reason": "macOS gateway integration fixtures using link-local/metadata mandatory-drop test addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.linklocal",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
-      "reason": "macOS gateway parser/probe fixtures using synthetic IPv4/IPv6 link-local addresses; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
-      "reason": "macOS gateway fixture uses a synthetic globally scoped IPv6 egress address; not a deployed endpoint"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
-      "reason": "macOS gateway probe fixture uses a synthetic globally scoped IPv6 egress address; not a deployed endpoint"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
-      "reason": "macOS gateway parser unit fixtures assign synthetic numeric PF enable tokens; not credentials"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayDualStackIntegrationTests.cs",
-      "reason": "Synthetic shared-address-space macOS gateway dual-stack real-kernel gate fixtures (dedicated test pool and host routes only); not deployed endpoints"
-    },
-    {
       "rule": "ip.public",
       "path": "scripts/v1/l3-linux-e2e-target.py",
       "reason": "Disposable netns E2E target helper binds synthetic public documentation-test destination addresses on loopback; not deployed endpoints"
@@ -670,16 +515,6 @@
       "rule": "ip.public",
       "path": "scripts/v1/l3-linux-e2e-test.sh",
       "reason": "Disposable netns E2E gate topology assigns synthetic public documentation-test destination addresses on target loopback; not deployed endpoints"
-    },
-    {
-      "rule": "ip.public",
-      "path": "tests/Lingran.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
-      "reason": "Synthetic policy destination/egress fixtures for the disposable Linux L3 E2E gate; not deployed endpoints"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/Lingran.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
-      "reason": "Synthetic shared-address-space L3 lease pool fixture for the disposable Linux E2E gate; not a deployed endpoint"
     },
     {
       "rule": "ip.linklocal",

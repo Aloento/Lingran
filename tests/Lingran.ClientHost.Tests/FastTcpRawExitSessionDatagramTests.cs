@@ -214,7 +214,7 @@ public sealed class FastTcpRawExitSessionDatagramTests
         var bootstrapOptions = new ClientHostFastTcpBootstrapOptions
         {
             CoverBaseUri = new Uri("https://cover.test/"),
-            BearerToken = "unused-bearer-for-bootstrap-handler",
+            BearerToken = new string('b', 24),
             TargetPort = ServerEndPoint.Port,
             HttpHandler = handler,
             LocalAddress = ClientAddress,
