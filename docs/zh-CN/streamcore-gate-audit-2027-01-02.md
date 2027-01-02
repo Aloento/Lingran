@@ -116,7 +116,7 @@ dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --a
 - 32KiB 相对128KiB 中位数：A/D/F official **+5.83 / +1.21 / +2.48 Mbps**，postWarmup −0.19 / −0.07 / +1.13，tail +0.42 / −0.19 / +0.65，p95 **−23.4 / −32.5 / −23.8 ms**，drain **−198 / −101 / −52 ms**；post/tail 变化在本地波动范围内，official/p95/drain 三格同向改善。代价：D 的 total CPU 中位数高17.3 s/GiB（A/F 更低，但本地共享主机 CPU 噪声大，需 A1 CPU列验证）。
 - 原始逐次值（seed1..6，32 vs128 official Mbps）：A 83.92/83.19/83.23/78.17/71.88/83.87 vs 76.48/77.45/78.38/77.15/77.31/83.60；D 83.52/76.44/83.77/79.07/82.23/75.44 vs 81.97/83.41/82.82/75.22/76.92/76.18；F 70.86/70.14/76.73/74.00/76.10/75.76 vs 70.75/74.33/75.52/74.01/69.98/70.79。双峰波动明显（同设置可见慢档），故只报中位数、最小..最大，不挑单次。
 - 1Gbps sanity（shaper 1000Mbps，queue1024KiB，32+8MiB；本机实际 post≈110–150Mbps，受 Windows 主机/本机 controller 上限制约，非1Gbps真实吞吐）：32 vs128 各3重复 A1G(20ms/0%) 中位数 official 110.03 vs 99.30、post 149.12 vs 133.63、tail 154.07 vs 137.85、p95 634.5 vs 667.5ms；B1G(120ms/0%) official 91.10 vs 85.16、post 109.92 vs 111.03、tail 112.15 vs 112.81、p95 752.2 vs 819.7ms。32KiB 未见显著高吞吐受伤，A1G 有1次慢档 outlier（75.41/105.37）。64/256KiB 单次 post≈138–143/110–112Mbps，未优于32KiB。
-- 注意：本地公平 runner 与产品二进制均为同机多进程，其他任务负载导致双峰；32KiB 的收益必须用 A1 同窗 B/D/F 与 HY fair-BBR 各3重复确认。正式候选 CLI 已清理所有临时诊断 env，默认 StreamCore 路径 receive32KiB/send128KiB。
+- 注意：本地公平 runner 与产品二进制均为同机多进程，其他任务负载导致双峰；32KiB 的收益必须用 A1 同窗 B/D/F 与 HY fair-BBR 各3重复确认。实验期 CLI 曾将 StreamCore 路径 receive设为32KiB/send128KiB；A1 结果出来后在 §8 已撤回该默认值，仅保留显式 opt-in 选项。
 
 ### 7.3 HY runner 本地入口缓冲证据与边界
 
@@ -127,4 +127,33 @@ dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --a
 ### 7.4 本轮候选状态
 
 - 代码与测试改动：`src/Lingran.Entry/EntryServer.cs`、`EntryServerOptions.cs`、`src/Lingran.ClientHost/ClientHost.cs`、`ClientHostModels.cs`、`src/Lingran.StreamCore.Client/FastTcpRawClientHostComposer.cs`、`src/Lingran.Cli/CliCommandLine.cs`、`tests/Lingran.Entry.Tests/EntryServerOptionsTests.cs`、`tests/Lingran.ClientHost.Tests/StreamCoreClientHostComposerTests.cs`。
-- 聚焦测试：`EntryServerOptionsTests`（全部通过）与 `StreamCoreClientHostComposerTests`（29/29通过），默认/范围/透传单测已加。申请 lead 给 A1 窗口同窗跑候选与基线的 B/D/F 3rep + HY 3rep，任何回退/CPU显著劣化则撤回候选。
+  - 聚焦测试：`EntryServerOptionsTests`（全部通过）与 `StreamCoreClientHostComposerTests`（29/29通过），默认/范围/透传单测已加。A1 同窗结果见 §8：candidate D/F 未达硬门；32KiB 默认已撤回，仅保留 opt-in 代码。
+
+## 8. A1 同窗实测（2027-01-02 11:10–11:17，GO 窗口）与撤回默认
+
+### 8.1 条件与有效性
+
+- 使用 `streamcore-gate-candidate-42e16792-linux-arm64.tar.gz`（SHA-256 `e9d8890f9ffa5aa44cfe4a7d7723dd141f7bffb3ce3d7a3cfc938b68714f03f3`）；MANIFEST 全通过。HY Linux arm64 二进制 SHA-256 `01dc94b66fbe0b59e8ccf9884bf86436f705aa85d5ad91b41e4392edc2ac18`，fair-BBR runner 与 platform runner SHA 校验通过。
+- 独占 A1，candidate 与同窗 HY fair-BBR 交替 3 reps × 4 格；顺序 D(20ms/1%)→F(20ms/5%)→E(120ms/5%)→C(120ms/1%)；32+8MiB、100Mbps、queue1024KiB、fate、`--steady-state --steady-state-skip-percent 10`。**24/24 全部 `valid=true`、`bytesExact=true`、`sha256Match=true`**；candidate forward `QueueDropPackets=0` 全格，HY D/F 为0、E median245、C median631。
+- 拓扑与配置注意：candidate `multiEndpoint=true`（2 endpoint），HY `multiEndpoint=false`（1 endpoint），与 cab62 历史 setup 相同；HY runner 没有 accepted socket buffer 覆写，使用其二进制默认入口缓冲。该不对称必须随结果披露。
+- 原始结果：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-a1-20270102-42e16792/streamcore-gate-a1-42e16792-results.tar.gz`（bytes195969，SHA-256 `6137223861239a4f88a8569d94f299515ad560160d40b8a80eda697c5d6a1e9a`），解压含24个 JSON、runner日志；同目录有 `matrix-rows.csv`、`matrix-groups.csv`。
+- GO 10:10:28Z，最后 run 10:15:05Z（4m37s），清理完成 10:16:34Z（6m06s，≤9min硬timer）。清理仅删除本次自建 `/home/ubuntu/scgate-42e16792-20270102-1110`、tar与结果tar；检查无残留目录/进程/netns/qdisc，**CLEANUP_OK**。
+
+### 8.2 同窗中位数（candidate / HY fair-BBR）
+
+| 格 | official Mbps | ×HY | post Mbps | tail Mbps | drain ms | p95 ms | total CPU-s/GiB | endpoint CPU | wire/app | qDropFwd |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| D 20ms/1% | 81.631 / 86.573 | 94.29% | 97.058 / 97.861 | 96.786 / 98.303 | 390.14 / 271.28 | 430.90 / 397.87 | 191.00 / 199.09 | 94.29 / 105.39 | 1.031 / 1.022 | 0 / 0 |
+| F 20ms/5% | 80.088 / 83.504 | 95.91% | 96.151 / 95.152 | 96.504 / 94.261 | 419.96 / 287.61 | 441.62 / 391.29 | 193.25 / 203.14 | 99.84 / 105.39 | 1.037 / 1.022 | 0 / 0 |
+| E 120ms/5% | 75.905 / 62.197 | **122.04%** | 96.102 / 79.613 | 97.516 / 79.527 | 566.31 / 602.28 | 621.04 / 900.24 | 162.93 / 205.25 | 70.40 / 106.67 | 1.038 / 1.022 | 0 / 245 |
+| C 120ms/1% | 76.736 / 75.147 | **102.11%** | 96.000 / 100.353 | 97.865 / 98.221 | 506.88 / 663.87 | 605.30 / 739.40 | 161.59 / 181.87 | 68.69 / 96.85 | 1.032 / 1.022 | 0 / 631 |
+
+- 逐reps official：D candidate 81.631/81.347/82.213 vs HY 86.885/86.573/86.444；F candidate 79.817/80.088/81.878 vs HY 83.504/83.934/82.988；E candidate 72.258/75.905/76.035 vs HY 64.608/61.948/62.197；C candidate 77.349/76.736/76.214 vs HY 75.061/75.542/75.147。
+- **结论：E、C 两格 candidate 严格胜 HY 且 p95/CPU 更好；D、F 两格 official 未胜（约94.3%/95.9%）、p95 劣于 HY（drain约多119–132ms）。C/D/E/F 四格严格胜且 p95 不劣化的硬门仍未关闭。** candidate total/endpoint CPU 中位数四格都低于 HY，qDrop=0，但 wire/app 高约0.9–1.5%，不能抵消 D/F official 失败。C 格 HY post/tail 中位数高于 candidate，说明 official 优势部分来自 HY 更大的 drain；E 格 HY 出现利用率下降/丢包，candidate 优势需按原样报告不得外推。
+- 与本地 Windows 中位数的方向不完全一致（本地32KiB在A/D/F看似提高了 official），说明本地共享主机双峰噪声不能作为门禁结论；不得挑选单次或本地数据宣称闭合。
+
+### 8.3 默认撤回与后续边界
+
+- lead m04982 决定：**32KiB accepted receive 不设默认、不合并 main，保持分支实验；E/C 胜、D/F 仍败，硬门未关；停止新实验确保分支 clean**。
+- 本轮提交从 `src/Lingran.Cli/CliCommandLine.cs` 撤回 `RelayReceiveSocketBufferBytes = 32 * 1024`，产品默认继续走既有128KiB接收/发送设置。`EntryServerOptions.AcceptedReceiveBufferBytes`、`ClientHostOptions.RelayReceiveSocketBufferBytes` 及对应校验/映射/测试保留为显式 opt-in，未在任何生产默认配置启用。
+- 不再占用 A1；如后续找到 D/F 明确机理候选，须先在本地做单变量验证并报告，再请求 lead 决定是否值得窗口；当前四格硬门仍未关闭，实验结论以本节 A1 原始数据为准。
