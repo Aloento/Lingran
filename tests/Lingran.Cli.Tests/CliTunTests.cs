@@ -323,7 +323,7 @@ public sealed class CliTunTests
             Task<int> runTask = CliCommandLine.RunAsync(
                 ["run", "--config", path, "--tun-state-dir", stateDirectory],
                 output, error, stop.Token, tunRuntime: runtime);
-            await WaitForOutputAsync(runTask, output, error, "tun: ready adapter=ts-tun-test mtu=1500", stop);
+            await WaitForOutputAsync(runTask, output, error, "tun: ready adapter=ts-tun-test mtu=1400", stop);
 
             stop.Cancel();
             using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -338,7 +338,7 @@ public sealed class CliTunTests
             Assert.Contains("exit: edge-a state=Connected carrier=StreamCore", result.StandardOutput);
             string expectedAdapter = OperatingSystem.IsWindows() ? CliTun.DefaultAdapterName : "platform-default";
             Assert.Contains($"tun: starting adapter={expectedAdapter} mode=split adapter-mode=open-existing IPv6=enabled", result.StandardOutput);
-            Assert.Contains("tun: ready adapter=ts-tun-test mtu=1500", result.StandardOutput);
+            Assert.Contains("tun: ready adapter=ts-tun-test mtu=1400", result.StandardOutput);
             Assert.Contains("mode=split IPv6=enabled transaction=", result.StandardOutput);
             Assert.Contains("tun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback", result.StandardOutput);
             Assert.Contains("run: stopping", result.StandardOutput);
@@ -429,7 +429,7 @@ public sealed class CliTunTests
             using var output = new SynchronizedStringWriter();
             using var error = new SynchronizedStringWriter();
             Task<int> runTask = CliCommandLine.RunAsync(args.ToArray(), output, error, stop.Token, tunRuntime: runtime);
-            await WaitForOutputAsync(runTask, output, error, "tun: ready adapter=ts-tun-full mtu=1500", stop);
+            await WaitForOutputAsync(runTask, output, error, "tun: ready adapter=ts-tun-full mtu=1400", stop);
 
             stop.Cancel();
             using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(30));

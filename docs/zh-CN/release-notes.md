@@ -21,7 +21,7 @@
 
 ## 已知限制
 
-- StreamCore、FastTCP raw 与 TLS-TCP 都承载 TCP、UDP 与 ICMPv4/ICMPv6 echo。原生数据报路径单个数据报上限为 65468 字节载荷（线上 65507 字节），不做 IP 分片，超出会被丢弃；TLS-TCP 对 UDP 使用较慢的有界 FIFO 流，并串行承载 ICMP echo。切换活跃承载会关闭已有 UDP 与 ICMP 关联，绝不迁移它们。桌面流量统计仅统计经本地回环入口转发的 TCP 载荷、活跃流与三秒平均速度；CLI、TUN、VPN 与移动端宿主不报告这些计数。
+- StreamCore、FastTCP raw 与 TLS-TCP 都承载 TCP、UDP 与 ICMPv4/ICMPv6 echo。StreamCore 单个数据报上限为 65468 字节 UDP 载荷（线上 65507 字节）；FastTCP raw 受伪 TCP MTU 约束（1500 字节 MTU 下 IPv4 1413 / IPv6 1393 字节），超出会被丢弃且不做协议分片；TLS-TCP 对 UDP 使用较慢的有界 FIFO 流，并串行承载 ICMP echo。切换活跃承载会关闭已有 UDP 与 ICMP 关联，绝不迁移它们。桌面流量统计仅统计经本地回环入口转发的 TCP 载荷、活跃流与三秒平均速度；CLI、TUN、VPN 与移动端宿主不报告这些计数。
 - TUN 与 VPN 路径不提供自定义 DNS、Fake-IP、本地 DNS 监听器、全系统断路开关或系统代理集成。TUN 固定保护会绕过回环、本机、广播、平台保留与中继目标；私有网段捕获需要显式路由。回滚失败会保留日志并需要显式恢复；没有服务、看门狗或自动崩溃恢复。
 - Windows Wintun/NetTCPIP/防火墙与 Linux/macOS 路由后端已有代码与 fake-backend 测试，但真实提权与真机 TUN/VPN 路径尚未经过端到端验证。Android 与 iOS 只支持全局隧道（`tun.mode: split` 会被拒绝）。
 - Android 与 iOS 包从应用私有文件或 iOS App Group 加载配置，并在应用内提供配置 JSON 与信任根导入；不会导入令牌与私钥。没有 Keystore/Keychain 集成、DNS 代理或应用商店签名；Android APK 使用 debug 签名，iOS 模拟器构建未签名，不交付签名 IPA。

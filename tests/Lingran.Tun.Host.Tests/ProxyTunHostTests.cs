@@ -180,7 +180,7 @@ public sealed class ProxyTunHostTests
         var options = new ProxyTunHostOptions();
 
         Assert.True(options.EnableIpv6);
-        Assert.Equal(1500, options.Mtu);
+        Assert.Equal(1400, options.Mtu);
         Assert.Equal(IPAddress.Parse("10.77.0.1"), options.IPv4Address);
     }
 

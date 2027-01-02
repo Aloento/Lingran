@@ -65,7 +65,7 @@ TLS-TCP（包括 StreamCore 回退）宣告并要求标准 HTTPS ALPN `h2`；Str
 
 ## 传输限制
 
-- 三种承载都承载 TCP、UDP 与 ICMPv4/ICMPv6 echo，但投递语义不同：StreamCore 与 FastTCP raw 保持 UDP/ICMP 不可靠且无序；TLS-TCP 在 TLS-TCP 流内以有界、尽力而为的有序流承载它们，因此较慢。超过 65468 字节载荷（线上 65507 字节）的数据报在原生 UDP 路径上会被丢弃；没有 IP 分片。
+- 三种承载都承载 TCP、UDP 与 ICMPv4/ICMPv6 echo，但投递语义不同：StreamCore 与 FastTCP raw 保持 UDP/ICMP 不可靠且无序；TLS-TCP 在 TLS-TCP 流内以有界、尽力而为的有序流承载它们，因此较慢。StreamCore 单个数据报最多接收 65468 字节 UDP 载荷（线上 65507 字节）；FastTCP raw 单帧受伪 TCP MTU 约束（1500 字节 MTU 下 IPv4 载荷上限 1413 字节、IPv6 1393 字节）。原生路径会丢弃更大的数据报，不做协议分片。
 - 没有直连回退、开放中继、出口侧 DNS 解析、0-RTT、HTTP/2 回退或 WebTransport。已有流绝不迁移或重放；所有配置承载都不健康时，新流失败关闭。
 - 服务器允许规则是数值的：TCP 与 UDP 必须同时匹配目标 CIDR 与列出的目标端口；ICMPv4/ICMPv6 echo 没有端口，要求目标地址位于已配置 CIDR 内。客户端策略规则可匹配 `tcp` 或 `udp` 传输；ICMP echo 遵循默认池与相同的保护和策略评估。
 - FastTCP raw 与 `lossyWan` 是单节点三层路径的默认组成部分。raw 监听器需要 Linux TUN 加 CAP_NET_ADMIN/root，或 Windows 上随包的 WinDivert 供给（或显式路径）；不可用时默认三层路径会记录清晰警告并降级到较低层。

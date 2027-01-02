@@ -41,8 +41,8 @@ public sealed record ProxyTunOpenOptions
     /// <summary>Requested interface name, or null to let the platform choose its default.</summary>
     public string? InterfaceName { get; init; }
 
-    /// <summary>Interface MTU, 1280..1500.</summary>
-    public int Mtu { get; init; } = 1500;
+    /// <summary>Interface MTU, 1280..1500. Defaults to 1400 to leave headroom for native FastTCP datagram encapsulation.</summary>
+    public int Mtu { get; init; } = 1400;
 
     /// <summary>Windows only: open an existing Wintun adapter or create one.</summary>
     public WindowsTunAdapterMode AdapterMode { get; init; } = WindowsTunAdapterMode.OpenExisting;
@@ -118,8 +118,8 @@ public sealed record ProxyTunHostOptions
     /// </summary>
     public string? InterfaceName { get; init; }
 
-    /// <summary>MTU applied to the interface and used as the packet boundary. Must be 1280..1500.</summary>
-    public int Mtu { get; init; } = 1500;
+    /// <summary>MTU applied to the interface and used as the packet boundary. Must be 1280..1500; defaults to 1400 so full-size captured UDP and ICMP packets fit native FastTCP datagrams without fragmentation.</summary>
+    public int Mtu { get; init; } = 1400;
 
     /// <summary>IPv4 address assigned to the TUN interface by the journaled route transaction.</summary>
     public IPAddress IPv4Address { get; init; } = IPAddress.Parse("10.77.0.1");
