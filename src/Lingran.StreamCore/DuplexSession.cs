@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Text.Json;
 
 namespace Lingran.StreamCore;
 
@@ -308,6 +309,11 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private readonly StreamReceiver _receiver;
     private readonly object _gate = new();
     private readonly object _disposeLock = new();
+    // Opt-in session-summary diagnostics (LINGRAN_STREAMCORE_DIAG_SESSION_STATS=1); default off, no output.
+    private static readonly bool DiagnosticSessionStats = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_SESSION_STATS") == "1";
+
+    internal static string? FormatDiagnosticSessionStats(StreamCoreSessionStats stats, bool enabled)
+        => enabled ? "STREAMCORE_SESSION_STATS " + JsonSerializer.Serialize(stats) : null;
     private readonly CancellationTokenSource _cts = new();
     private readonly SendWaiter _sendSignal = new();
     private readonly Thread _receiveThread;
@@ -1247,6 +1253,12 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 _batchIo?.Dispose();
                 _cts.Dispose();
                 _sendSignal.Dispose();
+                try
+                {
+                    string? diagnosticLine = FormatDiagnosticSessionStats(GetStats(), DiagnosticSessionStats);
+                    if (diagnosticLine is not null) Console.Error.WriteLine(diagnosticLine);
+                }
+                catch { }
             }
             // On a bounded join timeout keep every object a live loop can still touch (rings, buffers, CTS,
             // wait handle, native batch slots) allocated; the loop sees _stopping/_cts at its next check and exits.
