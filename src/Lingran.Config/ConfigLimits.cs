@@ -39,6 +39,12 @@ public static class ConfigDefaults
 
     /// <summary>Default maximum concurrent TCP flows across the listener.</summary>
     public const int QuicStreamMaxConcurrentFlows = 64;
+
+    /// <summary>Environment variable that holds the shared FastTCP admission key when no explicit environment name is configured.</summary>
+    public const string FastTcpRawAdmissionKeyEnvironment = "LINGRAN_FASTTCP_ADMISSION_KEY";
+
+    /// <summary>Offset added to the StreamCoreV1/T1 service port for the default dedicated FastTCP raw listener port.</summary>
+    public const int FastTcpRawDefaultPortOffset = 1;
 }
 
 /// <summary>

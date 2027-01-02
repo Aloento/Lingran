@@ -20,6 +20,7 @@ internal sealed class ServerHostPlan
     /// <summary>Test-only reservation held until the cover host binds its HTTP/3 port.</summary>
     public IDisposable? TestingPortLease { get; init; }
     public IReadOnlyList<HostDiagnostic> Diagnostics { get; init; } = [];
+    public IReadOnlyList<string> Warnings { get; init; } = [];
     public bool Succeeded => CoverOptions is not null && Diagnostics.Count == 0;
 }
 
@@ -38,6 +39,31 @@ internal static class ServerHostPlanBuilder
         ArgumentNullException.ThrowIfNull(configuration);
         options ??= new ServerHostOptions();
         cancellationToken.ThrowIfCancellationRequested();
+        var warnings = new List<string>();
+
+        if (options.FastTcpRaw is null && configuration.QuicStream is { } quicForRaw
+            && quicForRaw.Profile == QuicStreamProfile.StreamCoreV1 && quicForRaw.FastTcpRawEnabled)
+        {
+            ServerFastTcpRawConfig? configuredRaw = quicForRaw.FastTcpRaw;
+            bool required = configuredRaw?.Enabled == true;
+            ServerHostFastTcpRawResolution rawResolution = ServerHostFastTcpRawDefaults.Resolve(
+                configuration, configuredRaw, required,
+                options.RawEnvironmentReader, options.RawPlatformOverride,
+                options.RawWinDivertSearchRoots, options.RawLinuxSysClassNetRoot);
+            if (rawResolution.IsAvailable)
+            {
+                options = WithFastTcpRaw(options, rawResolution.Options!);
+            }
+            else if (required)
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.quicStream.fastTcpRaw",
+                    rawResolution.SkipReason ?? "Raw FastTCP is enabled but unavailable."));
+            }
+            else
+            {
+                warnings.Add(rawResolution.SkipReason ?? "Raw FastTCP was skipped; StreamCore and TLS-TCP remain available.");
+            }
+        }
 
         if (options.FastTcpRaw is { } rawOptions)
         {
@@ -142,7 +168,7 @@ internal static class ServerHostPlanBuilder
 
         if (configuration.Certificate is AcmeCertificateConfig acmeConfig)
         {
-            return await BuildAcmePlanAsync(configuration, options, acmeConfig, http3TunnelHandler, cancellationToken).ConfigureAwait(false);
+            return await BuildAcmePlanAsync(configuration, options, acmeConfig, http3TunnelHandler, warnings, cancellationToken).ConfigureAwait(false);
         }
 
         var policy = CertificateMaterialPolicy.CheckExternalFilesAllowed(
@@ -229,11 +255,28 @@ internal static class ServerHostPlanBuilder
             Options = options,
             CoverOptions = coverOptions,
             TestingPortLease = testingPortLease,
+            Warnings = warnings,
         };
     }
 
+    private static ServerHostOptions WithFastTcpRaw(ServerHostOptions options, ServerHostFastTcpRawOptions raw)
+        => CloneOptions(options, options.FastTcpBootstrap, raw);
+
     private static ServerHostOptions WithAutoBootstrap(ServerHostOptions options,
         FastTcpBootstrapTokenAuthority authority, int targetPort, Lingran.Auth.IBearerTokenStore bearerTokenStore)
+        => CloneOptions(options,
+            new ServerHostFastTcpBootstrapOptions
+            {
+                Authority = authority,
+                TargetPort = targetPort,
+                Path = Lingran.Auth.FastTcpBootstrapEndpoint.DefaultPath,
+                BearerTokenStore = bearerTokenStore,
+                AutoMounted = true,
+            },
+            options.FastTcpRaw);
+
+    private static ServerHostOptions CloneOptions(ServerHostOptions options,
+        ServerHostFastTcpBootstrapOptions? bootstrap, ServerHostFastTcpRawOptions? raw)
         => new()
         {
             AllowExternalCertificateFiles = options.AllowExternalCertificateFiles,
@@ -252,19 +295,17 @@ internal static class ServerHostPlanBuilder
             L3WindowsGatewayBackendFactory = options.L3WindowsGatewayBackendFactory,
             StreamCoreSessionFactory = options.StreamCoreSessionFactory,
             TlsTcpStreamFactory = options.TlsTcpStreamFactory,
-            FastTcpBootstrap = new ServerHostFastTcpBootstrapOptions
-            {
-                Authority = authority,
-                TargetPort = targetPort,
-                Path = Lingran.Auth.FastTcpBootstrapEndpoint.DefaultPath,
-                BearerTokenStore = bearerTokenStore,
-            },
-            FastTcpRaw = options.FastTcpRaw,
+            FastTcpBootstrap = bootstrap,
+            FastTcpRaw = raw,
+            RawEnvironmentReader = options.RawEnvironmentReader,
+            RawPlatformOverride = options.RawPlatformOverride,
+            RawWinDivertSearchRoots = options.RawWinDivertSearchRoots,
+            RawLinuxSysClassNetRoot = options.RawLinuxSysClassNetRoot,
         };
 
     private static async Task<ServerHostPlan> BuildAcmePlanAsync(
         ServerConfig configuration, ServerHostOptions options, AcmeCertificateConfig acmeConfig,
-        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler, CancellationToken cancellationToken)
+        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler, IReadOnlyList<string> warnings, CancellationToken cancellationToken)
     {
         AcmeHostCertificateCoordinator coordinator;
         try
@@ -298,6 +339,7 @@ internal static class ServerHostPlanBuilder
                 CoverOptions = coverOptions,
                 Acme = coordinator,
                 TestingPortLease = testingPortLease,
+                Warnings = warnings,
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

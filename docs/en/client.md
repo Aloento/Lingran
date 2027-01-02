@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/client.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-`lingran` is the foreground proxy client. By default it listens on loopback and offers HTTP CONNECT and SOCKS5 CONNECT. Allowed TCP flows go to a selected node over the default StreamCoreV1 UDP carrier with T1/TLS-TCP fallback for new flows (or direct `tlsTcpV1` / `http3Exit`), or through the explicit raw-IP QUIC-L3/1 path. There is no direct fallback. TUN, system proxy and L3 require explicit opt-in flags; see the [CLI reference](cli.md).
+`lingran` is the foreground proxy client. By default it listens on loopback and offers HTTP CONNECT and SOCKS5 CONNECT. Allowed TCP flows go to a selected single node over the default three-tier chain: StreamCore UDP, FastTCP raw on the next port, and TLS-TCP fallback for new flows (or direct `tlsTcpV1` / `http3Exit`), or through the explicit raw-IP QUIC-L3 path. The FastTCP raw tier requires the shared admission key and a raw device; when either is unavailable it is skipped with a warning and traffic continues over StreamCore and TLS-TCP. There is no direct fallback. TUN, system proxy and QUIC-L3 require explicit opt-in flags; see the [CLI reference](cli.md).
 
 ## Configuration file rules
 
@@ -14,7 +14,7 @@
 
 ## Default client configuration
 
-Omitting `quicStream` selects `streamCoreV1` with `tcpFallback` defaulting to `true`, so the node endpoint host and numeric port are used for StreamCoreV1 UDP and same-port T1 fallback. Adjust paths and the endpoint to your server, and pass explicit PEM trust roots.
+Omitting `quicStream` selects `streamCoreV1`, `tcpFallback: true`, and the FastTCP raw middle tier with `lossyWan`. For one node, the endpoint host and numeric port serve StreamCore UDP and same-port TLS-TCP fallback; FastTCP raw derives its raw port one above the endpoint port, its bootstrap URI from the endpoint authority, its server address from the endpoint host/IP, and its local source address from a route probe. It reads the admission key from `LINGRAN_FASTTCP_ADMISSION_KEY`, auto-detects an existing Linux TUN interface, and auto-discovers an operator-supplied WinDivert DLL on Windows. If the key or device/permission is unavailable, the client warns and continues over StreamCore → TLS-TCP. Adjust paths and the endpoint to your server, and pass explicit PEM trust roots.
 
 ```json
 {
@@ -48,7 +48,7 @@ Omitting `quicStream` selects `streamCoreV1` with `tcpFallback` defaulting to `t
 | `tun` | No | Windows TUN capture settings. Requires explicit `run` flags; see [Windows TUN](windows-tun.md). |
 | `systemProxy` | No | Explicit OS proxy integration switch. See the [CLI reference](cli.md). |
 | `lanShare` | No | Present in the schema only. Enabling it is rejected and it is not supported. |
-| `quicStream` | No | Carrier settings for StreamCoreV1 (default, T1 fallback), direct T1 or explicit HTTP/3 cover. |
+| `quicStream` | No | Carrier settings for StreamCore (default, with FastTCP raw middle tier and TLS-TCP fallback), direct TLS-TCP or explicit HTTP/3 cover. |
 | `l3` | No | Raw-IP QUIC-L3/1 settings. Requires explicit `--l3` flags; see [QUIC-L3/1 host](l3-host.md). |
 
 ## Local proxy
@@ -179,17 +179,21 @@ Example custom DNS using IP-literal upstreams. Pass a separate PEM trust bundle 
 
 | Field | Default | Rules |
 | :--- | :--- | :--- |
-| `profile` | `streamCoreV1` | `streamCoreV1`, `tlsTcpV1` or `http3Exit`; must match the server. Unknown or unsupported values fail validation. |
+| `profile` | `streamCoreV1` | `streamCoreV1`, `tlsTcpV1` or `http3Exit`; must match the server. Unknown or unsupported values fail validation. The default single-node `streamCoreV1` profile enables StreamCore → FastTCP raw → TLS-TCP. |
 | `tlsBackend` | `auto` | `auto`, `platform` or `portable`; only valid for `streamCoreV1`. `auto` uses platform TLS 1.3 when available and the portable backend on Windows 10; `platform` fails closed without TLS 1.3; `portable` forces pure C# TLS 1.3 with explicit roots. |
 | `tcpFallback` | `true` on `streamCoreV1` | Omitted/null means `true`; `false` disables fallback; `true` is valid only for `streamCoreV1`. The server must enable its same-port T1 listener. Existing flows are never migrated or replayed; both carriers down fails closed with no DIRECT path. |
 | `tlsTcpFlowWindowBytes` | 4194304 (4 MiB) | Per-flow T1 receive window, 4096–16777216 bytes; valid for `tlsTcpV1` or `streamCoreV1` fallback. This is not a QUIC stream window. |
 | `lookProfile` | omitted (`default`) | `u2Look` is accepted only with `profile: http3Exit`. It selects the managed client-only look stack with no silent fallback, allows only CUBIC and rejects conflicting tuning. It may be slower than native MsQuic and is an appearance option, not a speed guarantee. |
+| `fastTcpFallback` | omitted (enabled for one StreamCore node with `tcpFallback`) | Omitted/null enables the FastTCP raw middle tier when `profile` is `streamCoreV1` and TLS-TCP fallback is enabled. `false` skips the raw tier while retaining StreamCore/TLS-TCP; `true` requires `tcpFallback` enabled. A raw block with `tcpFallback: false` and no `fastTcpFallback` value selects legacy raw-only mode. |
+| `fastTcpRaw` | omitted (derived defaults) | Optional overrides for `serverPort`, `protocolProfile`, `admissionKeyEnv`, bootstrap URI, addresses and device. The default three-tier chain skips the raw tier with a warning when the key or device is unavailable. See the FastTCP raw section below. |
 
 `streamCoreV1` requires `--trust-root <file>` with explicit PEM anchors, an HTTPS node endpoint and a valid `serverName` (defaults to the endpoint host). Each TCP exit flow uses one StreamCore + TLS 1.3 + TS1Q session (ALPN `ts1-streamcore/1`) to the selected server address. A real UDP readiness probe runs first; failure or loss of UDP moves only new flows to T1 on the same endpoint host and numeric port with bounded backoff and a circuit breaker, without replaying an Open failure. StreamCore rate control defaults to `fate`; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) are valid only with `streamCoreV1`.
 
 `tlsTcpV1` is the TCP-exit-only direct carrier: real TCP + TLS 1.3 with ALPN `ts1-tls-tcp/1`, TS1Q bearer admission inside TLS, and a length-framed credit-windowed flow mux. It requires explicit `--trust-root` anchors, an HTTPS endpoint and strict `serverName` validation; Windows 10 uses the C# portable TLS 1.3 backend. Defaults are a 4 MiB per-flow window and 64 concurrent flows; it rejects HTTP/3 cover co-binding and QUIC-only tuning. See [Protocols and modes](protocols.md).
 
-**FastTCP raw opt-in.** `quicStream.fastTcpRaw` adds raw FastTCP off by default. It needs a distinct service `serverPort` (matching the server's `--fasttcp-raw-port`), `admissionKeyEnv` naming an environment variable with the admission key, and Linux TUN/CAP_NET_ADMIN or an operator-supplied WinDivert directory. With `fastTcpFallback: true` plus enabled `tcpFallback`, new flows try StreamCoreV1 → FastTCP → T1; raw-only mode requires `tcpFallback: false`. `protocolProfile: lossyWan` is a further both-end option. The default configuration remains the two-tier StreamCoreV1 → T1 path.
+**FastTCP raw middle tier (default).** On a single-node `streamCoreV1` configuration, omitting `quicStream` or its raw fields enables the three-tier chain StreamCore → FastTCP raw → TLS-TCP. The raw port defaults to the node endpoint port + 1 (for example 8443 → 8444), the bootstrap URI derives from the endpoint authority (`https://<host>:8443/`), the raw server address comes from the endpoint host/IP, the local source address comes from a route probe to the raw port, and `protocolProfile` defaults to `lossyWan` (BBR with 100 Mbps initial pacing and the validated lossy-WAN tuning) on both peers. The admission key is read from `LINGRAN_FASTTCP_ADMISSION_KEY` (at least 16 bytes, base64, base64url or hex); `admissionKeyEnv` selects another environment variable. `serverPort`, `coverBaseUri`, `serverAddress`, `localAddress`, `linuxTunInterface`, `winDivertDllPath`, `winDivertFilter`, `mtuBytes`, `enableTcpTimestamps` and `protocolProfile: default` override the derived defaults. Linux auto-detects an existing TUN interface and needs CAP_NET_ADMIN or root; Windows auto-discovers an operator-supplied WinDivert 2.2.2 DLL beside the application, or uses an explicit path. WinDivert is not bundled.
+
+With the default three-tier chain, if the admission key, raw device or permission is unavailable, the client reports `cli.fasttcp_raw_skipped` (Desktop: `desktop_runtime.fasttcp_raw_skipped`) and runs StreamCore → TLS-TCP instead; trust roots, certificate hostname checks and bearer admission are unchanged. `fastTcpFallback: false` skips the raw tier while keeping StreamCore/TLS-TCP. For legacy raw-only operation, set a `fastTcpRaw` block with `tcpFallback: false` and omit `fastTcpFallback`; raw-only fails closed if raw is unavailable. Explicit `fastTcpFallback: true` keeps the three-tier semantics and requires `tcpFallback` enabled. A server enables the matching raw listener by default on `quicStream.port + 1`; set `serverPort` and the server `fastTcpRaw.port` together when changing it.
 
 ## QUIC-L3/1 raw-IP opt-in
 

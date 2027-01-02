@@ -40,9 +40,11 @@ Omitted flow fields stay unknown. The result is one of `block`, `reject` or `rou
 
 ### run
 
-Composes the configured client host, starts the loopback SOCKS5/HTTP CONNECT listener and waits for Ctrl+C. Default `streamCoreV1` uses StreamCoreV1 over UDP with same-port T1 fallback; `tlsTcpV1` selects T1 directly; `http3Exit` selects the HTTP/3 cover profile. `--trust-root` is required (1–64 PEM CERTIFICATE blocks) and replaces platform trust for all `quicStream` carriers. `--l3 --l3-state-dir <dir>` is a separate explicit mode and requires an `l3` section plus `--trust-root`.
+Composes the configured client host, starts the loopback SOCKS5/HTTP CONNECT listener and waits for Ctrl+C. Default single-node `streamCoreV1` composes the three-tier StreamCore over UDP → FastTCP raw (`lossyWan`, port `quicStream.port + 1`) → same-port TLS-TCP fallback chain. FastTCP raw reads the shared `LINGRAN_FASTTCP_ADMISSION_KEY` and auto-detects an existing Linux TUN interface or Windows WinDivert supply; if its key, device or permission is unavailable, the client prints a `cli.fasttcp_raw_skipped` warning and continues over StreamCore → TLS-TCP. `fastTcpFallback: false` skips the raw tier; legacy raw-only mode (`tcpFallback: false` with a raw block and no `fastTcpFallback`) fails closed. `tlsTcpV1` selects TLS-TCP directly; `http3Exit` selects the HTTP/3 cover profile. `--trust-root` is required (1–64 PEM CERTIFICATE blocks) and replaces platform trust for all `quicStream` carriers. `--l3 --l3-state-dir <dir>` is a separate explicit mode and requires an `l3` section plus `--trust-root`.
 
 StreamCoreV1 options: `--streamcore-rate-control fate|brutal|bbr` (default `fate`), `--streamcore-rate-mbps <n>` (only with `brutal`, `0 < n <= 100000`), and `--streamcore-udp-offload` (Linux GSO/GRO, default off; unsupported kernels fall back to the managed path). Requesting `--streamcore-udp-offload` on non-Linux or for a non-StreamCoreV1 profile is rejected. `--tls12-compatibility` is a ServerHost option and is rejected for QUIC.
+
+Default FastTCP raw uses `protocolProfile: lossyWan` (BBR, 100 Mbps initial pacing and adaptive lossy-WAN tuning) on both ends; explicit `protocolProfile: default` selects the original tuning. TLS-TCP on Linux prefers native OpenSSL 3 with kTLS requested when available and otherwise uses platform TLS; `LINGRAN_T1_TLS_BACKEND=portable|platform|openssl|auto` overrides the backend and `LINGRAN_T1_KTLS=0` disables kTLS. TLS-TCP multi-carrier auto-tuning is enabled by default but only selects its high-bandwidth profile with a valid positive `LINGRAN_T1_INITIAL_PROBE_MBPS` probe (>=300 Mbps: 4 carriers, fixed 24 MiB window, at most 8 flows; lower values: 1 adaptive carrier; absent/invalid: single-carrier manual defaults). `LINGRAN_T1_AUTO_HB=0` disables the auto policy and `LINGRAN_T1_CARRIERS` sets the carrier count explicitly.
 
 ### system-proxy-restore and system-proxy-recover
 
@@ -64,7 +66,7 @@ Linux-only and never automatic. `status` is read-only. `apply --consent` require
 | `--facts <file>` | `simulate-policy` only. Strict synthetic flow-facts JSON. |
 | `--secret-file-root <dir>` | Owner-only directory containing file credential references (`kind: file`). |
 | `--check-secrets` | `check-config` only: resolve credentials and validate host composition; requires `--trust-root`. |
-| `--trust-root <file>` | PEM CERTIFICATE bundle (1–64 anchors) replacing platform trust for StreamCoreV1, T1/TLS-TCP and http3Exit; required by `run` and `check-config --check-secrets`. |
+| `--trust-root <file>` | PEM CERTIFICATE bundle (1–64 anchors) replacing platform trust for StreamCore, FastTCP raw, TLS-TCP and http3Exit; required by `run` and `check-config --check-secrets`. |
 | `--dns-trust-root <file>` | PEM CERTIFICATE bundle (1–64 anchors) for DoH/DoT DNS upstreams; required when custom DNS uses either encrypted upstream. |
 | `--rule-set-store <dir>` | Use the active bundle of an initialized local update store instead of embedded rule sets. Rejected with `tun` or `l3`. |
 | `--streamcore-rate-control <mode>` | `fate` (default), `brutal` or `bbr` for `streamCoreV1` flows. |
@@ -122,11 +124,13 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--fasttcp-bootstrap-token-store <dir>` | Durable bearer-token directory shared with `token` (optional; explicit mode defaults to in-memory). |
 | `--fasttcp-raw-linux-tun <if>` | Opt in to the raw FastTCP listener on an existing Linux TUN interface (root or CAP_NET_ADMIN). |
 | `--fasttcp-raw-windivert-dir <path>` | Opt in to raw FastTCP via an operator-supplied WinDivert directory (Administrator). |
-| `--fasttcp-raw-windivert-filter <expr>` | Explicit WinDivert network-layer filter; required with `--fasttcp-raw-windivert-dir`. |
-| `--fasttcp-raw-key-env <name>` | Environment variable with the raw FastTCP admission key (base64/base64url/hex, at least 16 bytes). |
-| `--fasttcp-raw-port <port>` | Dedicated raw FastTCP listen port; distinct from `quicStream.port` and required for three-tier fallback. |
-| `--fasttcp-raw-protocol-profile <default\|lossy-wan>` | Raw FastTCP profile; `lossy-wan` selects BBR and lossy FEC tuning and must match the client. |
+| `--fasttcp-raw-windivert-filter <expr>` | Explicit WinDivert network-layer filter (optional with `--fasttcp-raw-windivert-dir`; the default derives the raw-port filter). |
+| `--fasttcp-raw-key-env <name>` | Environment variable with the raw FastTCP admission key (base64/base64url/hex, at least 16 bytes; default `LINGRAN_FASTTCP_ADMISSION_KEY`). |
+| `--fasttcp-raw-port <port>` | Dedicated raw FastTCP TCP listen port for explicit CLI mode (default `quicStream.port + 1`, distinct from `quicStream.port`). |
+| `--fasttcp-raw-protocol-profile <default\|lossy-wan>` | Raw FastTCP protocol profile; `lossy-wan` (default) selects BBR with 100 Mbps initial pacing and adaptive lossy-WAN tuning and must match the client. |
 | `--windows-service <name>`, `--windows-service-log <file>` | Windows launcher options before `serve`; run under the Service Control Manager and append stdout/stderr to the absolute file. |
+
+Raw FastTCP is auto-enabled beside StreamCore from the config or defaults: port `quicStream.port + 1`, profile `lossyWan`, key variable `LINGRAN_FASTTCP_ADMISSION_KEY`, auto-detected Linux TUN or Windows WinDivert supply, and a bootstrap endpoint auto-mounted on the real cover listener using `tokenStoreDirectory`. Missing key, device or permission prints a warning and keeps cover/StreamCore/TLS-TCP running. `fastTcpRaw.enabled: false` disables the raw listener; explicit `enabled: true` or explicit `--fasttcp-raw-*` CLI flags remain strict and fail when prerequisites are missing. See [Server configuration](server.md#quicstream-fields).
 
 Service management (see [Server configuration](server.md#service-management) and [macOS L3 helper](l3-host.md)):
 

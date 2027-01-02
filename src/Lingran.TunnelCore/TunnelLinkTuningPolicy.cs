@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Lingran.TunnelCore;
 
-/// <summary>Result of the opt-in T1 auto link-class decision made once at session setup.</summary>
+/// <summary>Result of the T1 auto link-class decision made once at session setup.</summary>
 internal sealed record TunnelLinkTuningDecision(
     bool HighBandwidth,
     int Carriers,
@@ -14,8 +14,8 @@ internal sealed record TunnelLinkTuningDecision(
     int MaxConcurrentFlows);
 
 /// <summary>
-/// Opt-in T1 initial link probe policy. Default off. When LINGRAN_T1_AUTO_HB=1 and a positive
-/// LINGRAN_T1_INITIAL_PROBE_MBPS value is supplied, the session is classified once from that initial probe:
+/// T1 initial link probe policy. Auto mode is enabled by default; LINGRAN_T1_AUTO_HB=0 disables it.
+/// When a positive LINGRAN_T1_INITIAL_PROBE_MBPS value is supplied, the session is classified once from that initial probe:
 /// high bandwidth (&gt;= LINGRAN_T1_HB_THRESHOLD_MBPS, default 300 Mbps) uses LINGRAN_T1_HB_CARRIERS (2..6, default 4)
 /// carriers with a fixed 24 MiB effective send window, a 24 MiB flow receive window and at most 8 concurrent flows per
 /// endpoint (8 x 24 MiB = 192 MiB, within the 256 MiB receive-window budget). LINGRAN_T1_HB_WINDOW_BYTES (4 KiB..32 MiB)
@@ -53,7 +53,7 @@ internal static class TunnelLinkTuningPolicy
             || !double.TryParse(probeText, NumberStyles.Float, CultureInfo.InvariantCulture, out double probe)
             || double.IsNaN(probe) || double.IsInfinity(probe) || probe <= 0 || probe > 1_000_000)
         {
-            if (log) Console.Error.WriteLine("t1-auto-tuning: disabled (missing or invalid " + ProbeVariable + "); falling back to manual/default tuning.");
+            if (log) Console.Error.WriteLine("t1-auto-tuning: no valid " + ProbeVariable + "; using single-carrier manual/default tuning.");
             return null;
         }
         int threshold = ParseRange(environment(ThresholdVariable), MinThresholdMbps, MaxThresholdMbps, DefaultThresholdMbps);
@@ -80,8 +80,18 @@ internal static class TunnelLinkTuningPolicy
     private static bool IsEnabled(string? value)
     {
         string? text = value?.Trim();
+        if (string.IsNullOrEmpty(text)) return true;
+        if (string.Equals(text, "0", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, "false", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, "off", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, "no", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
         return string.Equals(text, "1", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(text, "true", StringComparison.OrdinalIgnoreCase);
+            || string.Equals(text, "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, "on", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, "yes", StringComparison.OrdinalIgnoreCase);
     }
 
     private static int ParseRange(string? text, int minimum, int maximum, int fallback)

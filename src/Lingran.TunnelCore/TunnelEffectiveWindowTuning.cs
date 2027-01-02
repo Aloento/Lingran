@@ -41,9 +41,10 @@ internal sealed record TunnelEffectiveWindowSettings(
 /// LINGRAN_T1_ADAPTIVE_WINDOW_HEADROOM_PERCENT (default 100, 0..1600) and
 /// LINGRAN_T1_ADAPTIVE_WINDOW_MIN_HEADROOM_BYTES (default 1 MiB, 0 disables the floor) bound temporary recovery headroom;
 /// LINGRAN_T1_ADAPTIVE_WINDOW_DEADBAND_PERCENT (default 15, 0..50) suppresses grow/shrink churn.
-/// LINGRAN_T1_AUTO_HB=1 with a valid LINGRAN_T1_INITIAL_PROBE_MBPS selects a fixed high-bandwidth window
-/// (24 MiB, or LINGRAN_T1_HB_WINDOW_BYTES) or the adaptive low-bandwidth window, unless a manual fixed/adaptive
-/// window setting is present.
+/// Auto link tuning is enabled by default when a valid LINGRAN_T1_INITIAL_PROBE_MBPS is present: a high-bandwidth
+/// probe selects a fixed 24 MiB window (or LINGRAN_T1_HB_WINDOW_BYTES), a low-bandwidth probe selects the adaptive
+/// window, and a missing probe leaves the window off. LINGRAN_T1_AUTO_HB=0 disables auto tuning; a manual
+/// fixed/adaptive window setting takes precedence.
 /// </summary>
 internal static class TunnelEffectiveWindowTuning
 {

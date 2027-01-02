@@ -203,7 +203,7 @@ public sealed class CarrierPresentationTests
     [InlineData("default", "quic-stream", "primary", null)]
     [InlineData("default", "streamcore-v1", "primary", null)]
     [InlineData("default", "tls-tcp-t1", "fallback", "T1/TLS-TCP")]
-    [InlineData("default", "fasttcp-raw", "unverified", "FastTCP raw")]
+    [InlineData("default", "fasttcp-raw", "fallback", "FastTCP raw")]
     [InlineData("threeTier", "streamcore-v1", "primary", null)]
     [InlineData("threeTier", "fasttcp-raw", "fallback", "FastTCP raw")]
     [InlineData("threeTier", "tls-tcp-t1", "fallback", "T1/TLS-TCP")]
@@ -237,17 +237,18 @@ public sealed class CarrierPresentationTests
     }
 
     [Fact]
-    public void PlanText_Default_KeepsStreamCoreV1WithT1AndNoRaw()
+    public void PlanText_Default_UsesThreeTierWithLossyWanAndDefaultAdmissionEnvironment()
     {
         AppLocalizer text = new(AppLanguage.English);
         DesktopRuntimeCarrierPlan plan = PlanFor("default");
         string[] expected =
         [
-            text.Format("carrier.plan.mode", text["carrier.mode.streamCoreT1"]),
+            text.Format("carrier.plan.mode", text["carrier.mode.threeTier"]),
             text.Format("carrier.plan.profile", text["enum.carrier.profile.streamCoreV1"], text["enum.carrier.tlsBackend.auto"]),
             text.Format("carrier.plan.tcpFallback", text["carrier.fallback.defaultEnabled"]),
             text.Format("carrier.plan.window", ConfigDefaults.TlsTcpFlowWindowBytes.ToString(CultureInfo.InvariantCulture)),
-            text["carrier.plan.fastTcpAbsent"],
+            text.Format("carrier.plan.fastTcpConfigured", text["enum.fastTcp.protocolProfile.lossyWan"], text["carrier.plan.serverPortDefault"], "LINGRAN_FASTTCP_ADMISSION_KEY"),
+            text["carrier.plan.admissionKeyNote"],
         ];
 
         Assert.Equal(expected, CarrierPresentation.PlanLines(text, plan));
@@ -306,7 +307,7 @@ public sealed class CarrierPresentationTests
         string killText = CarrierPresentation.PlanText(text, killSwitch);
         Assert.Contains(text.Format("carrier.plan.killSwitch", text["carrier.mode.streamCoreT1"]), killText, StringComparison.Ordinal);
         Assert.Contains(text.Format("carrier.plan.fastTcpConfigured",
-            text["enum.fastTcp.protocolProfile.default"], text["carrier.plan.serverPortDefault"], CarrierSettingsDocumentTests.AdmissionEnv), killText, StringComparison.Ordinal);
+            text["enum.fastTcp.protocolProfile.lossyWan"], text["carrier.plan.serverPortDefault"], CarrierSettingsDocumentTests.AdmissionEnv), killText, StringComparison.Ordinal);
 
         DesktopRuntimeCarrierPlan rawOnly = DesktopRuntimeCarrierPlan.From(
             new ClientQuicStreamConfig { TcpFallback = false, FastTcpRaw = raw });
@@ -327,7 +328,7 @@ public sealed class CarrierPresentationTests
     {
         AppLocalizer text = new(AppLanguage.English);
         Assert.Equal(
-            text.Format("carrier.plan.compactTls", text["carrier.mode.streamCoreT1"], text["enum.carrier.tlsBackend.auto"]),
+            text.Format("carrier.plan.compactTls", text["carrier.mode.threeTier"], text["enum.carrier.tlsBackend.auto"]),
             CarrierPresentation.Compact(text, PlanFor("default")));
         Assert.Equal(
             text["carrier.mode.tlsTcp"],
@@ -885,7 +886,7 @@ public sealed class CarrierPersistenceAndRuntimeVisibilityTests
         Assert.Equal(expectedFallback, shell.ViewModel.Network.FallbackStateText);
         Assert.Equal(expectedFallback, shell.ViewModel.Tools.SnapshotFallbackStateText);
         Assert.Equal("T1/TLS-TCP · TLS 1.3", shell.ViewModel.Tools.SnapshotActiveCarrierText);
-        Assert.Contains(text["carrier.mode.streamCoreT1"], shell.ViewModel.Dashboard.ConfiguredCarrierText, StringComparison.Ordinal);
+        Assert.Contains(text["carrier.mode.threeTier"], shell.ViewModel.Dashboard.ConfiguredCarrierText, StringComparison.Ordinal);
 
         runtime.Publish(Snapshot(DesktopFixtures.ClientJson, connected: true, carrierName: "quic-stream", revision: 3));
         Assert.Equal(text["carrier.active.primary"], shell.ViewModel.Runtime.FallbackStateText);

@@ -915,6 +915,7 @@ internal static class ConfigJsonReader
         var maxConcurrentSessions = ConfigDefaults.QuicStreamMaxConcurrentSessions;
         var maxConcurrentFlowsPerConnection = ConfigDefaults.QuicStreamMaxConcurrentFlowsPerConnection;
         var maxConcurrentFlows = ConfigDefaults.QuicStreamMaxConcurrentFlows;
+        ServerFastTcpRawConfig? fastTcpRaw = null;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -959,6 +960,9 @@ internal static class ConfigJsonReader
                 case "maxConcurrentFlows":
                     maxConcurrentFlows = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamMaxConcurrentFlows;
                     break;
+                case "fastTcpRaw":
+                    fastTcpRaw = ReadServerFastTcpRaw(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -984,6 +988,81 @@ internal static class ConfigJsonReader
             MaxConcurrentSessions = maxConcurrentSessions,
             MaxConcurrentFlowsPerConnection = maxConcurrentFlowsPerConnection,
             MaxConcurrentFlows = maxConcurrentFlows,
+            FastTcpRaw = fastTcpRaw,
+        };
+    }
+
+    private static ServerFastTcpRawConfig? ReadServerFastTcpRaw(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+            return null;
+
+        bool? enabled = null;
+        int? port = null;
+        FastTcpRawProtocolProfile protocolProfile = FastTcpRawProtocolProfile.LossyWan;
+        string admissionKeyEnv = string.Empty;
+        string? linuxTun = null;
+        string? winDir = null;
+        string? winFilter = null;
+        bool validateSupply = true;
+        int mtuBytes = 1500;
+        bool timestamps = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "enabled":
+                    enabled = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "port":
+                    port = ReadOptionalInt32(field, bag);
+                    break;
+                case "protocolProfile":
+                    string profileText = ReadString(field.Value, field.Path, bag);
+                    if (profileText == "default") protocolProfile = FastTcpRawProtocolProfile.Default;
+                    else if (profileText == "lossyWan") protocolProfile = FastTcpRawProtocolProfile.LossyWan;
+                    else bag.Add(ConfigErrorCodes.InvalidEnum, field.Path);
+                    break;
+                case "admissionKeyEnv":
+                    admissionKeyEnv = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "linuxTunInterface":
+                    linuxTun = ReadOptionalString(field, bag);
+                    break;
+                case "winDivertDllPath":
+                    winDir = ReadOptionalString(field, bag);
+                    break;
+                case "winDivertFilter":
+                    winFilter = ReadOptionalString(field, bag);
+                    break;
+                case "validateOfficialWinDivertSupply":
+                    validateSupply = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "mtuBytes":
+                    mtuBytes = ReadOptionalInt32(field, bag) ?? 1500;
+                    break;
+                case "enableTcpTimestamps":
+                    timestamps = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new ServerFastTcpRawConfig
+        {
+            Enabled = enabled,
+            Port = port,
+            ProtocolProfile = protocolProfile,
+            AdmissionKeyEnv = admissionKeyEnv,
+            LinuxTunInterface = linuxTun,
+            WinDivertDllPath = winDir,
+            WinDivertFilter = winFilter,
+            ValidateOfficialWinDivertSupply = validateSupply,
+            MtuBytes = mtuBytes,
+            EnableTcpTimestamps = timestamps,
         };
     }
 
@@ -1063,7 +1142,7 @@ internal static class ConfigJsonReader
         string bootstrapPath = ClientFastTcpRawConfig.DefaultBootstrapPath;
         int mtuBytes = 1500;
         bool timestamps = false;
-        FastTcpRawProtocolProfile protocolProfile = FastTcpRawProtocolProfile.Default;
+        FastTcpRawProtocolProfile protocolProfile = FastTcpRawProtocolProfile.LossyWan;
         int? serverPort = null;
         foreach (var field in fields)
         {
@@ -1137,7 +1216,7 @@ internal static class ConfigJsonReader
 
         return new ClientFastTcpRawConfig
         {
-            CoverBaseUri = coverBaseUri!,
+            CoverBaseUri = coverBaseUri,
             LocalAddress = localAddress,
             ServerAddress = serverAddress,
             LinuxTunInterface = linuxTun,

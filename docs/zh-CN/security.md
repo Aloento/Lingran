@@ -6,8 +6,8 @@
 
 ## 信任模型
 
-- **传输：** StreamCoreV1（UDP）、T1/TLS-TCP 与 QUIC-L3/1 仅使用 TLS 1.3；从不提供或接受 0-RTT。客户端用显式信任根（`--trust-root`）校验服务器证书并替代平台信任。加密 DNS 使用单独的 `--dns-trust-root`。
-- **配置：** `streamCoreV1`（默认）、`tlsTcpV1`（直接 T1）、`http3Exit`（cover）与 `fastTcpRaw`（显式 raw FastTCP）是受支持的 `quicStream` 选择；Windows TUN 与原始 IP 的 QUIC-L3/1 是独立的显式选项。未知或不受支持的 profile 名称与字段会被校验拒绝。唯一的自动载体重试是 StreamCoreV1 在 UDP 不可用或失联时把新流切到同端口 T1；已有流与失败的 Open 不会重放。
+- **传输：** StreamCore（UDP）、FastTCP raw、TLS-TCP 与 QUIC-L3 仅使用 TLS 1.3；从不提供或接受 0-RTT。客户端用显式信任根（`--trust-root`）校验服务器证书并替代平台信任。加密 DNS 使用单独的 `--dns-trust-root`。
+- **配置：** `streamCoreV1`（默认）、`tlsTcpV1`（直接 TLS-TCP）、`http3Exit`（cover）与 `fastTcpRaw`（raw FastTCP 中间层）是受支持的 `quicStream` 选择；Windows TUN 与原始 IP 的 QUIC-L3 是独立的显式选项。默认单节点 `streamCoreV1` 链启用 `lossyWan` 的 FastTCP raw，并推导端口、bootstrap URI 与密钥环境变量；raw 需要共享准入密钥与 raw 设备/权限。缺少前置条件时会警告并只跳过 raw 层，StreamCore 与 TLS-TCP 继续工作。未知或不受支持的 profile 名称与字段会被校验拒绝。已有流与失败的 Open 绝不重放；新流通过有界探测/熔断器使用剩余层级，证书、主机名与令牌校验绝不放松。
 - **准入：** 出口会校验 bearer 令牌，并授权数值目标与端口。缺少认证不是绕过。对于 cover 请求，缺失或无效令牌按普通 cover 流量处理，而不是返回可能暴露隧道的错误页。
 - **非开放中继：** 服务器允许列表默认拒绝，仅接受数值 CIDR，不接受主机名。TCP 与 UDP 允许列表相互独立。QUIC-L3/1 有自己的允许列表，包含协议与可选端口。
 

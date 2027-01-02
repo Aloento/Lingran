@@ -9,11 +9,12 @@ using Lingran.TunnelCore;
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// Opt-in tuning for the number of parallel standard TLS 1.3 / kernel TCP carriers used by one logical T1 tunnel
+/// Tuning for the number of parallel standard TLS 1.3 / kernel TCP carriers used by one logical TLS-TCP tunnel
 /// session. Each carrier is an independent ordinary TCP connection with its own kernel congestion control and
-/// TLS 1.3 record layer; no 0-RTT, no custom TCP header, no packet duplication. The default is one carrier;
-/// multiple carriers are available only as an explicit opt-in.
-/// LINGRAN_T1_AUTO_HB=1 (with LINGRAN_T1_INITIAL_PROBE_MBPS) can opt into high-bandwidth carriers from an initial probe; default off.
+/// TLS 1.3 record layer; no 0-RTT, no custom TCP header, no packet duplication. The default is one carrier.
+/// Auto link tuning is enabled by default: when LINGRAN_T1_INITIAL_PROBE_MBPS is present and high, an initial
+/// probe selects multiple carriers; low or missing probes stay at one carrier. LINGRAN_T1_AUTO_HB=0 disables auto
+/// tuning and LINGRAN_T1_CARRIERS sets an explicit carrier count.
 /// </summary>
 internal static class TlsTcpCarrierTuning
 {
@@ -38,7 +39,7 @@ internal static class TlsTcpCarrierTuning
             Console.Error.WriteLine("t1-carrier-tuning: invalid " + CarriersVariable + " value; using default " + DefaultCarriers.ToString(CultureInfo.InvariantCulture) + ".");
             return DefaultCarriers;
         }
-        // Opt-in initial-probe policy (off by default): high-bandwidth probes use HB carriers, low-bandwidth use N=1.
+        // Initial-probe policy (auto by default): high-bandwidth probes use HB carriers, low-bandwidth use N=1.
         TunnelLinkTuningDecision? auto = TunnelLinkTuningPolicy.Decide(environment, log: true);
         if (auto is not null) return auto.Carriers;
         return DefaultCarriers;

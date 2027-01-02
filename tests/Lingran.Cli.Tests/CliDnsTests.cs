@@ -26,7 +26,7 @@ public sealed class CliDnsTests
         Assert.Equal(0, check.ExitCode);
         Assert.Equal("", check.StandardError);
         Assert.Contains("check-config: accepted", check.StandardOutput);
-        Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)", check.StandardOutput);
+        Assert.Contains("carrier: StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback", check.StandardOutput);
         Assert.Contains("dns: custom in-process", check.StandardOutput);
         Assert.Equal(0, dnsServer.QueryCount);
         ClientHostTestData.AssertLoopbackPortAvailable(port);
@@ -47,9 +47,10 @@ public sealed class CliDnsTests
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
 
         Assert.Equal(0, secrets.ExitCode);
-        Assert.Equal("", secrets.StandardError);
+        Assert.Contains("warning: cli.fasttcp_raw_skipped", secrets.StandardError, StringComparison.Ordinal);
+        Assert.Contains("StreamCore/TLS-TCP", secrets.StandardError, StringComparison.Ordinal);
         Assert.Contains("dns: custom in-process", secrets.StandardOutput);
-        Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)", secrets.StandardOutput);
+        Assert.Contains("carrier: StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback", secrets.StandardOutput);
         Assert.Contains("secrets: resolved", secrets.StandardOutput);
         Assert.Contains("composition: accepted", secrets.StandardOutput);
         Assert.DoesNotContain(token, secrets.AllOutput);

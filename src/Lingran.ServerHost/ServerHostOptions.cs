@@ -95,15 +95,21 @@ public sealed class ServerHostOptions
     public ServerHostFastTcpBootstrapOptions? FastTcpBootstrap { get; init; }
 
     /// <summary>
-    /// Explicit opt-in raw-packet FastTCP listener carried by the Linux TUN or Windows WinDivert native provider.
-    /// When null (the default) no raw capture/injection provider is opened and the existing cover/T1/UDP paths are
-    /// unchanged. The listener rides beside the real Cover front door: unauthenticated or replayed flows are relayed
-    /// to the real Kestrel cover backend, never to static content.
+    /// Raw-packet FastTCP listener carried by the Linux TUN or Windows WinDivert native provider. When null and
+    /// quicStream.profile=streamCoreV1, the host automatically enables it on quicStream.port+1 when its admission key
+    /// and packet device are available; unavailable prerequisites skip only this listener with a warning, leaving
+    /// StreamCore and TLS-TCP running. The listener rides beside the real Cover front door: unauthenticated or replayed
+    /// flows are relayed to the real Kestrel cover backend, never to static content.
     /// </summary>
     public ServerHostFastTcpRawOptions? FastTcpRaw { get; init; }
+
+    internal Func<string, string?>? RawEnvironmentReader { get; init; }
+    internal FastTcpRawPlatform? RawPlatformOverride { get; init; }
+    internal IEnumerable<string>? RawWinDivertSearchRoots { get; init; }
+    internal string? RawLinuxSysClassNetRoot { get; init; }
 }
 
-/// <summary>Configuration for the explicitly opted-in raw-packet FastTCP listener (streamCoreV1 + bootstrap front door).</summary>
+/// <summary>Configuration for the raw-packet FastTCP listener (streamCoreV1 + bootstrap front door).</summary>
 public sealed class ServerHostFastTcpRawOptions
 {
     /// <summary>Native packet device configuration. Opened only at serve/start time, never by check-config.</summary>
@@ -133,8 +139,11 @@ public sealed class ServerHostFastTcpRawOptions
     public int PumpSendBatchSize { get; init; } = 32;
     public int OutboundCapacity { get; init; } = 4096;
 
-    /// <summary>Explicit opt-in raw FastTCP protocol tuning profile; client and server must select the same profile. Default preserves existing raw defaults.</summary>
-    public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.Default;
+    /// <summary>Raw FastTCP protocol tuning profile; client and server must select the same profile. Default lossyWan uses BBR, 100 Mbps initial rate and adaptive lossy-WAN tuning; use default for the original tuning.</summary>
+    public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.LossyWan;
+
+    /// <summary>True for host-derived default listeners that may skip raw startup with a warning; explicit listeners fail closed.</summary>
+    internal bool Optional { get; init; }
 
     internal void Validate()
     {
@@ -170,6 +179,8 @@ public sealed class ServerHostFastTcpBootstrapOptions
     /// <summary>Optional durable Bearer token store shared with the token CLI (for example a JsonFileBearerTokenStore).
     /// When null the cover host uses a private in-memory store, which is only suitable for tests and single-process hosts.</summary>
     public IBearerTokenStore? BearerTokenStore { get; init; }
+
+    internal bool AutoMounted { get; init; }
 
     /// <summary>Testing-only escape hatch to mount the front door beside a TLS 1.2 compatibility listener.
     /// The endpoint still rejects non-TLS-1.3 requests with 403; production and CLI paths keep this false.</summary>

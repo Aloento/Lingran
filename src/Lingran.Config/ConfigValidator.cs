@@ -313,6 +313,35 @@ public static class ConfigValidator
         // shared UDP listener's engine-owned session table is bounded to 1024 entries.
         if (streamCore && quicStream.MaxConcurrentFlows > 1024)
             bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxConcurrentFlows");
+        if (quicStream.FastTcpRaw is { } raw)
+            ValidateServerFastTcpRaw(quicStream, raw, path, bag);
+    }
+
+    private static void ValidateServerFastTcpRaw(ServerQuicStreamConfig quicStream, ServerFastTcpRawConfig raw, string path, DiagnosticBag bag)
+    {
+        string rawPath = path + ".fastTcpRaw";
+        if (quicStream.Profile != QuicStreamProfile.StreamCoreV1)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, rawPath);
+        if (raw.Port is int rawPort)
+        {
+            if (rawPort is < 1 or > 65535)
+                bag.Add(ConfigErrorCodes.InvalidPort, rawPath + ".port");
+            else if (rawPort == quicStream.Port)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, rawPath + ".port");
+        }
+        if (!Enum.IsDefined(raw.ProtocolProfile))
+            bag.Add(ConfigErrorCodes.InvalidEnum, rawPath + ".protocolProfile");
+        if (raw.AdmissionKeyEnv.Length != 0 && !Regex.IsMatch(raw.AdmissionKeyEnv, "^[A-Za-z_][A-Za-z0-9_]{0,127}$", RegexOptions.CultureInvariant))
+            bag.Add(ConfigErrorCodes.InvalidIdentifier, rawPath + ".admissionKeyEnv");
+        if (raw.LinuxTunInterface is not null
+            && (raw.LinuxTunInterface.Length is 0 or > 15 || raw.LinuxTunInterface is "." or ".."
+                || raw.LinuxTunInterface.IndexOfAny(['/', '\\', ' ', '\t', '\r', '\n']) >= 0))
+            bag.Add(ConfigErrorCodes.InvalidIdentifier, rawPath + ".linuxTunInterface");
+        if (raw.WinDivertDllPath is not null && (raw.WinDivertDllPath.Length == 0 || raw.WinDivertDllPath.Any(char.IsControl)))
+            bag.Add(ConfigErrorCodes.InvalidPath, rawPath + ".winDivertDllPath");
+        if (raw.WinDivertFilter is not null && (raw.WinDivertFilter.Length == 0 || raw.WinDivertFilter.Any(char.IsControl)))
+            bag.Add(ConfigErrorCodes.InvalidText, rawPath + ".winDivertFilter");
+        ValidateBoundedInt(raw.MtuBytes, 576, 65535, rawPath + ".mtuBytes", bag);
     }
 
     private static void ValidateClientQuicStream(ClientQuicStreamConfig? quicStream, ImmutableArray<NodeConfig> nodes, DiagnosticBag bag)
@@ -353,8 +382,6 @@ public static class ConfigValidator
         {
             if (quicStream.Profile != QuicStreamProfile.StreamCoreV1)
                 bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".fastTcpFallback");
-            if (quicStream.FastTcpRaw is null)
-                bag.Add(ConfigErrorCodes.RequiredField, path + ".fastTcpRaw");
             if (fastTcpFallback && !quicStream.TcpFallbackEnabled)
                 bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
         }
@@ -367,20 +394,13 @@ public static class ConfigValidator
         string rawPath = path + ".fastTcpRaw";
         if (quicStream.Profile != QuicStreamProfile.StreamCoreV1)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, rawPath);
-        if (quicStream.FastTcpFallback is null && quicStream.TcpFallback != false)
-            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
-        if (quicStream.FastTcpFallback == true)
+        bool threeTierRequested = quicStream.Profile == QuicStreamProfile.StreamCoreV1
+            && quicStream.FastTcpFallback != false && quicStream.TcpFallbackEnabled;
+        if (quicStream.FastTcpFallback == true && nodes.Length != 1)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".fastTcpFallback");
+        if (threeTierRequested)
         {
-            if (nodes.Length != 1)
-                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".fastTcpFallback");
-            if (raw.ServerPort is null)
-                bag.Add(ConfigErrorCodes.RequiredField, rawPath + ".serverPort");
-        }
-        if (raw.ServerPort is int rawPort)
-        {
-            if (rawPort is < 1 or > 65535)
-                bag.Add(ConfigErrorCodes.InvalidPort, rawPath + ".serverPort");
-            if (quicStream.FastTcpFallback == true)
+            if (raw.ServerPort is int rawPort)
             {
                 foreach (NodeConfig node in nodes)
                 {
@@ -388,20 +408,33 @@ public static class ConfigValidator
                         bag.Add(ConfigErrorCodes.OptionNotAllowed, rawPath + ".serverPort");
                 }
             }
+            else if (nodes.Length == 1
+                && Uri.TryCreate(nodes[0].Endpoint, UriKind.Absolute, out Uri? singleUri)
+                && !FastTcpRawDefaults.TryGetPort(singleUri.Port, out _))
+            {
+                bag.Add(ConfigErrorCodes.InvalidPort, rawPath + ".serverPort");
+            }
         }
-        if (raw.CoverBaseUri is null || !raw.CoverBaseUri.IsAbsoluteUri)
-            bag.Add(ConfigErrorCodes.RequiredField, rawPath + ".coverBaseUri");
-        else if (!string.Equals(raw.CoverBaseUri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
-            bag.Add(ConfigErrorCodes.InsecureUrl, rawPath + ".coverBaseUri");
-        bool localValid = ConfigRules.TryParseIp(raw.LocalAddress, out IPAddress? localAddress) && localAddress is not null;
-        bool serverValid = ConfigRules.TryParseIp(raw.ServerAddress, out IPAddress? serverAddress) && serverAddress is not null;
+        if (raw.ServerPort is int explicitRawPort and (< 1 or > 65535))
+            bag.Add(ConfigErrorCodes.InvalidPort, rawPath + ".serverPort");
+        if (raw.CoverBaseUri is not null)
+        {
+            if (!raw.CoverBaseUri.IsAbsoluteUri)
+                bag.Add(ConfigErrorCodes.InvalidUrl, rawPath + ".coverBaseUri");
+            else if (!string.Equals(raw.CoverBaseUri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
+                bag.Add(ConfigErrorCodes.InsecureUrl, rawPath + ".coverBaseUri");
+        }
+        bool localEmpty = raw.LocalAddress.Length == 0;
+        bool serverEmpty = raw.ServerAddress.Length == 0;
+        IPAddress? localAddress = null;
+        IPAddress? serverAddress = null;
+        bool localValid = localEmpty || (ConfigRules.TryParseIp(raw.LocalAddress, out localAddress) && localAddress is not null);
+        bool serverValid = serverEmpty || (ConfigRules.TryParseIp(raw.ServerAddress, out serverAddress) && serverAddress is not null);
         if (!localValid) bag.Add(ConfigErrorCodes.InvalidIpAddress, rawPath + ".localAddress");
         if (!serverValid) bag.Add(ConfigErrorCodes.InvalidIpAddress, rawPath + ".serverAddress");
-        if (localValid && serverValid && localAddress!.AddressFamily != serverAddress!.AddressFamily)
+        if (localAddress is not null && serverAddress is not null && localAddress.AddressFamily != serverAddress.AddressFamily)
             bag.Add(ConfigErrorCodes.InvalidIpAddress, rawPath + ".serverAddress");
-        if (string.IsNullOrWhiteSpace(raw.AdmissionKeyEnv))
-            bag.Add(ConfigErrorCodes.RequiredField, rawPath + ".admissionKeyEnv");
-        else if (!Regex.IsMatch(raw.AdmissionKeyEnv, "^[A-Za-z_][A-Za-z0-9_]{0,127}$", RegexOptions.CultureInvariant))
+        if (raw.AdmissionKeyEnv.Length != 0 && !Regex.IsMatch(raw.AdmissionKeyEnv, "^[A-Za-z_][A-Za-z0-9_]{0,127}$", RegexOptions.CultureInvariant))
             bag.Add(ConfigErrorCodes.InvalidIdentifier, rawPath + ".admissionKeyEnv");
         if (string.IsNullOrWhiteSpace(raw.BootstrapPath) || !raw.BootstrapPath.StartsWith('/') || raw.BootstrapPath.Contains('?') || raw.BootstrapPath.Contains('#'))
             bag.Add(ConfigErrorCodes.InvalidPath, rawPath + ".bootstrapPath");
@@ -417,8 +450,6 @@ public static class ConfigValidator
         bool hasLinux = !string.IsNullOrWhiteSpace(linux);
         bool hasWinDir = !string.IsNullOrWhiteSpace(winDir);
         bool hasWinFilter = !string.IsNullOrWhiteSpace(winFilter);
-        if (!hasLinux && !hasWinDir && !hasWinFilter)
-            bag.Add(ConfigErrorCodes.RequiredField, rawPath + ".linuxTunInterface");
         if (linux is not null)
         {
             if (linux.Length is 0 or > 15 || linux is "." or ".." || linux.IndexOfAny(['/', '\\', ' ', '\t', '\r', '\n']) >= 0)
@@ -428,8 +459,6 @@ public static class ConfigValidator
             bag.Add(ConfigErrorCodes.InvalidPath, rawPath + ".winDivertDllPath");
         if (winFilter is not null && (winFilter.Length == 0 || winFilter.Any(char.IsControl)))
             bag.Add(ConfigErrorCodes.InvalidText, rawPath + ".winDivertFilter");
-        if (hasWinDir != hasWinFilter)
-            bag.Add(ConfigErrorCodes.RequiredField, rawPath + (hasWinDir ? ".winDivertFilter" : ".winDivertDllPath"));
     }
 
     private static void ValidateClientL3(ClientL3Config? l3, HashSet<string> nodeIds, ClientConfig config, DiagnosticBag bag)

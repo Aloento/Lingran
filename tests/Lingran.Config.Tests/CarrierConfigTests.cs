@@ -242,4 +242,99 @@ public sealed class CarrierConfigTests
         Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcpV1, TlsBackend = QuicStreamTlsBackend.Auto }));
         Assert.Throws<ConfigValidationException>(() => ConfigCodec.Serialize(WithQuic(StreamCoreSection() with { TlsBackend = (QuicStreamTlsBackend)99 })));
     }
+
+    [Fact]
+    public void Server_raw_fasttcp_is_enabled_by_default_and_serializes_only_explicit_fields()
+    {
+        var defaults = WithQuic(StreamCoreSection());
+        Fixtures.AssertValid(defaults);
+        Assert.True(defaults.QuicStream!.FastTcpRawEnabled);
+        Assert.Null(defaults.QuicStream.FastTcpRaw);
+        Assert.Equal(FastTcpRawProtocolProfile.LossyWan, defaults.QuicStream.EffectiveFastTcpRaw.ProtocolProfile);
+        Assert.Equal(ConfigDefaults.FastTcpRawAdmissionKeyEnvironment, defaults.QuicStream.EffectiveFastTcpRaw.EffectiveAdmissionKeyEnv);
+        Assert.DoesNotContain("fastTcpRaw", ConfigCodec.Serialize(defaults), StringComparison.Ordinal);
+
+        var configured = WithQuic(StreamCoreSection() with { FastTcpRaw = new ServerFastTcpRawConfig { Port = 9443 } });
+        Fixtures.AssertValid(configured);
+        Assert.True(configured.QuicStream!.FastTcpRawEnabled);
+        string json = ConfigCodec.Serialize(configured);
+        Assert.Contains("\"fastTcpRaw\": {", json, StringComparison.Ordinal);
+        Assert.Contains("\"port\": 9443", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("protocolProfile", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("admissionKeyEnv", json, StringComparison.Ordinal);
+        var reparsed = Fixtures.Parse(ConfigCodec.ParseServer(json));
+        Assert.Equal(configured, reparsed);
+        Assert.Equal(json, ConfigCodec.Serialize(reparsed));
+
+        var disabled = WithQuic(StreamCoreSection() with { FastTcpRaw = new ServerFastTcpRawConfig { Enabled = false } });
+        Fixtures.AssertValid(disabled);
+        Assert.False(disabled.QuicStream!.FastTcpRawEnabled);
+        Assert.Contains("\"enabled\": false", ConfigCodec.Serialize(disabled), StringComparison.Ordinal);
+
+        var tuned = WithQuic(StreamCoreSection() with
+        {
+            FastTcpRaw = new ServerFastTcpRawConfig
+            {
+                Enabled = true,
+                Port = 9443,
+                ProtocolProfile = FastTcpRawProtocolProfile.Default,
+                AdmissionKeyEnv = "EDGE_RAW_KEY",
+                LinuxTunInterface = "lingran0",
+                WinDivertDllPath = @"C:\Program Files\Lingran\WinDivert",
+                WinDivertFilter = "tcp and tcp.DstPort == 9443",
+                ValidateOfficialWinDivertSupply = false,
+                MtuBytes = 1400,
+                EnableTcpTimestamps = true,
+            },
+        });
+        Fixtures.AssertValid(tuned);
+        string tunedJson = ConfigCodec.Serialize(tuned);
+        Assert.Contains("\"protocolProfile\": \"default\"", tunedJson, StringComparison.Ordinal);
+        Assert.Contains("\"admissionKeyEnv\": \"EDGE_RAW_KEY\"", tunedJson, StringComparison.Ordinal);
+        Assert.Contains("\"mtuBytes\": 1400", tunedJson, StringComparison.Ordinal);
+        Assert.Contains("\"enableTcpTimestamps\": true", tunedJson, StringComparison.Ordinal);
+        Assert.Contains("\"validateOfficialWinDivertSupply\": false", tunedJson, StringComparison.Ordinal);
+        var tunedReparsed = Fixtures.Parse(ConfigCodec.ParseServer(tunedJson));
+        Assert.Equal(tuned, tunedReparsed);
+        Assert.Equal("EDGE_RAW_KEY", tunedReparsed.QuicStream!.EffectiveFastTcpRaw.EffectiveAdmissionKeyEnv);
+    }
+
+    [Fact]
+    public void Server_raw_fasttcp_json_and_validator_reject_bad_values()
+    {
+        const string section = "\"quicStream\": { \"bind\": \"127.0.0.1\", \"port\": 4433, \"tokenStoreDirectory\": \"/var/lib/lingran/example-tokens\", \"allow\": [{ \"cidr\": \"127.0.0.1/32\", \"ports\": [443] }], \"fastTcpRaw\": { \"port\": 9443, \"protocolProfile\": \"lossyWan\" } }";
+        var parsed = Fixtures.Parse(ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, section)));
+        Fixtures.AssertValid(parsed);
+        Assert.Equal(9443, parsed.QuicStream!.FastTcpRaw!.Port);
+        Assert.Equal(FastTcpRawProtocolProfile.LossyWan, parsed.QuicStream.FastTcpRaw.ProtocolProfile);
+
+        Assert.Contains(ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, section.Replace("\"lossyWan\"", "\"turbo\"", StringComparison.Ordinal))).Diagnostics,
+            d => d.Code == ConfigErrorCodes.InvalidEnum && d.Path == "$.quicStream.fastTcpRaw.protocolProfile");
+        Assert.Contains(ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, section.Replace("9443", "\"x\"", StringComparison.Ordinal))).Diagnostics,
+            d => d.Code == ConfigErrorCodes.InvalidType && d.Path == "$.quicStream.fastTcpRaw.port");
+        Assert.Contains(ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, section.Replace("\"lossyWan\"", "\"lossyWan\", \"unknown\": 1", StringComparison.Ordinal))).Diagnostics,
+            d => d.Code == ConfigErrorCodes.UnknownField && d.Path == "$.quicStream.fastTcpRaw.unknown");
+
+        Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { FastTcpRaw = new ServerFastTcpRawConfig { Port = 4433 } }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.fastTcpRaw.port");
+        Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { FastTcpRaw = new ServerFastTcpRawConfig { Port = 65536 } }),
+            ConfigErrorCodes.InvalidPort, "$.quicStream.fastTcpRaw.port");
+        Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { FastTcpRaw = new ServerFastTcpRawConfig { ProtocolProfile = (FastTcpRawProtocolProfile)99 } }),
+            ConfigErrorCodes.InvalidEnum, "$.quicStream.fastTcpRaw.protocolProfile");
+        Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { FastTcpRaw = new ServerFastTcpRawConfig { AdmissionKeyEnv = "bad name" } }),
+            ConfigErrorCodes.InvalidIdentifier, "$.quicStream.fastTcpRaw.admissionKeyEnv");
+        Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { FastTcpRaw = new ServerFastTcpRawConfig { LinuxTunInterface = "bad/name" } }),
+            ConfigErrorCodes.InvalidIdentifier, "$.quicStream.fastTcpRaw.linuxTunInterface");
+        Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { FastTcpRaw = new ServerFastTcpRawConfig { WinDivertDllPath = "" } }),
+            ConfigErrorCodes.InvalidPath, "$.quicStream.fastTcpRaw.winDivertDllPath");
+        Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { FastTcpRaw = new ServerFastTcpRawConfig { WinDivertFilter = "" } }),
+            ConfigErrorCodes.InvalidText, "$.quicStream.fastTcpRaw.winDivertFilter");
+        Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { FastTcpRaw = new ServerFastTcpRawConfig { MtuBytes = 100 } }),
+            ConfigErrorCodes.OutOfRange, "$.quicStream.fastTcpRaw.mtuBytes");
+        Fixtures.AssertSingle(WithQuic(new ServerQuicStreamConfig
+        {
+            Profile = QuicStreamProfile.TlsTcpV1, Bind = "127.0.0.1", Port = 4433, TokenStoreDirectory = TokenStore,
+            Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }], FastTcpRaw = new ServerFastTcpRawConfig(),
+        }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.fastTcpRaw");
+    }
 }

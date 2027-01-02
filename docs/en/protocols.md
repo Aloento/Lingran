@@ -2,33 +2,35 @@
 
 **English** | [简体中文](../zh-CN/protocols.md) · [Documentation index](index.md)
 
-Lingran has one default UDP carrier, **StreamCoreV1**, and one TCP fallback, **T1/TLS-TCP**. `tlsTcpV1` selects T1 directly, `http3Exit` enables the HTTP/3 cover profile, `quicStream.fastTcpRaw` enables the raw FastTCP carrier, and the `l3` section enables the raw-IP QUIC-L3/1 tunnel. Only StreamCoreV1 and T1 are active in the default configuration.
+Lingran's default single-node configuration uses three tiers: **StreamCore** over UDP and TLS 1.3, **FastTCP raw** on a dedicated port, and **TLS-TCP** fallback. `tlsTcpV1` selects TLS-TCP directly, `http3Exit` enables the HTTP/3 cover profile, and the `l3` section enables the raw-IP QUIC-L3 tunnel. On the default `streamCoreV1` profile, the FastTCP raw middle tier and both lower tiers are enabled automatically for one node; `fastTcpFallback: false` removes the middle tier, and `tcpFallback: false` removes TLS-TCP (raw-only remains an explicit legacy mode).
 
 ## At a glance
 
 | Mode / profile | ALPN | Transport | Exits | Availability |
 | :--- | :--- | :--- | :--- | :--- |
-| **StreamCoreV1** (`streamCoreV1`, default) | `ts1-streamcore/1` | UDP + TLS 1.3, one session per TCP flow | TCP only | Default UDP carrier; same-port T1 fallback enabled by default |
-| **T1/TLS-TCP** (`tlsTcpV1`, or default fallback) | `ts1-tls-tcp/1` | Real TCP + TLS 1.3 multiplexing | TCP only | Automatic fallback and direct TCP-only option |
+| **StreamCore** (`streamCoreV1`, default) | `ts1-streamcore/1` | UDP + TLS 1.3, one session per TCP flow | TCP only | Default UDP primary; FastTCP raw middle tier and same-port TLS-TCP fallback enabled by default for one node |
+| **TLS-TCP** (`tlsTcpV1`, or default fallback) | `ts1-tls-tcp/1` | Real TCP + TLS 1.3 multiplexing | TCP only | Automatic fallback and direct TCP-only option; Linux prefers native OpenSSL 3 with kTLS when available |
 | **HTTP/3 cover** (`http3Exit`) | `h3` with cover listener | UDP HTTP/3 plus TCP HTTP/1.1+HTTP/2 cover | TCP only | Explicit opt-in on both ends |
-| **FastTCP raw** (`quicStream.fastTcpRaw`) | TLS 1.3 + TS1Q inside the raw FastTCP carrier | Raw IP packets over Linux TUN or WinDivert, plus Kestrel bootstrap/cover | TCP only | Explicit opt-in, off by default |
-| **QUIC-L3/1** (`l3` section) | `ts1-quic-l3/1` | QUIC DATAGRAM over TUN | IPv4/IPv6 raw IP | Explicit opt-in in CLI and ServerHost |
+| **FastTCP raw** (`quicStream.fastTcpRaw`) | TLS 1.3 + TS1Q inside the raw FastTCP carrier | Raw IP packets over Linux TUN or WinDivert, plus Kestrel bootstrap/cover | TCP only | Default middle tier for one StreamCore node when the shared key and raw device are available; skipped with a warning otherwise |
+| **QUIC-L3** (`l3` section) | `ts1-quic-l3/1` | QUIC DATAGRAM over TUN | IPv4/IPv6 raw IP | Explicit opt-in in CLI and ServerHost |
 
-## StreamCoreV1 and T1 fallback
+## StreamCore, FastTCP raw and TLS-TCP fallback
 
-`quicStream.profile` defaults to `streamCoreV1` on both client and server; omitted or null `tcpFallback` on `streamCoreV1` means `true`. The server binds a shared UDP listener for StreamCoreV1 and, when fallback is enabled, a T1 TLS listener on the **same bind IP and numeric port**. TCP and UDP therefore coexist on that port; the public HTTPS cover listener still needs its own port as documented in [Server configuration](server.md).
+`quicStream.profile` defaults to `streamCoreV1` on both client and server; omitted or null `tcpFallback` on `streamCoreV1` means `true`. The server binds a shared UDP listener for StreamCore and, when fallback is enabled, a TLS-TCP listener on the **same bind IP and numeric port**. TCP and UDP therefore coexist on that port; the public HTTPS cover listener still needs its own port as documented in [Server configuration](server.md). FastTCP raw uses the next TCP port by default and is described below.
 
-StreamCoreV1 uses TLS 1.3 with mandatory ALPN `ts1-streamcore/1`, TS1Q bearer admission inside TLS, strict remote-endpoint/session-id demultiplexing, a StreamCore cookie handshake and one TLS/StreamCore session per TCP exit flow. The exit then applies the numeric allowlist and TcpExit connector. TLS backend selection is `auto` (default), `platform` or `portable`; only `streamCoreV1` accepts a non-auto setting. Callers must provide PEM trust roots; certificate hostname verification is strict. There is no 0-RTT, DATAGRAM exit, UDP exit or multiplexing over the StreamCore flow.
+StreamCore uses TLS 1.3 with mandatory ALPN `ts1-streamcore/1`, TS1Q bearer admission inside TLS, strict remote-endpoint/session-id demultiplexing, a StreamCore cookie handshake and one TLS/StreamCore session per TCP exit flow. The exit then applies the numeric allowlist and TcpExit connector. TLS backend selection is `auto` (default), `platform` or `portable`; only `streamCoreV1` accepts a non-auto setting. Callers must provide PEM trust roots; certificate hostname verification is strict. There is no 0-RTT, DATAGRAM exit, UDP exit or multiplexing over the StreamCore flow.
 
 Wire v3 is negotiated by default: the session announces v3 capability over a v2 frame and, once the peer announces too, switches its send direction to the compact 27-byte header with an 8-byte derived session tag; v2-only peers keep the 40-byte header. `ProtocolConfig.SymbolBytes` defaults to 1412 and shared batch receive (`EnableSharedBatchReceive`) is enabled by default.
 
 On startup the client performs a real UDP readiness probe. If UDP cannot start, handshake, or stops carrying traffic, bounded exponential-recovery probes and a circuit breaker mark the UDP primary unavailable and open **new** flows over T1. Existing flows are not migrated or replayed; an Open failure is not retried on the other carrier. Background probes affect only later flows, and fallback is disabled by `tcpFallback: false`.
 
-StreamCoreV1 exposes rate-control modes `fate` (default), `brutal` and `bbr` through `--streamcore-rate-control` (or config), with `--streamcore-rate-mbps` valid only for `brutal`. Linux builds have a shared UDP `recvmmsg`/`sendmmsg` fast path and opt-in `UDP_SEGMENT` (GSO)/`UDP_GRO` offload (`--streamcore-udp-offload`, default off) on client owned sockets and the server shared listener; non-Linux or failed probes fall back to managed paths.
+StreamCore exposes rate-control modes `fate` (default), `brutal` and `bbr` through `--streamcore-rate-control` (or config), with `--streamcore-rate-mbps` valid only for `brutal`. Linux builds have a shared UDP `recvmmsg`/`sendmmsg` fast path and opt-in `UDP_SEGMENT` (GSO)/`UDP_GRO` offload (`--streamcore-udp-offload`, default off) on client owned sockets and the server shared listener; non-Linux or failed probes fall back to managed paths.
 
-## TLS 1.3 and T1/TLS-TCP
+## TLS 1.3 and TLS-TCP
 
-T1 is a real TCP connection secured by TLS 1.3 with mandatory ALPN `ts1-tls-tcp/1` and TS1Q bearer admission inside TLS. It multiplexes TCP exit flows with 10-byte frames, a 64 KiB maximum data frame, credit-windowed per-flow receive windows (4 MiB default), half-close support and kernel TCP congestion control. `tlsTcpV1` selects it directly; `tcpFallback=false` disables the automatic fallback listener.
+TLS-TCP is a real TCP connection secured by TLS 1.3 with mandatory ALPN `ts1-tls-tcp/1` and TS1Q bearer admission inside TLS. It multiplexes TCP exit flows with 10-byte frames, a 64 KiB maximum data frame, credit-windowed per-flow receive windows (4 MiB default), half-close support and kernel TCP congestion control. `tlsTcpV1` selects it directly; `tcpFallback=false` disables the automatic fallback listener. On Linux the default backend prefers native OpenSSL 3 with kTLS requested and falls back when native OpenSSL is unavailable; `LINGRAN_T1_TLS_BACKEND=portable|platform|openssl|auto` overrides the choice and `LINGRAN_T1_KTLS=0` opts out of kTLS.
+
+The TLS-TCP multi-carrier auto policy is enabled by default but acts only on a valid positive `LINGRAN_T1_INITIAL_PROBE_MBPS` measurement. At or above 300 Mbps it selects 4 carriers (2–6 range), a fixed 24 MiB window and at most 8 flows; lower values keep 1 adaptive carrier. Without a valid probe it stays on single-carrier manual defaults, so weak or unmeasured links are not moved into fixed high-bandwidth tuning. `LINGRAN_T1_AUTO_HB=0` disables the policy and `LINGRAN_T1_CARRIERS` explicitly sets the carrier count.
 
 `Lingran.TlsPortable` is the pure C# TLS 1.3-only stream backend used by portable and Desktop paths when platform TLS 1.3 is unavailable. It supports AES-GCM and ChaCha20-Poly1305 with mandatory exact ALPN, explicit custom-root trust only, and no 0-RTT, PSK, tickets, resumption, client certificates, CRL, OCSP or CT. Server private keys must be exportable. It may have lower throughput and higher CPU use than native TLS.
 
@@ -38,16 +40,24 @@ T1 is a real TCP connection secured by TLS 1.3 with mandatory ALPN `ts1-tls-tcp/
 
 ## FastTCP raw carrier
 
-Raw FastTCP is an explicit opt-in under `quicStream.fastTcpRaw`, off by default. It is not a `quicStream.profile`. Configure a client `fastTcpRaw` block with a distinct `serverPort` and admission-key environment variable, and a server with `--fasttcp-raw-port` (or `fastTcpRaw.Port`). With `fastTcpFallback: true` and an enabled `tcpFallback`, new flows use the three-tier chain StreamCoreV1 → FastTCP → T1; `fastTcpFallback: false` disables the middle tier. Without `fastTcpFallback`, raw-only mode requires `tcpFallback: false`.
+FastTCP raw is not a `quicStream.profile`; it is the middle tier of the default single-node `streamCoreV1` configuration. With a single node and no `quicStream` block (or with omitted raw fields), both peers derive matching defaults:
 
-FastTCP needs Linux TUN with CAP_NET_ADMIN or an operator-supplied WinDivert 2.2.2 driver on Windows. `protocolProfile: lossyWan` (server `--fasttcp-raw-protocol-profile lossy-wan`) is a further both-end opt-in that selects BBR and the lossy-WAN tuning profile.
+- **Port:** `quicStream.port + 1` for the three-tier chain (for example 8443 → 8444). The port must differ from the StreamCore/TLS-TCP port and from any cover listener; a service port of 65535 requires an explicit raw port. A raw-only legacy block without `serverPort` keeps using the node endpoint port.
+- **Key:** the same admission key in `LINGRAN_FASTTCP_ADMISSION_KEY` on both ends (at least 16 bytes, base64, base64url or hex). The key is never stored in JSON or logged; `admissionKeyEnv` overrides the variable name on each end.
+- **Profile:** `protocolProfile: lossyWan` on both ends selects BBR with 100 Mbps initial pacing and the validated lossy-WAN tuning. Explicit `default` selects the original tuning and must match the peer.
+- **Client endpoint:** the bootstrap base URI derives from the node endpoint authority (`https://<host>:<endpoint port>/`), the raw server address resolves from the endpoint host or IP, and the local source address comes from a route probe to the raw port. Explicit `coverBaseUri`, `serverAddress`, `localAddress` and `serverPort` override these fields.
+- **Device:** Linux auto-detects an existing TUN interface and needs CAP_NET_ADMIN or root; Windows auto-discovers an operator-supplied WinDivert 2.2.2 DLL beside the application, or uses explicit `linuxTunInterface`, `winDivertDllPath` and `winDivertFilter`. WinDivert is not bundled.
 
-## QUIC-L3/1 raw-IP tunnel
+The server auto-enables the raw listener for `streamCoreV1` when `fastTcpRaw` is omitted or `enabled` is not false, mounts the bootstrap endpoint on the configured real cover listener using the existing token store and a per-start authority, and binds a separate raw TCP port on `bind`. No raw key file is distributed: each peer reads the configured environment variable. `fastTcpRaw.enabled: false` opts out. Explicit `enabled: true` and explicit raw CLI flags remain strict and fail validation or startup when their prerequisites are missing.
 
-QUIC-L3/1 is independent of `quicStream`: configure an `l3` section and run with `--l3 --l3-state-dir`. It uses ALPN `ts1-quic-l3/1`, strict TLS 1.3 MsQuic sessions, TS1Q admission, dynamic leases, TUN capture and kernel-handled forwarding/NAT/ICMP. Clients exist for Linux, Windows and macOS; gateways exist for Linux, macOS 14+ and Windows (WinDivert Model R2). See [L3 host](l3-host.md).
+If the admission key, raw device or permission is unavailable, the auto-enabled server records a warning (`The raw FastTCP listener was skipped: ... StreamCore and TLS-TCP remain available.`) and starts cover, StreamCore and TLS-TCP normally. The default client three-tier chain records `cli.fasttcp_raw_skipped` or `desktop_runtime.fasttcp_raw_skipped` and continues with StreamCore → TLS-TCP; certificate, hostname and token validation are never relaxed. `fastTcpFallback: false` skips the middle tier while keeping StreamCore/TLS-TCP, whereas a block with `tcpFallback: false` and no `fastTcpFallback` value is the explicit legacy raw-only mode and fails closed if raw is unavailable.
+
+## QUIC-L3 raw-IP tunnel
+
+QUIC-L3 is independent of `quicStream`: configure an `l3` section and run with `--l3 --l3-state-dir`. It uses ALPN `ts1-quic-l3/1`, strict TLS 1.3 MsQuic sessions, TS1Q admission, dynamic leases, TUN capture and kernel-handled forwarding/NAT/ICMP. Clients exist for Linux, Windows and macOS; gateways exist for Linux, macOS 14+ and Windows (WinDivert Model R2). See [L3 host](l3-host.md).
 
 ## Transport limits
 
-- TCP exits only for StreamCoreV1, T1, http3Exit and FastTCP raw; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3/1 carries IPv4/IPv6 raw IP in its own explicit mode.
+- TCP exits only for StreamCore, TLS-TCP, http3Exit and FastTCP raw; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3 carries IPv4/IPv6 raw IP in its own explicit mode.
 - No direct fallback, open relay, exit-side DNS lookup, QUIC DATAGRAM exit, 0-RTT, HTTP/2 fallback, WebTransport or traffic/speed measurement.
-- FastTCP raw, Windows TUN, Linux GSO/GRO and L3 require explicit configuration and operator-provided drivers/privileges where noted.
+- FastTCP raw and `lossyWan` are default parts of the single-node three-tier path; Windows TUN, Linux GSO/GRO, direct TLS-TCP, L3 and HTTP/3 cover require explicit configuration. Raw listeners need Linux TUN plus CAP_NET_ADMIN/root or an operator-supplied WinDivert driver on Windows; when unavailable, the default three-tier path degrades to lower tiers with a clear warning.

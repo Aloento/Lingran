@@ -11,8 +11,8 @@ public enum QuicStreamLookProfile
 }
 
 /// <summary>
-/// Tuning for the client carrier policy. The default profile is StreamCoreV1 with T1/TLS-TCP
-/// fallback enabled; tlsTcpV1 selects T1 only; http3Exit is the explicit opt-in HTTP/3 cover
+/// Tuning for the client carrier policy. The default profile is StreamCoreV1 with raw FastTCP and
+/// T1/TLS-TCP fallback enabled; tlsTcpV1 selects T1 only; http3Exit is the explicit HTTP/3 cover
 /// profile with no speed/data-plane role. Trust anchors are supplied by the operator with the
 /// CLI --trust-root file and are never stored in config.
 /// </summary>
@@ -47,27 +47,30 @@ public sealed record ClientQuicStreamConfig
     /// <summary>Whether T1/TLS-TCP fallback is enabled for this configuration.</summary>
     public bool TcpFallbackEnabled => Profile == QuicStreamProfile.StreamCoreV1 && (TcpFallback ?? true);
 
-    /// <summary>Explicit opt-in raw-packet FastTCP client configuration. Null keeps the existing UDP/T1 carriers; when set the profile is raw-only and requires tcpFallback=false.</summary>
+    /// <summary>Raw-packet FastTCP settings. Null uses the automatic defaults; a configured block overrides individual fields. Legacy raw-only mode requires tcpFallback=false and no fastTcpFallback value.</summary>
     public ClientFastTcpRawConfig? FastTcpRaw { get; init; }
 
     /// <summary>
-    /// Opt-in three-tier fallback switch. Null (omitted) keeps legacy semantics: a configured
-    /// <see cref="FastTcpRaw"/> is raw-only and requires tcpFallback=false. True enables
-    /// StreamCoreV1 → FastTCP(raw) → T1 for <see cref="QuicStreamProfile.StreamCoreV1"/> with
-    /// tcpFallback enabled; requires a distinct <see cref="ClientFastTcpRawConfig.ServerPort"/>.
-    /// False is the kill switch that bypasses the raw FastTCP tier while retaining the validated
+    /// FastTCP middle-tier switch. Null (omitted) enables the three-tier StreamCoreV1 → FastTCP(raw)
+    /// → T1 chain by default when tcpFallback is enabled; a configured raw block with
+    /// tcpFallback=false and no fastTcpFallback value keeps the legacy raw-only mode. True enables
+    /// the three-tier chain for <see cref="QuicStreamProfile.StreamCoreV1"/> with tcpFallback
+    /// enabled. False is the kill switch that bypasses the raw FastTCP tier while retaining the validated
     /// raw block: the client then behaves as if only the ordinary StreamCoreV1/T1 choices were
     /// configured (StreamCoreV1 → T1 when tcpFallback is enabled, otherwise StreamCoreV1 only).
     /// </summary>
     public bool? FastTcpFallback { get; init; }
 
-    /// <summary>Three-tier StreamCoreV1 → FastTCP → T1 fallback is explicitly enabled.</summary>
-    public bool FastTcpFallbackEnabled => Profile == QuicStreamProfile.StreamCoreV1 && FastTcpRaw is not null
-        && FastTcpFallback == true && TcpFallbackEnabled;
+    /// <summary>Three-tier StreamCoreV1 → FastTCP → T1 fallback is enabled (the default for StreamCoreV1 with T1 fallback).</summary>
+    public bool FastTcpFallbackEnabled => Profile == QuicStreamProfile.StreamCoreV1
+        && FastTcpFallback != false && TcpFallbackEnabled;
 
     /// <summary>Legacy raw-only mode: raw FastTCP is the single carrier and no T1 fallback is configured.</summary>
     public bool FastTcpRawOnlyEnabled => Profile == QuicStreamProfile.StreamCoreV1 && FastTcpRaw is not null
         && FastTcpFallback is null && TcpFallback == false;
+
+    /// <summary>Effective raw FastTCP settings: the configured block or automatic defaults.</summary>
+    public ClientFastTcpRawConfig EffectiveFastTcpRaw => FastTcpRaw ?? new ClientFastTcpRawConfig();
 
     public bool Equals(ClientQuicStreamConfig? other) =>
         other is not null
@@ -82,45 +85,45 @@ public sealed record ClientQuicStreamConfig
     public override int GetHashCode() => HashCode.Combine(Profile, TlsBackend, LookProfile, TlsTcpFlowWindowBytes, TcpFallback, FastTcpRaw, FastTcpFallback);
 }
 
-/// <summary>Explicit opt-in raw FastTCP protocol tuning profiles. Default preserves the existing product defaults.</summary>
+/// <summary>Raw FastTCP protocol tuning profiles. LossyWan is the default for both peers.</summary>
 public enum FastTcpRawProtocolProfile
 {
-    /// <summary>Existing raw FastTCP protocol defaults (Fate, initial rate 50 Mbps, mid-loss base parity cap 3).</summary>
+    /// <summary>Original raw FastTCP protocol defaults (Fate, initial rate 50 Mbps, mid-loss base parity cap 3).</summary>
     Default = 0,
 
-    /// <summary>Lossy/high-RTT WAN opt-in: BBR rate control, initial pacing 100 Mbps, failure target 0.02, initial loss estimate 0.05, loss EWMA alpha 0.10 and mid-loss base-row cap 20 (clamped to AdaptiveMaxBaseParityRows).</summary>
+    /// <summary>Lossy/high-RTT WAN profile: BBR rate control, initial pacing 100 Mbps, failure target 0.02, initial loss estimate 0.05, loss EWMA alpha 0.10 and mid-loss base-row cap 20 (clamped to AdaptiveMaxBaseParityRows).</summary>
     LossyWan = 1,
 }
 
-/// <summary>Explicit opt-in raw-packet FastTCP client configuration (Linux TUN or operator-supplied WinDivert).</summary>
+/// <summary>Raw-packet FastTCP client configuration (Linux TUN or WinDivert). Omitted values are derived at runtime.</summary>
 public sealed record ClientFastTcpRawConfig
 {
     /// <summary>Default HTTPS bootstrap route on the cover front door.</summary>
     public const string DefaultBootstrapPath = "/api/fasttcp/bootstrap";
 
-    /// <summary>HTTPS base URI of the real Kestrel cover front door used for Bearer bootstrap-token requests.</summary>
-    public Uri CoverBaseUri { get; init; } = null!;
+    /// <summary>HTTPS base URI of the real Kestrel cover front door used for Bearer bootstrap-token requests. Null derives https://&lt;node endpoint host[:port]&gt;/ from the node endpoint authority.</summary>
+    public Uri? CoverBaseUri { get; init; }
 
-    /// <summary>Client-side source IP address used by raw packets (same address family as ServerAddress).</summary>
+    /// <summary>Client-side source IP address used by raw packets (same address family as ServerAddress). Empty selects the route source address.</summary>
     public string LocalAddress { get; init; } = string.Empty;
 
-    /// <summary>Server-side raw FastTCP IP address (an IP literal; the port comes from the node endpoint).</summary>
+    /// <summary>Server-side raw FastTCP IP address. Empty resolves the node endpoint host.</summary>
     public string ServerAddress { get; init; } = string.Empty;
 
     /// <summary>
-    /// Optional raw FastTCP destination port (1..65535). Omitted uses the node endpoint port (legacy
-    /// raw-only mode). Three-tier fallback requires an explicit port distinct from the node/T1 port so
-    /// the raw FastTCP listener and the kernel T1 listener can coexist on one server.
+    /// Optional raw FastTCP destination port (1..65535). Omitted uses the node endpoint port plus one
+    /// for the default three-tier chain (or the node endpoint port in legacy raw-only mode). The
+    /// dedicated port keeps the raw FastTCP listener separate from the kernel T1 listener.
     /// </summary>
     public int? ServerPort { get; init; }
 
-    /// <summary>Existing Linux TUN interface name; required when this configuration runs on Linux.</summary>
+    /// <summary>Linux TUN interface name. Null auto-detects an existing TUN interface on Linux.</summary>
     public string? LinuxTunInterface { get; init; }
 
-    /// <summary>Operator-supplied WinDivert.dll path or directory containing it; required on Windows.</summary>
+    /// <summary>WinDivert.dll path or directory containing it. Null auto-discovers the bundled WinDivert supply.</summary>
     public string? WinDivertDllPath { get; init; }
 
-    /// <summary>Explicit WinDivert network-layer filter; required on Windows.</summary>
+    /// <summary>WinDivert network-layer filter. Null derives a narrow filter for the raw port.</summary>
     public string? WinDivertFilter { get; init; }
 
     /// <summary>Validate the operator-supplied WinDivert 2.2.2 hashes/driver signature before loading (default true).</summary>
@@ -135,8 +138,12 @@ public sealed record ClientFastTcpRawConfig
     /// <summary>Native provider poll interval in milliseconds (1..60000).</summary>
     public int PollMilliseconds { get; init; } = 50;
 
-    /// <summary>Environment variable name holding the base64/base64url/hex FastTCP admission key (at least 16 bytes; never stored in config).</summary>
+    /// <summary>Environment variable name holding the base64/base64url/hex FastTCP admission key (at least 16 bytes; never stored in config). Empty uses LINGRAN_FASTTCP_ADMISSION_KEY.</summary>
     public string AdmissionKeyEnv { get; init; } = string.Empty;
+
+    /// <summary>Effective environment variable name for the admission key.</summary>
+    public string EffectiveAdmissionKeyEnv => string.IsNullOrWhiteSpace(AdmissionKeyEnv)
+        ? ConfigDefaults.FastTcpRawAdmissionKeyEnvironment : AdmissionKeyEnv;
 
     /// <summary>Absolute bootstrap route on the cover front door.</summary>
     public string BootstrapPath { get; init; } = DefaultBootstrapPath;
@@ -147,6 +154,6 @@ public sealed record ClientFastTcpRawConfig
     /// <summary>Offer TCP timestamps on the raw FastTCP carrier (IPv6 record-look symbol budget becomes 1396).</summary>
     public bool EnableTcpTimestamps { get; init; }
 
-    /// <summary>Explicit opt-in protocol tuning profile. Default preserves existing behavior; lossyWan requires the matching server-side raw profile. Unknown values are rejected.</summary>
-    public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.Default;
+    /// <summary>Protocol tuning profile; lossyWan is the default and requires the matching server-side raw profile. Use default for the original tuning.</summary>
+    public FastTcpRawProtocolProfile ProtocolProfile { get; init; } = FastTcpRawProtocolProfile.LossyWan;
 }

@@ -519,13 +519,15 @@ default or speed candidate.
         }
 
         var configured = quicStream ?? new ClientQuicStreamConfig();
-        if (configured.FastTcpRaw is not null &&
-            (configured.Profile != QuicStreamProfile.StreamCoreV1 ||
-             (configured.FastTcpFallback is null && configured.TcpFallbackEnabled) ||
-             (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled)))
+        if (configured.FastTcpRaw is not null && configured.Profile != QuicStreamProfile.StreamCoreV1)
         {
             return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpRaw",
-                "Raw FastTCP requires quicStream.profile=streamCoreV1; legacy raw-only mode requires tcpFallback=false, while fastTcpFallback=true requires tcpFallback enabled.")]);
+                "Raw FastTCP requires quicStream.profile=streamCoreV1.")]);
+        }
+        if (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled)
+        {
+            return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpFallback",
+                "fastTcpFallback=true requires quicStream.profile=streamCoreV1 with tcpFallback enabled.")]);
         }
         if (configured.Profile == QuicStreamProfile.StreamCoreV1)
             return await ComposeStreamCoreHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
@@ -663,24 +665,64 @@ default or speed candidate.
                 RelayBufferSize = 256 * 1024,
                 RelaySocketBufferBytes = 128 * 1024,
             };
-            ClientHostType host;
-            // fastTcpFallback semantics: null = legacy raw-only (tcpFallback=false), true = explicit
-            // three-tier StreamCoreV1 → FastTCP → T1, false = kill switch that skips the raw block and
-            // keeps the ordinary StreamCoreV1/T1 behavior below. The raw block never silently enables
-            // a tier: only fastTcpFallback=true enters the three-tier composition.
-            if (configured.FastTcpRaw is { } fastTcpRaw && configured.FastTcpFallback is null or true)
+            var hostDiagnostics = new List<CliDiagnostic>();
+            bool rateOrOffload = options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload;
+            ClientHostType CreateOrdinaryHost()
             {
-                if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
+                if (configured.TcpFallbackEnabled)
                 {
-                    return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpRaw",
-                        "Raw FastTCP does not support --streamcore-rate-control or --streamcore-udp-offload flags.")]);
+                    var fallbackOptions = new TlsTcpClientOptions
+                    {
+                        TrustRoots = trustRoots,
+                        FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
+                        StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                    };
+                    return StreamCoreTcpFallbackClientHostComposer.CreateHost(
+                        plan, policy.Snapshot!, secrets, streamCoreOptions, fallbackOptions, compositeOptions: null, hostOptions);
                 }
-                if (!FastTcpRawAdmissionKey.TryDecode(Environment.GetEnvironmentVariable(fastTcpRaw.AdmissionKeyEnv), 16, out byte[] admissionKey))
+                return StreamCoreClientHostComposer.CreateHost(plan, policy.Snapshot!, secrets, streamCoreOptions, hostOptions);
+            }
+
+            ClientHostType? composedHost = null;
+            bool wantsThreeTier = configured.FastTcpFallbackEnabled;
+            bool rawOnly = configured.FastTcpRawOnlyEnabled;
+            if (wantsThreeTier || rawOnly)
+            {
+                string? unavailable = rateOrOffload
+                    ? "Raw FastTCP does not support --streamcore-rate-control or --streamcore-udp-offload flags."
+                    : null;
+                ClientFastTcpRawConfig? effectiveRaw = null;
+                byte[]? admissionKey = null;
+                if (unavailable is null)
                 {
-                    return (null, [new CliDiagnostic("cli.fasttcp_raw_admission_key_invalid", "$.quicStream.fastTcpRaw.admissionKeyEnv",
-                        "The FastTCP raw admission key environment variable is missing or does not decode to at least 16 bytes.")]);
+                    FastTcpRawClientResolution resolution = await FastTcpRawClientDefaults.ResolveAsync(
+                        plan, configured.EffectiveFastTcpRaw, rawOnly, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    if (resolution.IsAvailable)
+                    {
+                        effectiveRaw = resolution.Config;
+                        admissionKey = resolution.AdmissionKey;
+                    }
+                    else
+                    {
+                        unavailable = (resolution.SkipReason ?? "Raw FastTCP is unavailable.")
+                            + (resolution.SkipCode is null ? string.Empty : " (" + resolution.SkipCode + ")");
+                        if (rawOnly)
+                        {
+                            string code = resolution.SkipCode == "fasttcp.raw.client.admission_key_invalid"
+                                ? "cli.fasttcp_raw_admission_key_invalid" : "cli.fasttcp_raw_unavailable";
+                            return (null, [new CliDiagnostic(code, "$.quicStream.fastTcpRaw", unavailable)]);
+                        }
+                    }
                 }
-                if (configured.FastTcpFallbackEnabled)
+                if (unavailable is not null)
+                {
+                    if (rawOnly)
+                    {
+                        return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpRaw", unavailable)]);
+                    }
+                    hostDiagnostics.Add(new CliDiagnostic("cli.fasttcp_raw_skipped", "$.quicStream.fastTcpRaw", unavailable));
+                }
+                else if (wantsThreeTier)
                 {
                     var threeTierFallbackOptions = new TlsTcpClientOptions
                     {
@@ -688,35 +730,28 @@ default or speed candidate.
                         FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
                         StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
                     };
-                    host = StreamCoreFastTcpTcpFallbackClientHostComposer.CreateHost(
-                        plan, policy.Snapshot!, secrets, streamCoreOptions, fastTcpRaw, admissionKey, threeTierFallbackOptions,
-                        compositeOptions: null, hostOptions);
+                    try
+                    {
+                        composedHost = StreamCoreFastTcpTcpFallbackClientHostComposer.CreateHost(
+                            plan, policy.Snapshot!, secrets, streamCoreOptions, effectiveRaw!, admissionKey!, threeTierFallbackOptions,
+                            compositeOptions: null, hostOptions);
+                    }
+                    catch (FastTcpRawClientHostBindingException exception)
+                    {
+                        hostDiagnostics.Add(new CliDiagnostic("cli.fasttcp_raw_skipped", "$.quicStream.fastTcpRaw",
+                            "Raw FastTCP could not be bound (" + exception.Code + "); continuing with StreamCore/TLS-TCP without the raw tier."));
+                    }
                 }
                 else
                 {
-                    host = FastTcpRawClientHostComposer.CreateHost(
-                        plan, policy.Snapshot!, secrets, trustRoots, fastTcpRaw, admissionKey, out _,
+                    composedHost = FastTcpRawClientHostComposer.CreateHost(
+                        plan, policy.Snapshot!, secrets, trustRoots, effectiveRaw!, admissionKey!, out _,
                         streamCoreOptions.TlsBackend, hostOptions);
                 }
             }
-            else if (configured.TcpFallbackEnabled)
-            {
-                var fallbackOptions = new TlsTcpClientOptions
-                {
-                    TrustRoots = trustRoots,
-                    FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
-                    StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
-                };
-                host = StreamCoreTcpFallbackClientHostComposer.CreateHost(
-                    plan, policy.Snapshot!, secrets, streamCoreOptions, fallbackOptions, compositeOptions: null, hostOptions);
-            }
-            else
-            {
-                host = StreamCoreClientHostComposer.CreateHost(
-                    plan, policy.Snapshot!, secrets, streamCoreOptions, hostOptions);
-            }
+            ClientHostType host = composedHost ?? CreateOrdinaryHost();
             ownershipTransferred = true;
-            return (host, []);
+            return (host, hostDiagnostics);
         }
         catch (StreamCoreClientHostBindingException exception)
         {
@@ -949,6 +984,7 @@ default or speed candidate.
                     error.WriteLine("check-config: rejected");
                     return 1;
                 }
+                WriteWarnings(error, composeDiagnostics);
                 await host.DisposeAsync().ConfigureAwait(false);
                 output.WriteLine("check-config: accepted");
                 WritePlanSummary(output, plan);
@@ -1226,6 +1262,7 @@ default or speed candidate.
                 error.WriteLine("run: rejected");
                 return 1;
             }
+            WriteWarnings(error, composeDiagnostics);
 
             await using (host)
             {
@@ -1255,6 +1292,7 @@ default or speed candidate.
             error.WriteLine("run: rejected");
             return 1;
         }
+        WriteWarnings(error, composeDiagnostics);
 
         await using (host)
         {
@@ -1417,10 +1455,11 @@ default or speed candidate.
         _ => carrier.Value.ToString(),
     };
 
-    private static string FormatConfiguredCarrier(ClientQuicStreamConfig? quicStream) => quicStream switch
+    private static string FormatConfiguredCarrier(ClientQuicStreamConfig? quicStream) => (quicStream ?? new ClientQuicStreamConfig()) switch
     {
-        { FastTcpRaw: not null, FastTcpFallback: true, Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback (explicit three-tier)",
-        { FastTcpRaw: not null, FastTcpFallback: null, Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)",
+        { FastTcpRawOnlyEnabled: true } => "StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)",
+        { Profile: QuicStreamProfile.StreamCoreV1, FastTcpFallbackEnabled: true, FastTcpFallback: true } => "StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback (explicit three-tier)",
+        { Profile: QuicStreamProfile.StreamCoreV1, FastTcpFallbackEnabled: true } => "StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback",
         null or { TcpFallbackEnabled: true } => "StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)",
         { Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1",
         { Profile: QuicStreamProfile.TlsTcpV1 } => "T1/TLS-TCP",

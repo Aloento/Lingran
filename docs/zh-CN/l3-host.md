@@ -4,11 +4,11 @@
 
 **简体中文** | [English](../en/l3-host.md) · [文档索引](index.md) · [快速开始](quick-start.md)
 
-QUIC-L3/1 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它独立于 Windows `tun` 模式，也不替代或改变默认的 StreamCoreV1/T1 代理路径。配置 `l3` 时，客户端需要 `--l3 --l3-state-dir <绝对目录>`；服务端与客户端都必须配置为 L3。完整参数见 [CLI 参考](cli.md)。
+QUIC-L3/1 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它独立于 Windows `tun` 模式，也不替代或改变默认的 StreamCore/FastTCP raw/TLS-TCP 代理路径。配置 `l3` 时，客户端需要 `--l3 --l3-state-dir <绝对目录>`；服务端与客户端都必须配置为 L3。完整参数见 [CLI 参考](cli.md)。
 
 ## 范围
 
-- 仅 TLS 1.3，ALPN `ts1-quic-l3/1`，TS1Q bearer 准入，带动态租约的 QUIC DATAGRAM 原始 IP 传输，不回退到 StreamCoreV1、T1、HTTP/3 或 UDP 出口。
+- 仅 TLS 1.3，ALPN `ts1-quic-l3/1`，TS1Q bearer 准入，带动态租约的 QUIC DATAGRAM 原始 IP 传输，不回退到 StreamCore、FastTCP raw、TLS-TCP、HTTP/3 或 UDP 出口。
 - Linux 与 macOS 14+ 内核网关处理转发、IPv4/IPv6 NAT 与内核 ICMP/ICMPv6 错误。macOS 网关额外提供有界且有作用域的 C# IPv4 Fragmentation Needed 回退。Windows WinDivert Model R2 网关是运行在操作者提供的 WinDivert 2.2.2 驱动之上的有界 C# 引擎，负责 NAT、允许列表、状态与内核发出的 ICMP 错误转换；它不是 WFP 内核 NAT，也不自行合成 ICMP 回复。
 - 服务端 `l3` 与 `quicStream` 互斥。`--tls12-compatibility` 与 `l3` 一起会被拒绝（`host.l3_tls12_conflict`）。不支持的平台失败关闭（`host.l3_platform_unsupported`）。
 - 桌面端不暴露 L3。L3 模式下客户端从不修改操作系统 DNS、`/etc/resolv.conf` 或系统代理设置。
@@ -170,7 +170,7 @@ lingran run --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-stat
 
 ## 相关页面
 
-- [协议与模式](protocols.md) 中 L3 与 StreamCoreV1/T1 配置的关系。
+- [协议与模式](protocols.md) 中 L3 与 StreamCore/FastTCP raw/TLS-TCP 配置的关系。
 - [客户端配置](client.md) 与[服务器配置](server.md) 的共享字段与非 L3 设置。
 - [安全与信任](security.md) 中的权限与信任边界。
 - [故障排查](troubleshooting.md) 中的 `cli.l3_*`、`host.l3_*` 与回滚错误。

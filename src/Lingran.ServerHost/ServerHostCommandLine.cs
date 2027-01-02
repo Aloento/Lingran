@@ -40,12 +40,12 @@ public static class ServerHostCommandLine
         "  --fasttcp-bootstrap-port <port>      Optional explicit bootstrap target port; raw FastTCP auto-mounts it when omitted\n" +
         "  --fasttcp-bootstrap-key-env <name>   Optional bootstrap HMAC key env (base64/base64url/hex, >=32 bytes); raw uses an ephemeral key when omitted\n" +
         "  --fasttcp-bootstrap-token-store <dir> Durable Bearer token directory shared with the token command (optional; explicit mode defaults to in-memory)\n" +
-        "  --fasttcp-raw-linux-tun <if>        Opt in to the raw FastTCP listener on an existing Linux TUN interface (root/CAP_NET_ADMIN)\n" +
-        "  --fasttcp-raw-windivert-dir <path>  Opt in to the raw FastTCP listener via operator-supplied WinDivert.dll/directory (Administrator)\n" +
-        "  --fasttcp-raw-windivert-filter <e>  Explicit WinDivert network-layer filter (required with --fasttcp-raw-windivert-dir)\n" +
-        "  --fasttcp-raw-key-env <name>        Environment variable with the raw FastTCP admission key (base64/base64url/hex, >=16 bytes)\n" +
-        "  --fasttcp-raw-port <port>           Optional dedicated raw FastTCP TCP listen port (distinct from quicStream.port; required when tcpFallback=true for three-tier)\n" +
-        "  --fasttcp-raw-protocol-profile <default|lossy-wan>  Raw FastTCP protocol profile (default: default; lossy-wan: BBR, initial 100 Mbps, lossy FEC tuning; must match client)\n" +
+        "  --fasttcp-raw-linux-tun <if>        Use the raw FastTCP listener on an existing Linux TUN interface (root/CAP_NET_ADMIN)\n" +
+        "  --fasttcp-raw-windivert-dir <path>  Use the raw FastTCP listener via WinDivert.dll/directory (Administrator; default searches the application directory)\n" +
+        "  --fasttcp-raw-windivert-filter <e>  Explicit WinDivert network-layer filter (default derives the raw listener port filter)\n" +
+        "  --fasttcp-raw-key-env <name>        Environment variable with the raw FastTCP admission key (base64/base64url/hex, >=16 bytes; default LINGRAN_FASTTCP_ADMISSION_KEY)\n" +
+        "  --fasttcp-raw-port <port>           Dedicated raw FastTCP TCP listen port (default quicStream.port + 1, distinct from quicStream.port)\n" +
+        "  --fasttcp-raw-protocol-profile <default|lossy-wan>  Raw FastTCP protocol profile (default: lossy-wan; BBR, 100 Mbps initial rate, adaptive lossy-WAN tuning; must match client)\n" +
         "\n" +
         "Windows launcher options (before the command):\n" +
         "  --windows-service <name>            Run serve under the Windows Service Control Manager (SCM)\n" +
@@ -55,7 +55,7 @@ public static class ServerHostCommandLine
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
-        "When the server document contains quicStream, serve and check-config use the default StreamCoreV1\n" +
+        "When the server document contains quicStream, serve and check-config use the default StreamCore\n" +
         "carrier: one StreamCore+TLS 1.3 session per proxied TCP flow over a shared UDP listener\n" +
         "(ALPN ts1-streamcore/1, TS1Q inside TLS, existing TcpExit allow-list/connector; no mux, HTTP/3 cover,\n" +
         "UDP exit, DATAGRAM or QUIC FEC). By default the server also listens for T1/TLS-TCP on the same bind IP\n" +
@@ -64,9 +64,13 @@ public static class ServerHostCommandLine
         "real TCP with TLS 1.3 (ALPN ts1-tls-tcp/1), TS1Q admission inside TLS and a length-framed credit-windowed\n" +
         "mux of TCP exit flows (T1 cannot carry UDP datagrams). quicStream.profile=http3Exit is the explicit\n" +
         "opt-in HTTP/3 cover/anti-detection profile and is never the default data plane.\n" +
-        "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
+        "When it contains l3, they validate and use the explicit QUIC-L3 kernel gateway listener\n" +
         "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
         "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
+        "Raw FastTCP is enabled by default beside StreamCore on quicStream.port + 1 with the lossy-wan profile; its\n" +
+        "admission key is read from LINGRAN_FASTTCP_ADMISSION_KEY (or fastTcpRaw.admissionKeyEnv). When the key, TUN\n" +
+        "interface or WinDivert supply is unavailable, only the raw listener is skipped with a warning and StreamCore/\n" +
+        "TLS-TCP stay available; set quicStream.fastTcpRaw.enabled=false to disable it explicitly.\n" +
         "--tls12-compatibility is rejected with quicStream or l3.\n";
 
 
@@ -229,6 +233,10 @@ public static class ServerHostCommandLine
                     FastTcpBootstrap = suppliedOptions.FastTcpBootstrap,
                     StreamCoreSessionFactory = suppliedOptions.StreamCoreSessionFactory,
                     FastTcpRaw = suppliedOptions.FastTcpRaw,
+                    RawEnvironmentReader = suppliedOptions.RawEnvironmentReader,
+                    RawPlatformOverride = suppliedOptions.RawPlatformOverride,
+                    RawWinDivertSearchRoots = suppliedOptions.RawWinDivertSearchRoots,
+                    RawLinuxSysClassNetRoot = suppliedOptions.RawLinuxSysClassNetRoot,
                 };
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or SecurityException)
@@ -275,7 +283,7 @@ public static class ServerHostCommandLine
                     Device = device,
                     AdmissionKey = admissionKey,
                     Authority = rawAuthority,
-                    ProtocolProfile = parsed.FastTcpRawProtocolProfile ?? FastTcpRawProtocolProfile.Default,
+                    ProtocolProfile = parsed.FastTcpRawProtocolProfile ?? FastTcpRawProtocolProfile.LossyWan,
                     Port = parsed.FastTcpRawPort,
                 };
                 fastTcpRaw.Validate();
@@ -313,6 +321,10 @@ public static class ServerHostCommandLine
                 TlsTcpStreamFactory = options.TlsTcpStreamFactory,
                 FastTcpBootstrap = fastTcpBootstrap,
                 FastTcpRaw = fastTcpRaw,
+                RawEnvironmentReader = options.RawEnvironmentReader,
+                RawPlatformOverride = options.RawPlatformOverride,
+                RawWinDivertSearchRoots = options.RawWinDivertSearchRoots,
+                RawLinuxSysClassNetRoot = options.RawLinuxSysClassNetRoot,
             };
         }
 
@@ -392,8 +404,9 @@ public static class ServerHostCommandLine
         output.WriteLine("check-config: accepted");
         output.WriteLine("mode: " + (result.Mode?.ToString().ToLowerInvariant() ?? "unknown"));
         output.WriteLine("tls: " + string.Join(", ", result.TlsProtocols));
-        WriteFastTcpBootstrapLine(output, options, configuration);
-        WriteFastTcpRawLine(output, options);
+        ServerHostOptions effectiveOptions = result.Options ?? options;
+        WriteFastTcpBootstrapLine(output, effectiveOptions, configuration);
+        WriteFastTcpRawLine(output, effectiveOptions);
         foreach (var listener in result.Listeners)
         {
             output.WriteLine("listener: id=" + listener.Id + " address=" + listener.ListenAddress +
@@ -743,9 +756,10 @@ public static class ServerHostCommandLine
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
-        WriteFastTcpBootstrapLine(output, options, configuration);
-        WriteFastTcpRawLine(output, options);
+        WriteFastTcpBootstrapLine(output, host.Host.Options, configuration);
+        WriteFastTcpRawLine(output, host.Host.Options);
         foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
+        foreach (var warning in host.Warnings) output.WriteLine("warning: " + SingleLine(warning));
         Flush(output, error);
 
         try
@@ -1020,7 +1034,8 @@ public static class ServerHostCommandLine
         }
         output.WriteLine("fasttcp-bootstrap: targetPort=" + bootstrap.TargetPort.ToString(CultureInfo.InvariantCulture) +
             " path=" + SingleLine(bootstrap.Path) + " tls=TLS 1.3" +
-            " bearerStore=" + (bootstrap.BearerTokenStore is null ? "in-memory" : "shared"));
+            (bootstrap.AutoMounted ? " bearerStore=configured auto=true"
+                : " bearerStore=" + (bootstrap.BearerTokenStore is null ? "in-memory" : "shared")));
     }
 
     private static void WriteFastTcpRawLine(TextWriter output, ServerHostOptions options)
@@ -1028,14 +1043,15 @@ public static class ServerHostCommandLine
         if (options.FastTcpRaw is not { } raw) return;
         string device = raw.Device.LinuxTunInterface is not null
             ? "linux-tun interface=" + SingleLine(raw.Device.LinuxTunInterface)
-            : "windivert supply=operator-provided filter=explicit";
+            : raw.Optional
+                ? "windivert supply=bundled-or-configured filter=" + SingleLine(raw.Device.WinDivertFilter ?? "derived")
+                : "windivert supply=operator-provided filter=explicit";
         output.WriteLine("fasttcp-raw: device=" + device + " cover=real-kestrel tls=TLS 1.3 recordLook=on" +
             " port=" + (raw.Port is int port ? port.ToString(CultureInfo.InvariantCulture) : "quicStream") +
             " mtu=" + raw.MtuBytes.ToString(CultureInfo.InvariantCulture) +
             " maxSessions=" + raw.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
             " protocolProfile=" + (raw.ProtocolProfile == FastTcpRawProtocolProfile.LossyWan ? "lossy-wan" : "default"));
     }
-
     private static ServerHostFastTcpBootstrapOptions CreateFastTcpBootstrapOptions(ParsedCommandLine parsed, int bootstrapPort)
     {
         string envName = parsed.FastTcpBootstrapKeyEnv ?? throw new ArgumentException("--fasttcp-bootstrap-port requires --fasttcp-bootstrap-key-env <name>.");
