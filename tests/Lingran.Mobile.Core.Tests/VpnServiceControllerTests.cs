@@ -1,6 +1,4 @@
-using System.Net;
 using Lingran.L3;
-using Lingran.L3.Quic;
 using Lingran.Mobile.Core.L3;
 using Xunit;
 
@@ -88,7 +86,7 @@ public sealed class VpnServiceControllerTests
         private readonly TaskCompletionSource _startEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _cancelObserved = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _stopEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private L3TunClientStatus _status = new(L3TunClientState.Ready, "The L3 QUIC tunnel client is ready.");
+        private L3TunClientStatus _status = new(L3TunClientState.Ready, "The mobile VPN client is ready.");
         private IL3TunDevice? _device;
         private int _startCalls;
         private int _stopCalls;
@@ -135,7 +133,7 @@ public sealed class VpnServiceControllerTests
             if (!IgnoreCancellation) cancellationToken.ThrowIfCancellationRequested();
             IL3TunDevice device = await establishTun(MobileTestData.Lease(), IgnoreCancellation ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
             _device = device;
-            SetStatus(L3TunClientState.Running, "L3 lease confirmed; the tunnel is active.");
+            SetStatus(L3TunClientState.Running, "The VPN tunnel is active.");
         }
 
         public async ValueTask StopAsync(CancellationToken cancellationToken = default)
@@ -428,22 +426,9 @@ public sealed class VpnServiceControllerTests
     }
 
     [Fact]
-    public async Task Runtime_fault_from_real_adapter_cleans_up_without_gate_deadlock_and_stops_latest_id()
+    public async Task Runtime_fault_cleans_up_without_gate_deadlock_and_stops_latest_id()
     {
-        FakeSession? session = null;
-        var options = new L3QuicClientOptions
-        {
-            RemoteEndPoint = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 4433),
-            ServerName = "l3.test",
-            BearerToken = new string('A', 43),
-            OfferedFamilies = L3AddressFamilies.IPv4,
-            TrustRoots = [],
-        };
-        var client = new L3QuicTunClient(() => options, (resolved, tun, beforeConfirm) =>
-        {
-            session = new FakeSession(resolved, tun, beforeConfirm);
-            return session;
-        });
+        var client = new ControlledTunClient();
         var platform = new FakeVpnPlatform { Client = client };
         var controller = new VpnServiceController(platform);
         Assert.True(await DeliverStart(platform, controller, 11).WaitAsync(Timeout));
@@ -451,7 +436,7 @@ public sealed class VpnServiceControllerTests
         Assert.Equal(L3TunClientState.Running, client.Status.State);
         FakeTunDevice device = Assert.Single(platform.Devices);
 
-        session!.Terminate(new L3QuicTermination(L3CloseCodes.ClientShutdown, L3QuicFailureKind.ConnectionClosed, null, "fake tunnel closed"));
+        client.RaiseFault("fake tunnel closed");
 
         Assert.Equal(12, await platform.StopServiceCalled.WaitAsync(Timeout));
         Assert.Equal(VpnControllerPhase.Error, platform.Statuses[^1].Phase);
@@ -463,37 +448,22 @@ public sealed class VpnServiceControllerTests
     }
 
     [Fact]
-    public async Task Action_stop_cancels_pending_handshake_through_real_adapter_and_cleans_up_with_delivered_id()
+    public async Task Action_stop_cancels_pending_start_and_cleans_up_with_delivered_id()
     {
-        FakeSession? session = null;
-        var options = new L3QuicClientOptions
-        {
-            RemoteEndPoint = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 4433),
-            ServerName = "l3.test",
-            BearerToken = new string('A', 43),
-            OfferedFamilies = L3AddressFamilies.IPv4,
-            TrustRoots = [],
-        };
-        var client = new L3QuicTunClient(() => options, (resolved, tun, beforeConfirm) =>
-        {
-            session = new FakeSession(resolved, tun, beforeConfirm) { BlockStart = true };
-            return session;
-        });
+        var client = new ControlledTunClient { StartGate = NewGate() };
         var platform = new FakeVpnPlatform { Client = client };
         var controller = new VpnServiceController(platform);
         Task<bool> start = DeliverStart(platform, controller, 21);
-        Assert.NotNull(session);
+        await client.StartEntered.WaitAsync(Timeout);
 
-        Task stop = DeliverActionStop(platform, controller, 22);
-        await stop.WaitAsync(Timeout);
+        await DeliverActionStop(platform, controller, 22).WaitAsync(Timeout);
         Assert.True(await start.WaitAsync(Timeout));
 
         Assert.Equal([VpnControllerPhase.Starting, VpnControllerPhase.Stopped], platform.Statuses.Select(s => s.Phase));
         Assert.Equal("Stopped by user.", platform.Statuses[^1].Message);
         Assert.Equal([22], platform.StopServiceStartIds);
         Assert.Empty(platform.RejectedStopServiceStartIds);
-        Assert.Equal(1, session.DisposeCalls);
-        Assert.Equal(L3TunClientState.Stopped, client.Status.State);
+        Assert.True(client.StopCalls >= 1);
         Assert.Empty(platform.Devices);
         Assert.True(platform.StopForegroundCalls >= 1);
     }

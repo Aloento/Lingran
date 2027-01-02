@@ -18,7 +18,7 @@ namespace Lingran.Mobile.iOS.Tunnel;
 /// </summary>
 public sealed class PacketTunnelFlowDevice : IL3TunDevice
 {
-    /// <summary>Maximum packets buffered between NEPacketTunnelFlow.ReadPackets and the L3 client.</summary>
+    /// <summary>Maximum packets buffered between NEPacketTunnelFlow.ReadPackets and the tunnel client.</summary>
     public const int MaxBufferedPackets = 64;
 
     private readonly NEPacketTunnelFlow _flow;
@@ -55,7 +55,7 @@ public sealed class PacketTunnelFlowDevice : IL3TunDevice
     /// <summary>Whether the wrapper has stopped accepting reads and writes.</summary>
     public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-    /// <summary>Diagnostic only: packets read from NetworkExtension and not yet consumed by the L3 client.</summary>
+    /// <summary>Diagnostic only: packets read from NetworkExtension and not yet consumed by the tunnel client.</summary>
     public int BufferedPacketCount => _inbound.Reader.Count;
 
     /// <inheritdoc />

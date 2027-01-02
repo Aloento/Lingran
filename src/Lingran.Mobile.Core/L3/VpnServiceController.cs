@@ -19,9 +19,9 @@ public sealed class VpnServiceController
     public const string StartingNotification = "Starting Lingran VPN\u2026";
     public const string RunningNotification = "Lingran VPN is running.";
     public const string ReconnectingNotification = "Reconnecting Lingran VPN\u2026";
-    public const string StartingStatusMessage = "Negotiating the L3 lease; TUN is established only before CONFIRM.";
-    public const string RunningStatusMessage = "L3 lease confirmed; the TUN fd is owned by the shared L3 client.";
-    public const string NotConfiguredMessage = "No shared L3 server connection settings are configured; the Android VPN is fail-closed.";
+    public const string StartingStatusMessage = "Starting the VPN connection.";
+    public const string RunningStatusMessage = "The VPN connection is running.";
+    public const string NotConfiguredMessage = "No VPN configuration is installed; import a client configuration to connect.";
 
     private enum Phase
     {
@@ -210,7 +210,7 @@ public sealed class VpnServiceController
                 _foregroundText = string.Empty;
                 _stopRequested = false;
                 UnsubscribeLocked(client);
-                string message = client is null ? failure.Message : "L3 client failed to start: " + failure.Message;
+                string message = client is null ? failure.Message : "The VPN client failed to start: " + failure.Message;
                 _platform.PublishStatus(VpnControllerPhase.Error, message);
                 _platform.Notify("Lingran VPN: " + message);
                 _platform.StopForeground();

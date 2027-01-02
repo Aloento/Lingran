@@ -1,6 +1,7 @@
 using Lingran.Desktop.Core.Infrastructure;
 using Lingran.Desktop.Core.Localization;
 using Lingran.Desktop.Core.ViewModels;
+using Lingran.Mobile.Android.Platforms.Android;
 using Lingran.Mobile.Core.Import;
 
 namespace Lingran.Mobile.Android;
@@ -14,7 +15,7 @@ public sealed class AndroidShellViewModel : ObservableObject
     {
         Shell = shell ?? throw new ArgumentNullException(nameof(shell));
         _text = text ?? throw new ArgumentNullException(nameof(text));
-        Import = new MobileImportViewModel(importStore, key => _text[key], (key, args) => _text.Format(key, args));
+        Import = new MobileImportViewModel(importStore, key => _text[key], (key, args) => _text.Format(key, args), AndroidL3ClientRuntime.BeginReload);
         _text.LanguageChanged += (_, _) =>
         {
             Import.RefreshText();

@@ -43,22 +43,21 @@ public interface IIosTunnelPlatform
 
 /// <summary>
 /// Platform-neutral lifecycle for the iOS packet tunnel. It reuses <see cref="IL3TunClient"/> as the
-/// transport seam: the shared adapter calls establishTun from its beforeConfirm hook while the lease is
-/// still Reserved. This session builds the iOS plan from that lease, applies the NetworkExtension
-/// settings, creates the packet-flow device, and returns it to the client before CONFIRM. A failure at
-/// any point aborts the handshake without a fake success; Stop cancels an in-flight start synchronously,
+/// transport seam: the mobile client calls establishTun with the fixed tunnel interface description.
+/// This session builds the iOS plan from that description, applies the NetworkExtension settings,
+/// creates the packet-flow device, and returns it to the client. A failure at any point aborts the
+/// start without pretending success; Stop cancels an in-flight start synchronously,
 /// tears settings and client resources down, and a late start completion can never publish Running.
 /// Reassert and destructive cleanup share the stop gate: Stop waits for an in-flight reassert apply and
 /// then clears settings, so an accepted apply can never outlive a reported Stopped state. Runtime-fault
 /// cleanup is generation-owned, checks ownership before side effects, and is awaited by Stop/Dispose.
-/// Reasserting re-applies settings for the active lease and is surfaced through the provider flag; it does
-/// not by itself migrate or restart the QUIC connection.
+/// Reasserting re-applies settings for the active tunnel interface and is surfaced through the provider flag.
 /// </summary>
 public sealed class IosTunnelSession
 {
-    public const string NotConfiguredMessage = "No shared L3 server connection settings are configured; the iOS tunnel is fail-closed.";
-    public const string StartingMessage = "Negotiating the L3 lease; applying tunnel settings before CONFIRM.";
-    public const string RunningMessage = "L3 lease confirmed; NEPacketTunnelFlow is active.";
+    public const string NotConfiguredMessage = "No VPN configuration is installed; the iOS tunnel is fail-closed.";
+    public const string StartingMessage = "Starting the VPN tunnel; applying network settings.";
+    public const string RunningMessage = "The VPN tunnel is running; NEPacketTunnelFlow is active.";
     public const string StoppedMessage = "Tunnel is not running.";
     public const string ReassertingMessage = "Reasserting tunnel network settings.";
 
@@ -111,8 +110,8 @@ public sealed class IosTunnelSession
 
     /// <summary>
     /// Starts a tunnel. The factory returns the configured shared adapter, or null to fail closed.
-    /// Throws without applying tunnel settings or sending CONFIRM when no adapter is configured. A client
-    /// that faulted before start completion is never published as Running.
+    /// Throws without applying tunnel settings when no client is configured. A client that faulted
+    /// before start completion is never published as Running.
     /// </summary>
     public async ValueTask StartAsync(Func<IL3TunClient?> clientFactory, CancellationToken cancellationToken = default)
     {
@@ -158,7 +157,7 @@ public sealed class IosTunnelSession
                 }
                 if (stale) throw new OperationCanceledException("Tunnel start was cancelled.", token);
 
-                // NEPacketTunnelNetworkSettings must be accepted by the system before CONFIRM is sent.
+                // NEPacketTunnelNetworkSettings must be accepted by the system before forwarding starts.
                 await _platform.ApplySettingsAsync(plan, token).ConfigureAwait(false);
 
                 lock (_gate)

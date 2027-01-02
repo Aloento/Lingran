@@ -6,19 +6,16 @@ using Lingran.Mobile.Core.Tun;
 namespace Lingran.Mobile.Android.Platforms.Android;
 
 /// <summary>
-/// Isolated VpnService.Builder integration. Builds and establishes the Android TUN from the real
-/// L3 lease snapshot inside the shared session's beforeConfirm hook (while the lease is Reserved
-/// and before CONFIRM). The plan uses /32 IPv4 and /128 IPv6 interface prefixes because L3 pools
-/// are arbitrary and the lease carries no prefix or gateway. Capture is driven by the shared
-/// client l3.capture profile: full capture installs default routes and fails-closed in-tunnel DNS
-/// (placeholder); split capture installs only the configured non-default prefixes and never
-/// configures VPN DNS. VpnTunnelPlan.Create rejects a lease whose family mask does not equal the
-/// capture plan's required families before any Builder is constructed, so routes are never
-/// silently ignored. The app's own package is excluded
-/// from the VPN (AddDisallowedApplication) so the in-process MsQuic relay UDP socket bypasses the
-/// TUN and cannot loop into a default route; MsQuic does not expose its socket fd for
-/// VpnService.protect(), so self-exclusion is the chosen mechanism and must be verified on a real
-/// device/emulator before shipping.
+/// Isolated VpnService.Builder integration. Builds and establishes the Android TUN from the
+/// full-tunnel interface description supplied by the mobile VPN client. The plan uses /32 IPv4
+/// and /128 IPv6 interface prefixes because the tunnel carries arbitrary remote networks. Capture
+/// is driven by the installed capture plan: full capture installs default routes and a fail-closed
+/// in-tunnel DNS placeholder; split capture installs only the configured non-default prefixes and
+/// never configures VPN DNS. VpnTunnelPlan.Create rejects an interface whose family mask does not
+/// match the capture plan's required families before any Builder is constructed, so routes are
+/// never silently ignored. The app's own package is excluded from the VPN
+/// (AddDisallowedApplication) so its transport sockets bypass the TUN and cannot loop into a
+/// default route; self-exclusion must be verified on a real device or emulator before shipping.
 /// </summary>
 internal static class AndroidTunBinder
 {
@@ -35,7 +32,7 @@ internal static class AndroidTunBinder
         foreach (VpnRoute route in plan.Routes) builder.AddRoute(route.Network.ToString(), route.PrefixLength);
         if (plan.ConfigureDnsServer) builder.AddDnsServer(plan.DnsServer.ToString());
         builder.SetBlocking(true);
-        // Relay sockets live in this app process: exclude the app so QUIC never loops into TUN.
+        // Transport sockets live in this app process: exclude the app so they never loop into the TUN.
         builder.AddDisallowedApplication(service.PackageName!);
 
         ParcelFileDescriptor? descriptor = builder.Establish();

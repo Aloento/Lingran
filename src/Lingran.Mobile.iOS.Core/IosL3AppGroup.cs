@@ -5,7 +5,7 @@ public static class IosL3AppGroup
 {
     /// <summary>App Group identifier declared in both Entitlements.plist files and provisioning profiles.</summary>
     public const string Identifier = "group.to.aloen.lingran";
-    public const string ConfigFileName = "l3-client.json";
+    public const string ConfigFileName = "client.json";
     public const string TrustRootFileName = "trust-roots.pem";
     public const string SecretsDirectoryName = "secrets";
 

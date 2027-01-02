@@ -8,12 +8,12 @@ namespace Lingran.Mobile.iOS.Tunnel;
 
 /// <summary>
 /// NEPacketTunnelProvider app extension for Lingran. It is the process that owns the packet
-/// tunnel: IosTunnelSession drives the shared L3QuicTunClient adapter, which negotiates an L3 OFFER,
-/// applies NEPacketTunnelNetworkSettings, binds the PacketTunnelFlowDevice before CONFIRM, and clears
-/// settings on stop. No raw TUN fd exists on iOS. In production StartTunnel loads the operator-supplied
-/// L3 profile, trust-root PEM and secret files from the shared App Group container, then creates the
-/// real L3QuicTunClient (L3QuicClientSession). Missing or invalid configuration fails closed: startTunnel
-/// completes with an error and never reports success or applies routes. <see cref="ConfigureClientFactory"/>
+/// tunnel: IosTunnelSession drives the mobile full-tunnel client, which applies
+/// NEPacketTunnelNetworkSettings, binds the PacketTunnelFlowDevice and clears settings on stop. No raw
+/// TUN fd exists on iOS. In production StartTunnel loads the standard client document, trust-root PEM
+/// and credential files from the shared App Group container, then creates the mobile VPN client.
+/// Missing or invalid configuration fails closed: startTunnel completes with an error and never
+/// reports success or applies routes. <see cref="ConfigureClientFactory"/>
 /// is an optional process-local test hook; null restores the production configuration path.
 /// A failed start releases its session so a later start is not rejected as already active. A runtime
 /// Faulted status after a successful start calls NEPacketTunnelProvider.CancelTunnel(NSError) so
@@ -38,9 +38,9 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
 
     /// <summary>
     /// Optional test hook that overrides the production factory. With no hook installed (the default),
-    /// StartTunnel loads the shared App Group configuration, trust roots and credential, builds the real
-    /// L3QuicTunClient (L3QuicClientSession) and the configured tunnel plan. Passing null restores that
-    /// production path. This hook is process-local to the extension.
+    /// StartTunnel loads the shared App Group configuration, trust roots and credentials, builds the
+    /// mobile VPN client and the full-tunnel plan. Passing null restores that production path. This
+    /// hook is process-local to the extension.
     /// </summary>
     public static void ConfigureClientFactory(Func<IL3TunClient?>? clientFactory) =>
         Volatile.Write(ref _clientFactory, clientFactory);
@@ -196,7 +196,7 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
             }
 
             // NetworkExtension expects nil on success. The session only returns after settings
-            // were accepted, the packet-flow device was bound and CONFIRM succeeded.
+            // were accepted and the packet-flow device was bound.
             complete(null!);
             bool cancel = false;
             string cancelMessage = string.Empty;

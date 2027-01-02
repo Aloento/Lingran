@@ -8,6 +8,7 @@ using Lingran.Config;
 using Lingran.Desktop.Core.State;
 using Lingran.Mobile.iOS.Core;
 using Lingran.Mobile.iOS.Platforms.Ios;
+using Lingran.Mobile.Core.Configuration;
 using Lingran.Mobile.Core.Import;
 using Lingran.Mobile.Core.L3;
 
@@ -174,7 +175,7 @@ public partial class IosShellView : UserControl
 
             await using (stream)
             {
-                MobileImportFileRead read = await MobileImportFile.ReadBoundedAsync(stream, MobileL3ConfigurationLoader.MaxTrustRootBytes);
+                MobileImportFileRead read = await MobileImportFile.ReadBoundedAsync(stream, MobileClientFiles.MaxTrustRootBytes);
                 if (!read.IsSuccess || read.Bytes is null)
                 {
                     root.Import.ReportReadError(read.ErrorCode);

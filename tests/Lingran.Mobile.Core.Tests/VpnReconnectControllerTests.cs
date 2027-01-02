@@ -358,7 +358,7 @@ public sealed class VpnReconnectControllerTests
         Assert.Equal(1, client.StartCalls);
         Assert.Equal([VpnControllerPhase.Starting, VpnControllerPhase.Error],
             platform.Statuses().Select(s => s.Phase).ToArray());
-        Assert.Contains("L3 client failed to start: retry start failed", platform.LastStatus().Message, StringComparison.Ordinal);
+        Assert.Contains("The VPN client failed to start: retry start failed", platform.LastStatus().Message, StringComparison.Ordinal);
         Assert.Equal([5], platform.StopServiceStartIds());
         Assert.True(platform.StopForegroundCount() >= 1);
         Assert.DoesNotContain(platform.Notifications(), n => n.Contains("reconnecting", StringComparison.Ordinal));
