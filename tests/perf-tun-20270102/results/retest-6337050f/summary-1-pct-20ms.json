@@ -1,0 +1,572 @@
+{
+  "cell": "1-pct-20ms",
+  "loss_pct": 1.0,
+  "rtt_ms": 20.0,
+  "rate_mbit": 100,
+  "limit": 700,
+  "carriers": {
+    "streamcore": {
+      "carrier": "streamcore",
+      "expected_carrier": "StreamCore",
+      "client_startup": "run: starting\nrun: listening on 127.0.0.1:17890\ncarrier: StreamCore\nexit: lab state=Connected carrier=StreamCore health=Healthy\ntun: starting adapter=platform-default mode=split adapter-mode=open-existing IPv6=enabled\ntun: ready adapter=tun0 mtu=1400 capture-routes=2 bypass-routes=28 mode=split IPv6=enabled transaction=linux-tun:56fe4e7f2a86490ab15c2b2ee15ebf4a\ntun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback\n",
+      "carrier_line": "carrier: StreamCore",
+      "exit_lines": [
+        "exit: lab state=Connected carrier=StreamCore health=Healthy"
+      ],
+      "tun_ready_line": [
+        "tun: ready adapter=tun0 mtu=1400 capture-routes=2 bypass-routes=28 mode=split IPv6=enabled transaction=linux-tun:56fe4e7f2a86490ab15c2b2ee15ebf4a"
+      ],
+      "dataplane_line": [],
+      "configured_carrier": [],
+      "probes": {
+        "tcp_bulk": {
+          "bytes_warmup": 2097152,
+          "bytes_measured": 8388608,
+          "elapsed_s": 0.7499,
+          "send_elapsed_s": 0.524,
+          "server_bytes": 10485760,
+          "server_sha256": "9d9d4abb77c10ace2471e21f80df65d401cf89cd9cbc258065faea54e8aa9ff5",
+          "client_sha256": "9d9d4abb77c10ace2471e21f80df65d401cf89cd9cbc258065faea54e8aa9ff5",
+          "sha256_match": true,
+          "exact_bytes": true,
+          "goodput_mbps": 89.494
+        },
+        "tcp_ping": {
+          "iterations": 60,
+          "size": 64,
+          "failures": 0,
+          "latency_ms": {
+            "min": 43.794,
+            "p50": 43.953,
+            "p95": 46.055,
+            "max": 46.251,
+            "count": 60
+          }
+        },
+        "udp_echo": {
+          "datagrams_sent": 2000,
+          "datagrams_received": 1979,
+          "lost": 21,
+          "loss_pct": 1.05,
+          "payload_size": 1200,
+          "bad_payload": 0,
+          "rate_mbps": 20.0,
+          "warmup_received": 1,
+          "warmup_wait_s": 0.3333,
+          "send_elapsed_s": 0.9606,
+          "delivery_elapsed_s": 0.9814,
+          "offered_mbps": 19.99,
+          "goodput_mbps": 19.359,
+          "latency_ms": {
+            "min": 20.096,
+            "p50": 20.739,
+            "p95": 21.33,
+            "max": 23.753,
+            "count": 1979
+          }
+        },
+        "icmp_v4": {
+          "family": 4,
+          "target": "10.98.0.2",
+          "requests_sent": 80,
+          "replies_received": 80,
+          "lost": 0,
+          "loss_pct": 0.0,
+          "payload_size": 1200,
+          "bad_payload": 0,
+          "delivery_elapsed_s": 3.9975,
+          "goodput_mbps": 0.192,
+          "latency_ms": {
+            "min": 20.738,
+            "p50": 20.856,
+            "p95": 90.454,
+            "max": 285.945,
+            "count": 80
+          }
+        },
+        "icmp_v6": {
+          "family": 6,
+          "target": "2001:db8:98::2",
+          "requests_sent": 80,
+          "replies_received": 79,
+          "lost": 1,
+          "loss_pct": 1.25,
+          "payload_size": 1200,
+          "bad_payload": 0,
+          "delivery_elapsed_s": 3.9909,
+          "goodput_mbps": 0.19,
+          "latency_ms": {
+            "min": 20.736,
+            "p50": 20.813,
+            "p95": 56.689,
+            "max": 252.554,
+            "count": 79
+          }
+        }
+      },
+      "cpu_s": {
+        "client": 4.47,
+        "server": 3.71
+      },
+      "counter_delta": {
+        "c_tun0": {
+          "rx_packets": 7120,
+          "tx_packets": 10488,
+          "rx_bytes": 2836519,
+          "tx_bytes": 13483121,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "c_veth": {
+          "rx_packets": 9305,
+          "tx_packets": 12323,
+          "rx_bytes": 3796723,
+          "tx_bytes": 14443990,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "c_rawtun": {
+          "rx_packets": 0,
+          "tx_packets": 0,
+          "rx_bytes": 0,
+          "tx_bytes": 0,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "s_veth": {
+          "rx_packets": 12328,
+          "tx_packets": 9327,
+          "rx_bytes": 14444515,
+          "tx_bytes": 3798928,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "s_rawtun": {
+          "rx_packets": 0,
+          "tx_packets": 0,
+          "rx_bytes": 0,
+          "tx_bytes": 0,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        }
+      },
+      "qdisc": {
+        "client": {
+          "text": "qdisc netem 82ee: root refcnt 5 limit 700 delay 10ms loss 1% rate 100Mbit seed 5609772645427313382\n Sent 14445631 bytes 12339 pkt (dropped 136, overlimits 0 requeues 0) \n backlog 105b 1p requeues 0\n",
+          "parsed": {
+            "dropped": 136,
+            "overlimits": 0,
+            "requeues": 0,
+            "backlog": 105
+          }
+        },
+        "server": {
+          "text": "qdisc netem 82ef: root refcnt 5 limit 700 delay 10ms rate 100Mbit seed 1102624663916682864\n Sent 3801409 bytes 9353 pkt (dropped 0, overlimits 0 requeues 0) \n backlog 210b 2p requeues 0\n",
+          "parsed": {
+            "dropped": 0,
+            "overlimits": 0,
+            "requeues": 0,
+            "backlog": 210
+          }
+        },
+        "client_delta": {
+          "dropped": 136,
+          "overlimits": 0,
+          "requeues": 0,
+          "backlog": 105
+        },
+        "server_delta": {
+          "dropped": 0,
+          "overlimits": 0,
+          "requeues": 0,
+          "backlog": 210
+        }
+      },
+      "ok": true,
+      "errors": [],
+      "client_exit_code": 0,
+      "client_log_tail_final": "run: starting\nrun: listening on 127.0.0.1:17890\ncarrier: StreamCore\nexit: lab state=Connected carrier=StreamCore health=Healthy\ntun: starting adapter=platform-default mode=split adapter-mode=open-existing IPv6=enabled\ntun: ready adapter=tun0 mtu=1400 capture-routes=2 bypass-routes=28 mode=split IPv6=enabled transaction=linux-tun:56fe4e7f2a86490ab15c2b2ee15ebf4a\ntun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback\nrun: stopping\nrun: stopped\n",
+      "client_err_tail_final": "",
+      "client_rules_after": "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n",
+      "stopped_cleanly": true
+    },
+    "raw": {
+      "carrier": "raw",
+      "expected_carrier": "FastTCP raw",
+      "client_startup": "run: starting\nrun: listening on 127.0.0.1:17890\ncarrier: FastTCP raw\nexit: lab state=Connected carrier=FastTCP raw health=Healthy\ntun: starting adapter=platform-default mode=split adapter-mode=open-existing IPv6=enabled\ntun: ready adapter=tun0 mtu=1400 capture-routes=2 bypass-routes=28 mode=split IPv6=enabled transaction=linux-tun:ea60801187c84c009e1f91f22b788017\ntun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback\n",
+      "carrier_line": "carrier: FastTCP raw",
+      "exit_lines": [
+        "exit: lab state=Connected carrier=FastTCP raw health=Healthy"
+      ],
+      "tun_ready_line": [
+        "tun: ready adapter=tun0 mtu=1400 capture-routes=2 bypass-routes=28 mode=split IPv6=enabled transaction=linux-tun:ea60801187c84c009e1f91f22b788017"
+      ],
+      "dataplane_line": [],
+      "configured_carrier": [],
+      "probes": {
+        "tcp_bulk": {
+          "bytes_warmup": 2097152,
+          "bytes_measured": 8388608,
+          "elapsed_s": 0.7883,
+          "send_elapsed_s": 0.5403,
+          "server_bytes": 10485760,
+          "server_sha256": "9d9d4abb77c10ace2471e21f80df65d401cf89cd9cbc258065faea54e8aa9ff5",
+          "client_sha256": "9d9d4abb77c10ace2471e21f80df65d401cf89cd9cbc258065faea54e8aa9ff5",
+          "sha256_match": true,
+          "exact_bytes": true,
+          "goodput_mbps": 85.133
+        },
+        "tcp_ping": {
+          "iterations": 60,
+          "size": 64,
+          "failures": 0,
+          "latency_ms": {
+            "min": 43.814,
+            "p50": 43.974,
+            "p95": 44.604,
+            "max": 46.12,
+            "count": 60
+          }
+        },
+        "udp_echo": {
+          "datagrams_sent": 2000,
+          "datagrams_received": 1975,
+          "lost": 25,
+          "loss_pct": 1.25,
+          "payload_size": 1200,
+          "bad_payload": 0,
+          "rate_mbps": 20.0,
+          "warmup_received": 1,
+          "warmup_wait_s": 0.2151,
+          "send_elapsed_s": 0.9597,
+          "delivery_elapsed_s": 0.9803,
+          "offered_mbps": 20.01,
+          "goodput_mbps": 19.341,
+          "latency_ms": {
+            "min": 20.232,
+            "p50": 20.834,
+            "p95": 21.669,
+            "max": 24.53,
+            "count": 1975
+          }
+        },
+        "icmp_v4": {
+          "family": 4,
+          "target": "10.98.0.2",
+          "requests_sent": 80,
+          "replies_received": 79,
+          "lost": 1,
+          "loss_pct": 1.25,
+          "payload_size": 1200,
+          "bad_payload": 0,
+          "delivery_elapsed_s": 4.0176,
+          "goodput_mbps": 0.189,
+          "latency_ms": {
+            "min": 41.387,
+            "p50": 41.587,
+            "p95": 43.17,
+            "max": 242.464,
+            "count": 79
+          }
+        },
+        "icmp_v6": {
+          "family": 6,
+          "target": "2001:db8:98::2",
+          "requests_sent": 80,
+          "replies_received": 79,
+          "lost": 1,
+          "loss_pct": 1.25,
+          "payload_size": 1200,
+          "bad_payload": 0,
+          "delivery_elapsed_s": 4.0109,
+          "goodput_mbps": 0.189,
+          "latency_ms": {
+            "min": 41.381,
+            "p50": 41.532,
+            "p95": 41.865,
+            "max": 241.846,
+            "count": 79
+          }
+        }
+      },
+      "cpu_s": {
+        "client": 5.55,
+        "server": 4.08
+      },
+      "counter_delta": {
+        "c_tun0": {
+          "rx_packets": 7076,
+          "tx_packets": 10485,
+          "rx_bytes": 2828819,
+          "tx_bytes": 13483001,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "c_veth": {
+          "rx_packets": 6686,
+          "tx_packets": 14688,
+          "rx_bytes": 3597180,
+          "tx_bytes": 15251041,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "c_rawtun": {
+          "rx_packets": 14836,
+          "tx_packets": 6686,
+          "rx_bytes": 15190651,
+          "tx_bytes": 3500395,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "s_veth": {
+          "rx_packets": 14698,
+          "tx_packets": 6698,
+          "rx_bytes": 15252261,
+          "tx_bytes": 3598522,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "s_rawtun": {
+          "rx_packets": 6697,
+          "tx_packets": 14695,
+          "rx_bytes": 3501583,
+          "tx_bytes": 15044779,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        }
+      },
+      "qdisc": {
+        "client": {
+          "text": "qdisc netem 82ee: root refcnt 5 limit 700 delay 10ms loss 1% rate 100Mbit seed 5609772645427313382\n Sent 29703396 bytes 27078 pkt (dropped 289, overlimits 0 requeues 0) \n backlog 244b 2p requeues 0\n",
+          "parsed": {
+            "dropped": 289,
+            "overlimits": 0,
+            "requeues": 0,
+            "backlog": 244
+          }
+        },
+        "server": {
+          "text": "qdisc netem 82ef: root refcnt 5 limit 700 delay 10ms rate 100Mbit seed 1102624663916682864\n Sent 7513590 bytes 17232 pkt (dropped 0, overlimits 0 requeues 0) \n backlog 244b 2p requeues 0\n",
+          "parsed": {
+            "dropped": 0,
+            "overlimits": 0,
+            "requeues": 0,
+            "backlog": 244
+          }
+        },
+        "client_delta": {
+          "dropped": 153,
+          "overlimits": 0,
+          "requeues": 0,
+          "backlog": 244
+        },
+        "server_delta": {
+          "dropped": 0,
+          "overlimits": 0,
+          "requeues": 0,
+          "backlog": 244
+        }
+      },
+      "ok": true,
+      "errors": [],
+      "client_exit_code": 0,
+      "client_log_tail_final": "run: starting\nrun: listening on 127.0.0.1:17890\ncarrier: FastTCP raw\nexit: lab state=Connected carrier=FastTCP raw health=Healthy\ntun: starting adapter=platform-default mode=split adapter-mode=open-existing IPv6=enabled\ntun: ready adapter=tun0 mtu=1400 capture-routes=2 bypass-routes=28 mode=split IPv6=enabled transaction=linux-tun:ea60801187c84c009e1f91f22b788017\ntun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback\nrun: stopping\nrun: stopped\n",
+      "client_err_tail_final": "tls-tcp-auto-tuning: no valid LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS; using single-carrier manual/default tuning.\n",
+      "client_rules_after": "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n",
+      "stopped_cleanly": true
+    },
+    "tlstcp": {
+      "carrier": "tlstcp",
+      "expected_carrier": "TLS-TCP",
+      "client_startup": "run: starting\nrun: listening on 127.0.0.1:17890\ncarrier: TLS-TCP\nexit: lab state=Connected carrier=TLS-TCP health=Healthy\ntun: starting adapter=platform-default mode=split adapter-mode=open-existing IPv6=enabled\ntun: ready adapter=tun0 mtu=1400 capture-routes=2 bypass-routes=28 mode=split IPv6=enabled transaction=linux-tun:7df87cc2e5214843b4efda688720adab\ntun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback\n",
+      "carrier_line": "carrier: TLS-TCP",
+      "exit_lines": [
+        "exit: lab state=Connected carrier=TLS-TCP health=Healthy"
+      ],
+      "tun_ready_line": [
+        "tun: ready adapter=tun0 mtu=1400 capture-routes=2 bypass-routes=28 mode=split IPv6=enabled transaction=linux-tun:7df87cc2e5214843b4efda688720adab"
+      ],
+      "dataplane_line": [],
+      "configured_carrier": [],
+      "probes": {
+        "tcp_bulk": {
+          "bytes_warmup": 2097152,
+          "bytes_measured": 8388608,
+          "elapsed_s": 0.7334,
+          "send_elapsed_s": 0.2494,
+          "server_bytes": 10485760,
+          "server_sha256": "9d9d4abb77c10ace2471e21f80df65d401cf89cd9cbc258065faea54e8aa9ff5",
+          "client_sha256": "9d9d4abb77c10ace2471e21f80df65d401cf89cd9cbc258065faea54e8aa9ff5",
+          "sha256_match": true,
+          "exact_bytes": true,
+          "goodput_mbps": 91.509
+        },
+        "tcp_ping": {
+          "iterations": 60,
+          "size": 64,
+          "failures": 0,
+          "latency_ms": {
+            "min": 20.64,
+            "p50": 20.751,
+            "p95": 20.854,
+            "max": 20.95,
+            "count": 60
+          }
+        },
+        "udp_echo": {
+          "datagrams_sent": 2000,
+          "datagrams_received": 2000,
+          "lost": 0,
+          "loss_pct": 0.0,
+          "payload_size": 1200,
+          "bad_payload": 0,
+          "rate_mbps": 20.0,
+          "warmup_received": 1,
+          "warmup_wait_s": 0.3489,
+          "send_elapsed_s": 0.9597,
+          "delivery_elapsed_s": 0.9826,
+          "offered_mbps": 20.01,
+          "goodput_mbps": 19.539,
+          "latency_ms": {
+            "min": 21.037,
+            "p50": 24.091,
+            "p95": 50.904,
+            "max": 62.078,
+            "count": 2000
+          }
+        },
+        "icmp_v4": {
+          "family": 4,
+          "target": "10.98.0.2",
+          "requests_sent": 80,
+          "replies_received": 80,
+          "lost": 0,
+          "loss_pct": 0.0,
+          "payload_size": 1200,
+          "bad_payload": 0,
+          "delivery_elapsed_s": 4.2753,
+          "goodput_mbps": 0.18,
+          "latency_ms": {
+            "min": 61.607,
+            "p50": 61.863,
+            "p95": 91.476,
+            "max": 298.117,
+            "count": 80
+          }
+        },
+        "icmp_v6": {
+          "family": 6,
+          "target": "2001:db8:98::2",
+          "requests_sent": 80,
+          "replies_received": 80,
+          "lost": 0,
+          "loss_pct": 0.0,
+          "payload_size": 1200,
+          "bad_payload": 0,
+          "delivery_elapsed_s": 4.0325,
+          "goodput_mbps": 0.19,
+          "latency_ms": {
+            "min": 61.599,
+            "p50": 61.805,
+            "p95": 81.727,
+            "max": 109.776,
+            "count": 80
+          }
+        }
+      },
+      "cpu_s": {
+        "client": 2.6,
+        "server": 0.81
+      },
+      "counter_delta": {
+        "c_tun0": {
+          "rx_packets": 6527,
+          "tx_packets": 10270,
+          "rx_bytes": 2838955,
+          "tx_bytes": 13474401,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "c_veth": {
+          "rx_packets": 2626,
+          "tx_packets": 2920,
+          "rx_bytes": 2832886,
+          "tx_bytes": 13454400,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "c_rawtun": {
+          "rx_packets": 0,
+          "tx_packets": 0,
+          "rx_bytes": 0,
+          "tx_bytes": 0,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "s_veth": {
+          "rx_packets": 2920,
+          "tx_packets": 2626,
+          "rx_bytes": 13454400,
+          "tx_bytes": 2832886,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        },
+        "s_rawtun": {
+          "rx_packets": 0,
+          "tx_packets": 0,
+          "rx_bytes": 0,
+          "tx_bytes": 0,
+          "rx_dropped": 0,
+          "tx_dropped": 0
+        }
+      },
+      "qdisc": {
+        "client": {
+          "text": "qdisc netem 82ee: root refcnt 5 limit 700 delay 10ms loss 1% rate 100Mbit seed 5609772645427313382\n Sent 43683134 bytes 37894 pkt (dropped 326, overlimits 0 requeues 0) \n backlog 0b 0p requeues 0\n",
+          "parsed": {
+            "dropped": 326,
+            "overlimits": 0,
+            "requeues": 0,
+            "backlog": 0
+          }
+        },
+        "server": {
+          "text": "qdisc netem 82ef: root refcnt 5 limit 700 delay 10ms rate 100Mbit seed 1102624663916682864\n Sent 10449214 bytes 21322 pkt (dropped 0, overlimits 0 requeues 0) \n backlog 0b 0p requeues 0\n",
+          "parsed": {
+            "dropped": 0,
+            "overlimits": 0,
+            "requeues": 0,
+            "backlog": 0
+          }
+        },
+        "client_delta": {
+          "dropped": 37,
+          "overlimits": 0,
+          "requeues": 0,
+          "backlog": 0
+        },
+        "server_delta": {
+          "dropped": 0,
+          "overlimits": 0,
+          "requeues": 0,
+          "backlog": 0
+        }
+      },
+      "ok": true,
+      "errors": [],
+      "client_exit_code": 0,
+      "client_log_tail_final": "run: starting\nrun: listening on 127.0.0.1:17890\ncarrier: TLS-TCP\nexit: lab state=Connected carrier=TLS-TCP health=Healthy\ntun: starting adapter=platform-default mode=split adapter-mode=open-existing IPv6=enabled\ntun: ready adapter=tun0 mtu=1400 capture-routes=2 bypass-routes=28 mode=split IPv6=enabled transaction=linux-tun:7df87cc2e5214843b4efda688720adab\ntun-data-path: TCP, UDP, DNS(UDP/53), ICMPv4 echo, ICMPv6 echo; mode=split; IPv6=enabled; all flows via ClientHost carriers (StreamCore, FastTCP, TLS-TCP), no direct fallback\nrun: stopping\nrun: stopped\n",
+      "client_err_tail_final": "tls-tcp-auto-tuning: no valid LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS; using single-carrier manual/default tuning.\ntls-tcp-carrier-tuning: carriers=1\ntls-tcp-native-tls: backend=openssl version=OpenSSL_3.5.5_27_Jan_2026 ktls_requested=1 ktls_option=0x8 ktls_tx=1 ktls_rx=1\ntls-tcp-native-tls: ktls_after_write ktls_tx=1 ktls_rx=1\ntls-tcp-native-tls: ktls_after_read ktls_tx=1 ktls_rx=1\ntls-tcp-auto-tuning: no valid LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS; using single-carrier manual/default tuning.\n",
+      "client_rules_after": "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n",
+      "stopped_cleanly": true
+    }
+  },
+  "server_log_excerpt": "serve: listening\nlistener: id=cover address=10.66.0.2 port=9443 http=HTTP/1.1,HTTP/2\ncarrier: StreamCore\nprofile: streamCore\nstreamcore: address=10.66.0.2 port=8443 alpn=h3 tls=TLS 1.3 tlsBackend=auto\ntcp-fallback: carrier=TLS-TCP address=10.66.0.2 port=8443 alpn=h2 tls=TLS 1.3 udpExit=none\ntls: TLS 1.3\nmode: welcome\ncertificate: source=manual-pem trust=UntrustedChain highRiskSelfSigned=false antiDetectionEligible=false\nfasttcp-bootstrap: targetPort=8444 path=/api/fasttcp/bootstrap tls=TLS 1.3 bearerStore=configured auto=true\nfasttcp-raw: device=linux-tun interface=pft-sraw cover=real-kestrel tls=TLS 1.3 recordLook=on port=8444 mtu=1500 maxSessions=64 protocolProfile=lossy-wan\nwarning: The certificate chain is not trusted by the operating system. Browsers and active probes will reject it unless the issuing CA is explicitly trusted. It is not counted as public trust or anti-detection readiness.\n",
+  "server_raw_line": [
+    "fasttcp-bootstrap: targetPort=8444 path=/api/fasttcp/bootstrap tls=TLS 1.3 bearerStore=configured auto=true",
+    "fasttcp-raw: device=linux-tun interface=pft-sraw cover=real-kestrel tls=TLS 1.3 recordLook=on port=8444 mtu=1500 maxSessions=64 protocolProfile=lossy-wan"
+  ],
+  "server_exit_code": 0,
+  "server_log_tail_final": "serve: listening\nlistener: id=cover address=10.66.0.2 port=9443 http=HTTP/1.1,HTTP/2\ncarrier: StreamCore\nprofile: streamCore\nstreamcore: address=10.66.0.2 port=8443 alpn=h3 tls=TLS 1.3 tlsBackend=auto\ntcp-fallback: carrier=TLS-TCP address=10.66.0.2 port=8443 alpn=h2 tls=TLS 1.3 udpExit=none\ntls: TLS 1.3\nmode: welcome\ncertificate: source=manual-pem trust=UntrustedChain highRiskSelfSigned=false antiDetectionEligible=false\nfasttcp-bootstrap: targetPort=8444 path=/api/fasttcp/bootstrap tls=TLS 1.3 bearerStore=configured auto=true\nfasttcp-raw: device=linux-tun interface=pft-sraw cover=real-kestrel tls=TLS 1.3 recordLook=on port=8444 mtu=1500 maxSessions=64 protocolProfile=lossy-wan\nwarning: The certificate chain is not trusted by the operating system. Browsers and active probes will reject it unless the issuing CA is explicitly trusted. It is not counted as public trust or anti-detection readiness.\nserve: stopping\nserve: stopped\n",
+  "server_err_tail_final": "Cover server WARNING: The certificate chain is not trusted by the operating system. Browsers and active probes will reject it unless the issuing CA is explicitly trusted. It is not counted as public trust or anti-detection readiness.\ntls-tcp-auto-tuning: no valid LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS; using single-carrier manual/default tuning.\ntls-tcp-native-tls: backend=openssl version=OpenSSL_3.5.5_27_Jan_2026 ktls_requested=1 ktls_option=0x8 ktls_tx=1 ktls_rx=1\ntls-tcp-native-tls: ktls_after_read ktls_tx=1 ktls_rx=1\ntls-tcp-bundle: count=1 index=0\ntls-tcp-native-tls: ktls_after_write ktls_tx=1 ktls_rx=1\n"
+}
