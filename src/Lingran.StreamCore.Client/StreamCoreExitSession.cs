@@ -15,7 +15,7 @@ namespace Lingran.StreamCore.Client;
 /// OpenTcpExitAsync opens one fresh connected UDP socket and one independent StreamCore+TLS 1.3 session
 /// per proxied TCP flow, performs StreamCore admission inside TLS, writes the existing TcpExitProtocol open
 /// header, reads the two-byte [1, TcpExitStatus] response and returns the relay flow only for Success.
-/// UDP associations use an authenticated StreamCore TLS/TS1Q control session for setup and native,
+/// UDP associations use an authenticated StreamCore TLS and admission control session for setup and native,
 /// unreliable LRUD datagrams with per-direction keys for payload, never a reliable ordered flow.
 /// It never falls back to plaintext, TLS 1.2 or a different carrier.
 /// </summary>
@@ -392,7 +392,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
 
     /// <summary>
     /// Opens one native UDP association. A dedicated connected UDP socket runs the existing StreamCore cookie
-    /// handshake, TLS 1.3 authentication, TS1Q admission and a UDP association control exchange; after Success,
+    /// handshake, TLS 1.3 authentication, StreamCore admission and a UDP association control exchange; after Success,
     /// a separate connected UDP data socket carries unordered LRUD datagrams with per-direction AES-256-GCM keys.
     /// No user datagram is carried by the reliable control stream.
     /// </summary>

@@ -226,7 +226,7 @@ Loopback/private UDP, including a resolved DNS answer, follows the same built-in
 protection and is not sent direct. One native datagram carries at most 65468 payload bytes
 (65507 bytes on the wire); there is no IP fragmentation, so larger datagrams are dropped.
 UDP payloads are unordered and are not retransmitted. The exit applies the configured numeric
-allow-list to UDP destinations. When the active carrier is T1/TLS-TCP, FastTCP raw or HTTP/3,
+allow-list to UDP destinations. When the active carrier is TLS-TCP, FastTCP raw or HTTP/3,
 UDP ASSOCIATE fails closed and existing UDP associations are closed. Direct DNS, fake-IP, LAN sharing, rule-set
 references and other unwired features fail closed when configured. The Windows TUN slice is an
 explicit per-run opt-in: check-config and a plain run still reject a configured tun section; run

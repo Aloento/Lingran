@@ -7,7 +7,7 @@ using Lingran.StreamCore.Security;
 namespace Lingran.StreamCore.Client;
 
 /// <summary>
-/// One native UDP association opened over an authenticated StreamCore TLS/TS1Q control session. User datagrams
+/// One native UDP association opened over an authenticated StreamCore TLS and admission control session. User datagrams
 /// travel as unreliable, unordered LRUD packets on a dedicated connected UDP socket; the control session is only
 /// used for association setup and lifetime, never to carry user datagrams. Each direction has its own random key
 /// and monotonically increasing counter, and received packets pass a sliding replay window before being exposed.

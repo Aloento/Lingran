@@ -62,7 +62,7 @@
 
 ## 本地代理
 
-`localProxy.bind` 必须是回环 IP 字面量（默认 `127.0.0.1`）；`localProxy.port` 默认 7890。客户端不是局域网共享代理。应用可把它用作 HTTP 代理（CONNECT）或 SOCKS5 代理。当 StreamCore 是当前活跃载体时，SOCKS5 UDP ASSOCIATE 使用原生、不可靠的 StreamCore 数据报承载。每个关联使用 TLS 1.3 + TS1Q 认证的控制会话与独立的已连接 UDP socket；载荷不保证顺序、不重传、也从不经 TCP 承载。单个数据报最多携带 65468 字节载荷（线上 65507 字节）：不做 IP 分片，超出即丢弃。出口执行已配置的数值允许列表且不做 DNS 查询。域名目标只由客户端配置的自定义 DNS 解析（不使用系统解析器）；SOCKS5 UDP 响应头保留原始域名。当活跃载体为 T1/TLS-TCP、FastTCP raw 或 HTTP/3 时，UDP ASSOCIATE 失败关闭；从 StreamCore 切换走会关闭已有 UDP 关联。TCP 不受影响。
+`localProxy.bind` 必须是回环 IP 字面量（默认 `127.0.0.1`）；`localProxy.port` 默认 7890。客户端不是局域网共享代理。应用可把它用作 HTTP 代理（CONNECT）或 SOCKS5 代理。当 StreamCore 是当前活跃载体时，SOCKS5 UDP ASSOCIATE 使用原生、不可靠的 StreamCore 数据报承载。每个关联使用 TLS 1.3 + StreamCore 准入认证的控制会话与独立的已连接 UDP socket；载荷不保证顺序、不重传、也从不经 TCP 承载。单个数据报最多携带 65468 字节载荷（线上 65507 字节）：不做 IP 分片，超出即丢弃。出口执行已配置的数值允许列表且不做 DNS 查询。域名目标只由客户端配置的自定义 DNS 解析（不使用系统解析器）；SOCKS5 UDP 响应头保留原始域名。当活跃载体为 TLS-TCP、FastTCP raw 或 HTTP/3 时，UDP ASSOCIATE 失败关闭；从 StreamCore 切换走会关闭已有 UDP 关联。TCP 不受影响。
 
 ## 桌面流量统计
 

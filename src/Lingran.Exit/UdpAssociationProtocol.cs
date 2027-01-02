@@ -49,7 +49,7 @@ public enum UdpDatagramDirection : byte
 
 /// <summary>
 /// Native UDP association wire protocol for StreamCore. The association control open and response travel
-/// inside the authenticated StreamCore TLS/TS1Q session; user datagrams travel directly on the same UDP listener
+/// inside the authenticated StreamCore TLS and admission session; user datagrams travel directly on the same UDP listener
 /// as unreliable, unordered native packets authenticated per association with AES-256-GCM. Nothing here adds
 /// retransmission, ordering or head-of-line blocking to the datagram path.
 /// </summary>

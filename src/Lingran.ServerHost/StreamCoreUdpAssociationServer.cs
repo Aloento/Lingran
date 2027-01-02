@@ -72,7 +72,7 @@ internal sealed record StreamCoreUdpOpenResult(
     StreamCoreUdpAssociation? Association);
 
 /// <summary>
-/// Owns server-side native UDP associations opened through an authenticated StreamCore TLS/TS1Q control
+/// Owns server-side native UDP associations opened through an authenticated StreamCore TLS and admission control
 /// session. User datagrams arrive as native LRUD packets on the shared UDP listener and are authenticated
 /// with the per-association directional AES-256-GCM keys before any endpoint binding or upstream send.
 /// </summary>
