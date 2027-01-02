@@ -48,12 +48,21 @@ dotnet build src/Lingran.Mobile.iOS/Lingran.Mobile.iOS.csproj -c Release -p:Runt
 - `ReassertAsync` 只对已应用计划且运行中的会话有效。它在所有权复查期间持有停止门、把 `Reasserting` 设为 true、重新应用同一计划并重置标志。Stop 会排在正在进行的 apply 之后，然后清除设置；在 apply 前被取代的 reassert 不会发起 apply。
 - 运行时故障会调度受跟踪的清理，在产生任何 stop/clear 副作用之前检查代次与客户端所有权。Stop 与 Dispose 会等待它，避免过期清理清除较新的隧道。成功启动后，提供者会话故障会释放活动引用、释放退役的会话/配置并调用 `CancelTunnel`，让 NetworkExtension 停止隧道。`HandleAppMessage` 只接受 `status` 与 `reassert`；它不是配置或密钥通道。
 
+## 三承载 ClientHost TUN 数据面接入状态
+
+- `Lingran.Mobile.Core` 现提供平台无关的 `MobileGlobalTunPlan`、`IClientHostTunDispatcher`/`ClientHostTunDispatcher` 与 `ClientHostTunEngine`。全局计划固定双栈捕获、`0.0.0.0/0` 与 `::/0`，以及失败关闭 DNS 占位 `192.0.2.53`；没有 DNS 代理（`DnsProxyImplemented=false`）。iOS 守卫测试比较 `IosTunnelPlan` full 的默认路由、DNS 占位与 MTU 同该全局计划一致，并核对 `IosTunnelBypassGuard` 的 `IncludeAllNetworks`/`ExcludeLocalNetworks`/`EnforceRoutes`；split 计划继续使用系统 DNS，不宣称全局捕获。
+- `ClientHostTunDispatcher` 仅把 TUN 端点与调用方取消令牌原样转发到共享 `ClientHost.DispatchTunTcpAsync`、`DispatchTunUdpAsync` 与 `DispatchTunIcmpAsync`；不新增策略、DNS、socket、承载或 DIRECT 回退。`ClientHostTunEngine` 解析 IPv4/IPv6，校验 IP 头、传输层校验和、长度、单播、分片与 MTU；按 UDP 五元组映射到有界 `IEntryUdpFlow` 流表并回写完整 IPv4/IPv6+UDP 响应包。对 ICMPv4/ICMPv6 Echo（type 8/128，code 0），先移除 8 字节 Echo 头再调用 `IEntryIcmpFlow.EchoAsync`，随后按请求的 identifier/sequence 与正确校验和构造 Echo Reply。畸形、超限、分片、被拒绝、不可用、超时、回复过大与无回复均失败关闭，计入可观测计数，绝不回退到其它出口。
+- **iOS 分组隧道扩展尚未接入该引擎：** `PacketTunnelFlowDevice` 仍只把数据包交给单个 `L3QuicTunClient`（QUIC-L3 原始 IP）。引擎对 TCP 一律以 `TcpUnsupported` 丢弃，不调用 `DispatchTunTcpAsync`，因为共享 TUN TCP 分派仅支持 IPv4，且尚不存在移动三承载 ClientHost 组合/出口注入。
+- 移动侧不伪造、不绕过的共享阻塞：生产 exit 中只有 StreamCore 实现 `IClientHostDirectUdpExit`；没有任何生产 exit（包括 `ClientHostCompositeExit`）实现 `IClientHostDirectIcmpExit`，因此真实宿主上的 ICMP 分派以 `Unavailable` 失败关闭；TLS-TCP 与 FastTCP raw 不提供 UDP/ICMP 出口；共享侧也没有移动三承载 host/policy/exit 绑定。Android/iOS 因此仍不能宣称具备三承载全局 TUN。接入前需要共享侧补齐 IPv6 TCP 分派、生产 UDP+ICMP 出口与移动宿主组合。
+- 离线覆盖使用 fake dispatcher/TUN 与真实数据包字节：IPv4/IPv6 UDP 往返、ICMPv4/ICMPv6 Echo、校验和、MTU/分片/畸形输入、拒绝无回退、有界与空闲回收流表、同五元组并发、停止/释放清理及故障状态/事件。这些只是托管代码证据，不构成真机、模拟器或三承载端到端连通性声明。
+
 ## 限制
 
 - 打包限制：模拟器应用未签名，不交付签名 IPA、TestFlight 或 App Store 包。真实设备使用需要你的 Apple Developer 团队注册匹配的 App ID、App Groups 与 Network Extensions 能力，创建配置描述文件并签名归档。
 - 配置可通过上文的应用内导入或手工写入 App Group 容器交付。没有二维码/配置引导，没有 Keychain 支持的密钥存储，也不包含内置凭据；替换文件后请重启应用。
 - 未实现自动路径变化监控与自动 reassert 触发；reassert 只通过 `ReassertAsync` 与提供者 `reassert` 消息暴露。
 - 不提供 DNS 代理。Full 捕获使用失败关闭的占位地址，split 捕获继续使用系统 DNS。仅 IPv6 的 OFFER 会在 CONFIRM 前被拒绝，split IPv6 路由需要 IPv6 租约。
+- 分组隧道扩展尚未接入 `ClientHostTunEngine`；当前仍是 QUIC-L3 单一数据面，不是三承载全局 TUN 客户端。引擎内 TCP 失败关闭、无 DNS 代理，且共享侧尚缺 IPv6 TCP 分派、生产 UDP/ICMP 出口与移动宿主组合。
 - 模拟器构建未签名；设备签名、配置描述文件与 App Group 容器由操作者提供。并行的 Android 客户端见 [Android 客户端](android-client.md)。
 
 ## 相关页面

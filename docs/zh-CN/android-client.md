@@ -43,9 +43,18 @@ files/l3/secrets/<name>       optional credential files for node.credential.kind
 - 应用通过 `AddDisallowedApplication` 把自己排除在 VPN 之外，使其进程内 MsQuic UDP 中继 socket 绕过 TUN，不会回环进入默认路由。服务拥有会话与 TUN，并在 Stop、VPN 撤销与服务销毁时清理。
 - 错误配置、握手/认证失败或 TUN 建立失败会立即以错误停止服务，不重连。运行中会话意外故障时有界重连：至多 3 次尝试，指数退避 1 秒、2 秒、4 秒，上限 15 秒。Stop、撤销与销毁会及时取消进行中的握手或重连，迟到的成功不会发布为运行中的隧道。
 
+## 三承载 ClientHost TUN 数据面接入状态
+
+- `Lingran.Mobile.Core` 现提供平台无关的 `MobileGlobalTunPlan`、`IClientHostTunDispatcher`/`ClientHostTunDispatcher` 与 `ClientHostTunEngine`。全局计划固定双栈捕获、`0.0.0.0/0` 与 `::/0`，以及失败关闭 DNS 占位 `192.0.2.53`；没有 DNS 代理（`DnsProxyImplemented=false`）。守卫测试比较其路由、DNS 占位与 MTU 同 Android full 捕获计划一致。
+- `ClientHostTunDispatcher` 仅把 TUN 端点与调用方取消令牌原样转发到共享 `ClientHost.DispatchTunTcpAsync`、`DispatchTunUdpAsync` 与 `DispatchTunIcmpAsync`；不新增策略、DNS、socket、承载或 DIRECT 回退。`ClientHostTunEngine` 解析 IPv4/IPv6，校验 IP 头、传输层校验和、长度、单播、分片与 MTU；按 UDP 五元组映射到有界 `IEntryUdpFlow` 流表并回写完整 IPv4/IPv6+UDP 响应包。对 ICMPv4/ICMPv6 Echo（type 8/128，code 0），先移除 8 字节 Echo 头再调用 `IEntryIcmpFlow.EchoAsync`，随后按请求的 identifier/sequence 与正确校验和构造 Echo Reply。畸形、超限、分片、被拒绝、不可用、超时、回复过大与无回复均失败关闭，计入可观测计数，绝不回退到其它出口。
+- **Android `VpnService` 尚未接入该引擎：** 运行中的客户端仍使用单个 `L3QuicTunClient`（QUIC-L3 原始 IP）。引擎对 TCP 一律以 `TcpUnsupported` 丢弃，不调用 `DispatchTunTcpAsync`，因为共享 TUN TCP 分派仅支持 IPv4，且尚不存在移动三承载 ClientHost 组合/出口注入。
+- 移动侧不伪造、不绕过的共享阻塞：生产 exit 中只有 StreamCore 实现 `IClientHostDirectUdpExit`；没有任何生产 exit（包括 `ClientHostCompositeExit`）实现 `IClientHostDirectIcmpExit`，因此真实宿主上的 ICMP 分派以 `Unavailable` 失败关闭；TLS-TCP 与 FastTCP raw 不提供 UDP/ICMP 出口；共享侧也没有移动三承载 host/policy/exit 绑定。Android/iOS 因此仍不能宣称具备三承载全局 TUN。接入前需要共享侧补齐 IPv6 TCP 分派、生产 UDP+ICMP 出口与移动宿主组合。
+- 离线覆盖使用 fake dispatcher/TUN 与真实数据包字节：IPv4/IPv6 UDP 往返、ICMPv4/ICMPv6 Echo、校验和、MTU/分片/畸形输入、拒绝无回退、有界与空闲回收流表、同五元组并发、停止/释放清理及故障状态/事件。这些只是托管代码证据，不构成真机、模拟器或三承载端到端连通性声明。
+
 ## 限制
 
 - 这只是 L3 客户端：不提供本地代理监听器或桌面式代理配置；它需要 `l3` 配置与共享的 L3 服务器。
+- `ClientHostTunEngine` 尚未接入 `VpnService`；当前仍是 QUIC-L3 单一数据面，不是三承载全局 TUN 客户端。引擎内 TCP 失败关闭、无 DNS 代理，且共享侧尚缺 IPv6 TCP 分派、生产 UDP/ICMP 出口与移动宿主组合。
 - 没有通用配置编辑器、二维码引导、Android Keystore 支持的密钥存储或内置凭据；配置与信任根可按上文从文件或剪贴板导入。已声明 `POST_NOTIFICATIONS`，但尚未实现 Android 13+ 的运行时通知权限请求。
 - 不提供 DNS 代理：full 捕获使用失败关闭的占位地址，split 捕获继续使用系统 DNS。不支持局域网共享、仅 IPv6 的 OFFER 或系统代理集成。
 - APK 使用 debug 签名，没有 Play 商店发布签名、Play 上传准备或应用内更新器。

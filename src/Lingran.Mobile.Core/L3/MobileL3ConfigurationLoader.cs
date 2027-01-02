@@ -209,7 +209,7 @@ public static class MobileL3ConfigurationLoader
             try
             {
                 IPAddress[] resolved = resolveHost is null
-                    ? await Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false)
+                    ? await global::System.Net.Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false)
                     : await resolveHost(host, cancellationToken).ConfigureAwait(false);
                 relay = resolved.FirstOrDefault(static address => address.AddressFamily == AddressFamily.InterNetwork)
                     ?? resolved.FirstOrDefault(static address => address.AddressFamily == AddressFamily.InterNetworkV6);

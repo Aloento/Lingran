@@ -6,6 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../Lingran.ClientHost/Lingran.ClientHost.csproj" />
     <ProjectReference Include="../Lingran.Config/Lingran.Config.csproj" />
     <ProjectReference Include="../Lingran.L3/Lingran.L3.csproj" />
     <ProjectReference Include="../Lingran.L3.Quic/Lingran.L3.Quic.csproj" />
