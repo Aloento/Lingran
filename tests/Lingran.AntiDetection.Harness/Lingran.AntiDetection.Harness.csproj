@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Lingran.AntiDetection.Harness</RootNamespace>
+    <AssemblyName>Lingran.AntiDetection.Harness</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Lingran.Auth/Lingran.Auth.csproj" />
+    <ProjectReference Include="../../src/Lingran.Cover/Lingran.Cover.csproj" />
+    <ProjectReference Include="../../src/Lingran.Exit/Lingran.Exit.csproj" />
+    <ProjectReference Include="../../src/Lingran.FastTcp/Lingran.FastTcp.csproj" />
+    <ProjectReference Include="../../src/Lingran.StreamCore/Lingran.StreamCore.csproj" />
+    <ProjectReference Include="../../src/Lingran.StreamCore.Carrier/Lingran.StreamCore.Carrier.csproj" />
+    <ProjectReference Include="../../src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
+    <ProjectReference Include="../../src/Lingran.TlsPortable/Lingran.TlsPortable.csproj" />
+    <ProjectReference Include="../../src/Lingran.TlsTcp/Lingran.TlsTcp.csproj" />
+    <ProjectReference Include="../../src/Lingran.TlsTcp.Portable/Lingran.TlsTcp.Portable.csproj" />
+  </ItemGroup>
+
+</Project>
