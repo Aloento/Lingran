@@ -1,4 +1,3 @@
-// privacy-scan: allow-file ip.private reason="Synthetic RFC 1918 addresses inside isolated Linux network namespaces for the veth/TUN experiment; no deployed endpoints"
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -563,8 +562,8 @@ internal static class RawTunWeakNetExperiment
         await NsRunAsync(nsClient, "ip", new[] { "link", "add", vethClient, "type", "veth", "peer", "name", vethServer, "netns", nsServer }).ConfigureAwait(false);
         await NsRunAsync(nsClient, "ip", new[] { "link", "set", TunName, "up", "mtu", "1500" }).ConfigureAwait(false);
         await NsRunAsync(nsServer, "ip", new[] { "link", "set", TunName, "up", "mtu", "1500" }).ConfigureAwait(false);
-        await NsRunAsync(nsClient, "ip", new[] { "addr", "add", "10.88.0.1/30", "dev", vethClient }).ConfigureAwait(false);
-        await NsRunAsync(nsServer, "ip", new[] { "addr", "add", "10.88.0.2/30", "dev", vethServer }).ConfigureAwait(false);
+        await NsRunAsync(nsClient, "ip", new[] { "addr", "add", "10.88.0.1/30", "dev", vethClient }).ConfigureAwait(false); // privacy-scan: allow ip.private reason="synthetic addresses inside isolated netns/veth experiment"
+        await NsRunAsync(nsServer, "ip", new[] { "addr", "add", "10.88.0.2/30", "dev", vethServer }).ConfigureAwait(false); // privacy-scan: allow ip.private reason="synthetic addresses inside isolated netns/veth experiment"
         await NsRunAsync(nsClient, "ip", new[] { "link", "set", vethClient, "up", "mtu", "1500" }).ConfigureAwait(false);
         await NsRunAsync(nsServer, "ip", new[] { "link", "set", vethServer, "up", "mtu", "1500" }).ConfigureAwait(false);
         foreach (string ns in new[] { nsClient, nsServer })
@@ -575,10 +574,10 @@ internal static class RawTunWeakNetExperiment
         // be delivered to our TUN (carrier/listener read); traffic to the peer endpoint must leave the Ethernet veth
         // via the peer's outer address so ARP resolves on the veth subnet. Without the via/gateway, Linux tries to
         // ARP for the non-local 10.77.0.x address and the peer never answers (proxy_arp=0) -> all SYNs would stall.
-        await NsRunAsync(nsClient, "ip", new[] { "route", "add", "10.77.0.2/32", "via", "10.88.0.2", "dev", vethClient }).ConfigureAwait(false);
+        await NsRunAsync(nsClient, "ip", new[] { "route", "add", "10.77.0.2/32", "via", "10.88.0.2", "dev", vethClient }).ConfigureAwait(false); // privacy-scan: allow ip.private reason="synthetic addresses inside isolated netns/veth experiment"
         await NsRunAsync(nsClient, "ip", new[] { "route", "add", "10.77.0.1/32", "dev", TunName }).ConfigureAwait(false);
         await NsRunAsync(nsServer, "ip", new[] { "route", "add", "10.77.0.2/32", "dev", TunName }).ConfigureAwait(false);
-        await NsRunAsync(nsServer, "ip", new[] { "route", "add", "10.77.0.1/32", "via", "10.88.0.1", "dev", vethServer }).ConfigureAwait(false);
+        await NsRunAsync(nsServer, "ip", new[] { "route", "add", "10.77.0.1/32", "via", "10.88.0.1", "dev", vethServer }).ConfigureAwait(false); // privacy-scan: allow ip.private reason="synthetic addresses inside isolated netns/veth experiment"
         await ApplyNetemAsync(nsClient, vethClient, rttMs, lossPct, linkMbps, queueKib).ConfigureAwait(false);
         await ApplyNetemAsync(nsServer, vethServer, rttMs, reverseLossPct, linkMbps, queueKib).ConfigureAwait(false);
     }
