@@ -1,0 +1,165 @@
+{
+  "name": "lingran-fasttcp-raw-product-linux-arm64",
+  "description": "Concrete FairBench runner for the Lingran product SOCKS5 -> CLI -> FastTCP raw TUN -> TUN/veth tc-netem -> ServerHost -> TcpExit stack. Two dedicated runner namespaces (lfrawc/lfraws) are created and removed by Lingran.FastTcp.Experiment raw-fairbench-net; run FairBench with --arm proxy --transport-shape none --upstream-dir <package root> (containing product/cli/lingran, product/server/Lingran.ServerHost and Lingran.FastTcp.Experiment). The only shaping is runner-declared tc netem on the raw veth pair: RTT/2 delay and rate on both egresses, forward loss on the client->server band, reverse loss only when --reverse-loss-pct is set. The two constant LINGRAN_FB_* values are public lab-only test keys, not credentials.",
+  "targetHost": "10.98.0.1",
+  "fixtures": {
+    "pki": {
+      "root": "{runDir}/fixtures/root.pem",
+      "certificate": "{runDir}/fixtures/server-chain.pem",
+      "privateKey": "{runDir}/fixtures/server-key.pem",
+      "commonName": "cover.example",
+      "subjectAlternativeNames": [
+        "cover.example",
+        "localhost",
+        "127.0.0.1"
+      ]
+    },
+    "bearerTokenStore": "{runDir}/fixtures/token-store"
+  },
+  "server": {
+    "exe": "/usr/sbin/ip",
+    "args": [
+      "netns",
+      "exec",
+      "lfraws",
+      "{upstreamDir}/product/server/Lingran.ServerHost",
+      "serve",
+      "--config",
+      "{runDir}/server.json",
+      "--allow-external-certificate-files",
+      "--fasttcp-bootstrap-port",
+      "{serverPort}",
+      "--fasttcp-bootstrap-key-env",
+      "LINGRAN_FB_BOOTSTRAP_KEY",
+      "--fasttcp-raw-linux-tun",
+      "t2tun",
+      "--fasttcp-raw-key-env",
+      "LINGRAN_FB_RAW_KEY",
+      "--fasttcp-raw-protocol-profile",
+      "lossy-wan"
+    ],
+    "env": {
+      "LINGRAN_FB_BOOTSTRAP_KEY": "TGluZ3JhbkJvb3RGYWlyQmVuY2hLZXkyMDI3MDEwMjA=",
+      "LINGRAN_FB_RAW_KEY": "TGluZ3JhblJhd0ZhaXJCZW5jaEtleTIwMjcwMTAyMDE="
+    },
+    "readyLogs": [
+      "serve: listening",
+      "fasttcp-bootstrap: targetPort={serverPort}",
+      "fasttcp-raw:"
+    ],
+    "readyTimeoutSeconds": 30,
+    "stopTimeoutSeconds": 5
+  },
+  "client": {
+    "exe": "/usr/sbin/ip",
+    "args": [
+      "netns",
+      "exec",
+      "lfrawc",
+      "{upstreamDir}/product/cli/lingran",
+      "run",
+      "--config",
+      "{runDir}/client.json",
+      "--trust-root",
+      "{runDir}/fixtures/root.pem"
+    ],
+    "env": {
+      "SSL_CERT_FILE": "{runDir}/fixtures/root.pem",
+      "LINGRAN_FAIR_EDGE_TOKEN": "{credential}",
+      "LINGRAN_FB_RAW_KEY": "TGluZ3JhblJhd0ZhaXJCZW5jaEtleTIwMjcwMTAyMDE="
+    },
+    "readyLogs": [
+      "run: listening on 127.0.0.1:",
+      "carrier: FastTCP raw"
+    ],
+    "readyTcp": "10.99.0.2:{socksPort}",
+    "readyTimeoutSeconds": 30,
+    "stopTimeoutSeconds": 5
+  },
+  "socks5": {
+    "host": "10.99.0.2",
+    "port": "{socksPort}"
+  },
+  "files": [
+    {
+      "path": "{runDir}/server.json",
+      "content": "{\n  \"version\": 1,\n  \"domains\": [\n    \"cover.example\"\n  ],\n  \"listeners\": [\n    {\n      \"id\": \"primary\",\n      \"bind\": \"10.88.0.2\",\n      \"port\": {coverPort}\n    },\n    {\n      \"id\": \"cover-loopback\",\n      \"bind\": \"127.0.0.1\",\n      \"port\": {coverPort}\n    }\n  ],\n  \"certificate\": {\n    \"kind\": \"manualPem\",\n    \"certificate\": {\n      \"path\": \"{runDir}/fixtures/server-chain.pem\"\n    },\n    \"privateKey\": {\n      \"path\": \"{runDir}/fixtures/server-key.pem\"\n    }\n  },\n  \"cover\": {\n    \"mode\": \"welcome\",\n    \"welcome\": {\n      \"brandName\": \"Lingran Product Raw FairBench\"\n    }\n  },\n  \"quicStream\": {\n    \"bind\": \"10.77.0.2\",\n    \"port\": {serverPort},\n    \"tokenStoreDirectory\": \"{runDir}/fixtures/token-store\",\n    \"allow\": [\n      {\n        \"cidr\": \"10.98.0.1/32\",\n        \"ports\": [\n          {targetPort}\n        ]\n      }\n    ],\n    \"profile\": \"streamCoreV1\",\n    \"tcpFallback\": false,\n    \"tlsBackend\": \"portable\",\n    \"maxConcurrentSessions\": 8,\n    \"maxConcurrentFlows\": 16\n  }\n}"
+    },
+    {
+      "path": "{runDir}/client.json",
+      "content": "{\n  \"version\": 1,\n  \"localProxy\": {\n    \"bind\": \"127.0.0.1\",\n    \"port\": {socksPort}\n  },\n  \"nodes\": [\n    {\n      \"id\": \"edge-raw\",\n      \"name\": \"Edge Raw\",\n      \"endpoint\": \"https://cover.example:{serverPort}/\",\n      \"serverName\": \"cover.example\",\n      \"credential\": {\n        \"kind\": \"environment\",\n        \"name\": \"LINGRAN_FAIR_EDGE_TOKEN\"\n      }\n    }\n  ],\n  \"pools\": [\n    {\n      \"id\": \"primary\",\n      \"members\": [\n        \"edge-raw\"\n      ],\n      \"selector\": \"failover\"\n    }\n  ],\n  \"policy\": {\n    \"defaultPool\": \"primary\",\n    \"rulesVersion\": 1,\n    \"rules\": [\n      {\n        \"id\": \"raw-exit-route\",\n        \"match\": {\n          \"destinationCidr\": [\n            \"10.98.0.1/32\"\n          ],\n          \"destinationPorts\": [\n            {targetPort}\n          ],\n          \"transport\": \"tcp\"\n        },\n        \"action\": \"route\",\n        \"pool\": \"primary\"\n      }\n    ]\n  },\n  \"quicStream\": {\n    \"profile\": \"streamCoreV1\",\n    \"tcpFallback\": false,\n    \"tlsBackend\": \"portable\",\n    \"fastTcpRaw\": {\n      \"coverBaseUri\": \"https://cover.example:{coverPort}/\",\n      \"localAddress\": \"10.77.0.1\",\n      \"serverAddress\": \"10.77.0.2\",\n      \"linuxTunInterface\": \"t2tun\",\n      \"admissionKeyEnv\": \"LINGRAN_FB_RAW_KEY\",\n      \"protocolProfile\": \"lossyWan\"\n    }\n  }\n}"
+    }
+  ],
+  "setup": [
+    {
+      "exe": "{upstreamDir}/Lingran.FastTcp.Experiment",
+      "args": [
+        "raw-fairbench-net",
+        "--mode",
+        "setup",
+        "--run-dir",
+        "{runDir}",
+        "--cover-port",
+        "{coverPort}",
+        "--raw-port",
+        "{serverPort}",
+        "--socks-port",
+        "{socksPort}",
+        "--target-port",
+        "{targetPort}",
+        "--rtt-ms",
+        "{rttMs}",
+        "--loss-pct",
+        "{lossPct}",
+        "--reverse-loss-pct",
+        "{reverseLossPct}",
+        "--mbps",
+        "{mbps}",
+        "--queue-kib",
+        "{queueKiB}"
+      ],
+      "timeoutSeconds": 60
+    }
+  ],
+  "cleanup": [
+    {
+      "exe": "{upstreamDir}/Lingran.FastTcp.Experiment",
+      "args": [
+        "raw-fairbench-net",
+        "--mode",
+        "cleanup",
+        "--run-dir",
+        "{runDir}"
+      ],
+      "timeoutSeconds": 30
+    }
+  ],
+  "evidenceFiles": [
+    "{runDir}/raw-topology.txt",
+    "{runDir}/server.json",
+    "{runDir}/client.json"
+  ],
+  "shaping": {
+    "owner": "runner",
+    "kind": "tc-netem",
+    "shaped": true,
+    "topology": "Two dedicated network namespaces lfrawc/lfraws, each with a TUN device t2tun and a raw veth pair frvc/frvs. Both raw egresses carry root netem with delay RTT/2, rate mbps and packet limit derived from queueKiB; forward loss is applied on lfrawc egress and reverse loss only when --reverse-loss-pct is non-zero (FairBench's default 0). Unshaped host veth pairs frc-h/frc-c (SOCKS entry 10.99.0.1<->10.99.0.2) and frs-h/frs-s (TcpExit target 10.98.0.1<->10.98.0.2) connect FairBench in the host namespace to the product processes.",
+    "description": "Runner-owned tc-netem shaping on isolated netns/TUN/veth topology. Run FairBench with --transport-shape none; FairBench's own shaper/netem must be inactive. Setup/cleanup commands are executed by Lingran.FastTcp.Experiment raw-fairbench-net and their logs/topology dump are recorded as runnerAux/evidenceFiles. Setup fails closed if lfrawc/lfraws, the two host links or /etc/netns/lfrawc already exist; cleanup touches only this runner's fixed owned objects.",
+    "commands": [
+      "ip netns exec lfrawc tc qdisc add dev frvc root netem delay {halfRttMs}ms rate {mbps}mbit limit {netemQueuePackets} loss {lossPct}%",
+      "ip netns exec lfraws tc qdisc add dev frvs root netem delay {halfRttMs}ms rate {mbps}mbit limit {netemQueuePackets}",
+      "ip netns exec lfrawc iptables -t nat -A POSTROUTING -o frvc -p tcp --dport {coverPort} -j SNAT --to-source 10.77.0.1",
+      "ip netns exec lfrawc iptables -t nat -A PREROUTING -i frc-c -p tcp --dport {socksPort} -j DNAT --to-destination 127.0.0.1:{socksPort}"
+    ],
+    "limitations": [
+      "Kernel tc/netem and veth processing run in softirq context; their CPU is not attributed to any process in FairBench's process counters and is excluded from the CPU totals.",
+      "netem random loss uses the kernel PRNG and is not seed-controlled; seed only controls application payload bytes.",
+      "tc netem limit is a packet count derived from queueKiB at 1500 bytes/packet, matching FairBench's tcp-netem and product-raw-matrix convention.",
+      "Unlike FairBench's single-netns tcp-netem loopback filters, the runner shapes the whole raw veth egress, so cover HTTPS bootstrap traffic also crosses the shaped link; bootstrap happens before the measured warmup transfer and per-flow bootstrap is complete before data flows.",
+      "Entry/exit topology differs from in-process fakeTCP/T1/Xray runners: FairBench talks SOCKS5 and TcpExit across two extra unshaped host veth pairs to separate product CLI and ServerHost processes; the measured byte stream, 64KiB chunking, 32MiB payload/8MiB warmup and SOCKS entry are still driven by the same FairBench code.",
+      "FairBench upstream.serverExe/clientExe hashes refer to /usr/sbin/ip (the namespace launcher); the executed product binaries are {upstreamDir}/product/cli/lingran and {upstreamDir}/product/server/Lingran.ServerHost, whose hashes are recorded in the package manifest/window script."
+    ],
+    "kernelSoftirqCpuExcluded": true,
+    "cpuAccounting": "FairBench process CPU delta of the launched product CLI and ServerHost processes (ip netns exec execs the product binary in place) from the warmup-boundary completion snapshot to the final chunk; runner setup/cleanup/tc/iptables commands and kernel softirq/qdisc CPU are excluded. The FairBench host benchmark process is accounted separately as the endpoint."
+  }
+}

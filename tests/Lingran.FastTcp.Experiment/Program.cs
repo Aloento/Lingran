@@ -32,6 +32,7 @@ public static class Program
                 "product-raw-tun" => await ProductRawTunExperiment.RunRoleAsync(rest).ConfigureAwait(false),
                 "product-raw-matrix" => await ProductRawTunExperiment.RunMatrixAsync(rest).ConfigureAwait(false),
                 "product-raw-selftest" => await ProductRawTunExperiment.RunSelfCheckAsync().ConfigureAwait(false),
+                "raw-fairbench-net" => await RawFairBenchRunner.RunNetAsync(rest).ConfigureAwait(false),
                 "help" or "--help" or "-h" => Help(),
                 _ => Unknown(command),
             };

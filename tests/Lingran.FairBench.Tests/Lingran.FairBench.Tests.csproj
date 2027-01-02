@@ -14,6 +14,9 @@
     <ProjectReference Include="../Lingran.FairBench/Lingran.FairBench.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="../Lingran.FairBench/examples/fasttcp-raw.product.linux-arm64.runner.json" Link="fasttcp-raw.product.linux-arm64.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>
