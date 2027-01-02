@@ -177,7 +177,7 @@ public sealed class StreamCoreStream : Stream
         if (offset + count > buffer.Length) throw new ArgumentException("Offset/count outside buffer.");
         ThrowIfDisposed();
         int read = _readQueue.Read(buffer.AsSpan(offset, count));
-        if (read > 0) _session.NotifyReceiveConsumed();
+        if (read > 0) { _session.NotifyReceiveConsumed(); _session.DiagAppRead(read); }
         return read;
     }
 
@@ -185,7 +185,7 @@ public sealed class StreamCoreStream : Stream
     {
         ThrowIfDisposed();
         int read = _readQueue.Read(buffer);
-        if (read > 0) _session.NotifyReceiveConsumed();
+        if (read > 0) { _session.NotifyReceiveConsumed(); _session.DiagAppRead(read); }
         return read;
     }
 
@@ -193,7 +193,7 @@ public sealed class StreamCoreStream : Stream
     {
         ThrowIfDisposed();
         int read = await _readQueue.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-        if (read > 0) _session.NotifyReceiveConsumed();
+        if (read > 0) { _session.NotifyReceiveConsumed(); _session.DiagAppRead(read); }
         return read;
     }
 
@@ -205,7 +205,7 @@ public sealed class StreamCoreStream : Stream
         if (offset + count > buffer.Length) throw new ArgumentException("Offset/count outside buffer.");
         ThrowIfDisposed();
         int read = await _readQueue.ReadAsync(buffer.AsMemory(offset, count), cancellationToken).ConfigureAwait(false);
-        if (read > 0) _session.NotifyReceiveConsumed();
+        if (read > 0) { _session.NotifyReceiveConsumed(); _session.DiagAppRead(read); }
         return read;
     }
 
@@ -219,6 +219,7 @@ public sealed class StreamCoreStream : Stream
         if (Volatile.Read(ref _writeCompleted) != 0) throw new IOException("The StreamCore write side has been completed.");
         _writeQueue.Write(buffer.AsSpan(offset, count));
         _session.SignalSend();
+        _session.DiagAppWrite(count);
     }
 
     public override void Write(ReadOnlySpan<byte> buffer)
@@ -227,6 +228,7 @@ public sealed class StreamCoreStream : Stream
         if (Volatile.Read(ref _writeCompleted) != 0) throw new IOException("The StreamCore write side has been completed.");
         _writeQueue.Write(buffer);
         _session.SignalSend();
+        _session.DiagAppWrite(buffer.Length);
     }
 
     public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
@@ -240,6 +242,7 @@ public sealed class StreamCoreStream : Stream
     {
         await _writeQueue.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
         _session.SignalSend();
+        _session.DiagAppWrite(buffer.Length);
     }
 
     public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -321,6 +324,12 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private readonly Timer? _reportTimer;
     private readonly Timer? _warmupTimer;
     private readonly long _startTicks;
+    private long _diagLastSendUs = -1, _diagLastRecvUs = -1, _diagLastWriteUs = -1, _diagLastReadUs = -1;
+    private long _diagLastWriteBucket = -1, _diagLastReadBucket = -1, _diagLastRecvBucket = -1;
+    private long _diagAppWritten, _diagAppRead;
+    private string _diagLastReason = "";
+    private static int s_nextDiagSessionId;
+    private readonly int _diagSessionId = Interlocked.Increment(ref s_nextDiagSessionId);
     private byte[] _recvBuffer;
     private byte[] _sendBuffer;
     private byte[] _pendingReport;
@@ -430,6 +439,15 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         _sendThread = new Thread(SendLoop) { IsBackground = true, Name = "StreamCore-send" };
         _receiveThread.Start();
         _sendThread.Start();
+        if (StreamCoreDiagnostics.TimelineEnabled)
+        {
+            StreamCoreDiagnostics.Emit("session_start", TimelineRole, NowUs(), ("sid", _diagSessionId),
+                ("burstPackets", _cfg.BurstPackets), ("prequeuePackets", _cfg.PrequeuePackets),
+                ("maxSendBuffer", _cfg.MaxSendBufferBytes), ("flowWindow", _cfg.FlowWindowBytes),
+                ("flowWindowMin", _cfg.FlowWindowMinBytes), ("flowWindowRttFactor", _cfg.FlowWindowRttFactor),
+                ("initialRateMbps", _cfg.InitialRateMbps), ("reportIntervalMs", _cfg.ReportIntervalMs),
+                ("loopDrivenReports", _cfg.LoopDrivenReports), ("ioMode", _cfg.EnableLinuxBatchIo ? "batch" : "managed"));
+        }
     }
 
     public StreamCoreStream Stream => _stream;
@@ -466,6 +484,109 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     }
 
     private long NowUs() => (long)((Stopwatch.GetTimestamp() - _startTicks) * (1_000_000.0 / Stopwatch.Frequency));
+
+    private string TimelineRole => _context.LocalRole == StreamCoreRole.Initiator ? "client" : "server";
+
+    private static bool DiagTrySample(long nowUs, ref long lastUs)
+    {
+        long intervalUs = nowUs < 1_500_000 ? 10_000 : 250_000;
+        if (lastUs >= 0 && nowUs - lastUs < intervalUs) return false;
+        lastUs = nowUs;
+        return true;
+    }
+
+    internal void DiagAppWrite(int bytes)
+    {
+        long total = Interlocked.Add(ref _diagAppWritten, bytes);
+        if (!StreamCoreDiagnostics.TimelineEnabled) return;
+        long now = NowUs();
+        if (StreamCoreDiagnostics.VerboseEnabled)
+        {
+            if (!DiagTrySample(now, ref _diagLastWriteUs)) return;
+        }
+        else
+        {
+            long bucket = total >> 20;
+            if (bucket == _diagLastWriteBucket) return;
+            _diagLastWriteBucket = bucket;
+        }
+        StreamCoreDiagnostics.Emit("app_write", TimelineRole, now, ("sid", _diagSessionId),
+            ("bytes", bytes), ("totalWritten", total), ("writeQueueAvailable", _writeQueue.Available),
+            ("receiverDeliveredAppBytes", _receiver.DeliveredAppBytes));
+    }
+
+    internal void DiagAppRead(int bytes)
+    {
+        long total = Interlocked.Add(ref _diagAppRead, bytes);
+        if (!StreamCoreDiagnostics.TimelineEnabled) return;
+        long now = NowUs();
+        if (StreamCoreDiagnostics.VerboseEnabled)
+        {
+            if (!DiagTrySample(now, ref _diagLastReadUs)) return;
+        }
+        else
+        {
+            long bucket = total >> 20;
+            if (bucket == _diagLastReadBucket) return;
+            _diagLastReadBucket = bucket;
+        }
+        StreamCoreDiagnostics.Emit("app_read", TimelineRole, now, ("sid", _diagSessionId),
+            ("bytes", bytes), ("totalRead", total), ("readQueueAvailable", _readQueue.Available),
+            ("receiverDeliveredAppBytes", _receiver.DeliveredAppBytes));
+    }
+
+    private void CaptureDiagSendLocked(long nowUs, int packetCount, int reportLength, bool keepAlive, bool sendV3)
+    {
+        string reason = _controller is FateRateController fate ? fate.LastTransitionReason : _controller.State.ToString();
+        bool forced = !string.Equals(reason, _diagLastReason, StringComparison.Ordinal);
+        if (!forced && !StreamCoreDiagnostics.VerboseEnabled) return;
+        if (!forced && !DiagTrySample(nowUs, ref _diagLastSendUs)) return;
+        int data = 0, parity = 0, repairData = 0, end = 0;
+        foreach (OutgoingPacket packet in _batch)
+        {
+            switch (packet.Kind)
+            {
+                case StreamCorePacketKind.Data: data++; break;
+                case StreamCorePacketKind.Parity: parity++; break;
+                case StreamCorePacketKind.RepairData: repairData++; break;
+                case StreamCorePacketKind.End: end++; break;
+            }
+        }
+        _diagLastSendUs = nowUs;
+        _diagLastReason = reason;
+        StreamCoreDiagnostics.Emit(forced ? "state" : "send", TimelineRole, nowUs, ("sid", _diagSessionId),
+            ("packets", packetCount), ("data", data), ("parity", parity), ("repairData", repairData), ("end", end),
+            ("reportBytes", reportLength), ("keepAlive", keepAlive), ("sendV3", sendV3),
+            ("pacingMbps", Math.Round(_controller.PacingRateBps / 1e6, 3)),
+            ("state", _controller.State.ToString()), ("reason", reason),
+            ("srttMs", Math.Round(_controller.SrttMs, 2)),
+            ("baseRows", _sender.CurrentBaseParityRows), ("lossEwma", Math.Round(_sender.AdaptiveLossEwma, 4)),
+            ("extraRepairSent", _sender.ExtraRepairRowsSent), ("harqSent", _sender.HarqRepairPacketsSent),
+            ("repairQueue", _sender.RepairQueueCount), ("sealed", _sender.SealedBlocks),
+            ("generatedBytes", _sender.GeneratedAppBytes), ("writeQueueAvailable", _writeQueue.Available),
+            ("flowBlocked", _sender.FlowWindowBlockedCount));
+    }
+
+    private void CaptureDiagRecvLocked(long nowUs, bool isReport)
+    {
+        if (!StreamCoreDiagnostics.TimelineEnabled) return;
+        if (StreamCoreDiagnostics.VerboseEnabled)
+        {
+            if (!DiagTrySample(nowUs, ref _diagLastRecvUs)) return;
+        }
+        else
+        {
+            long bucket = _receiver.ReceivedPackets >> 9;
+            if (bucket == _diagLastRecvBucket) return;
+            _diagLastRecvBucket = bucket;
+        }
+        StreamCoreDiagnostics.Emit("recv", TimelineRole, nowUs, ("sid", _diagSessionId),
+            ("isReport", isReport), ("receivedPackets", _receiver.ReceivedPackets),
+            ("deliveredAppBytes", _receiver.DeliveredAppBytes), ("deliveredBlocks", _receiver.DeliveredBlocks),
+            ("recovered", _receiver.BlocksRecoveredWithFec), ("decodeFailures", _receiver.DecodeFailures),
+            ("duplicates", _receiver.DuplicatePackets), ("readQueueAvailable", _readQueue.Available),
+            ("largestSeq", _receiver.LargestPacketSeq), ("endKnown", _receiver.EndKnown));
+    }
 
     public Task CompleteWritingAsync(CancellationToken cancellationToken = default) => _stream.CompleteWritingAsync(cancellationToken);
     public void CompleteWriting() => _stream.CompleteWriting();
@@ -619,6 +740,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                         else _keepAlivePacketsSent++;
                     }
                 }
+                if (StreamCoreDiagnostics.TimelineEnabled)
+                    CaptureDiagSendLocked(nowUs, packetCount, reportLength, keepAliveLength > 0, sendV3);
             }
             bool keepAlive = keepAliveLength > 0;
             if (sendV3 && packetCount > 0) Interlocked.Add(ref _v3PacketsSent, packetCount);
@@ -1077,6 +1200,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     {
         if (isReport) _sender.ProcessReport(nowUs, datagram);
         else _receiver.OnPacket(datagram, header, nowUs);
+        if (StreamCoreDiagnostics.TimelineEnabled) CaptureDiagRecvLocked(nowUs, isReport);
     }
 
     public StreamCoreSessionStats GetStats()
@@ -1259,6 +1383,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                     if (diagnosticLine is not null) Console.Error.WriteLine(diagnosticLine);
                 }
                 catch { }
+                StreamCoreDiagnostics.Flush();
             }
             // On a bounded join timeout keep every object a live loop can still touch (rings, buffers, CTS,
             // wait handle, native batch slots) allocated; the loop sees _stopping/_cts at its next check and exits.

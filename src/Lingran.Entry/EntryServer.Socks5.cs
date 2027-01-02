@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -277,14 +278,15 @@ public sealed partial class EntryServer
     {
         using var relayCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         CancellationToken token = relayCancellation.Token;
-        byte[] clientBuffer = new byte[_options.RelayBufferSize];
-        byte[] flowBuffer = new byte[_options.RelayBufferSize];
+        byte[] clientBuffer = ArrayPool<byte>.Shared.Rent(_options.RelayBufferSize);
+        byte[] flowBuffer = ArrayPool<byte>.Shared.Rent(_options.RelayBufferSize);
         EntryBandwidthLimiter? uploadLimiter = _options.MaxUploadBytesPerSecond > 0
             ? new EntryBandwidthLimiter(_options.MaxUploadBytesPerSecond, _timeProvider)
             : null;
         EntryBandwidthLimiter? downloadLimiter = _options.MaxDownloadBytesPerSecond > 0
             ? new EntryBandwidthLimiter(_options.MaxDownloadBytesPerSecond, _timeProvider)
             : null;
+        long totalRead = 0, totalForwarded = 0, readBucket = -1, forwardedBucket = -1;
 
         async Task PumpClientToFlowAsync()
         {
@@ -302,7 +304,21 @@ public sealed partial class EntryServer
                         throw new IOException("The client socket returned a negative byte count.");
                     if (uploadLimiter is not null)
                         await uploadLimiter.AcquireAsync(read, token).ConfigureAwait(false);
+                    totalRead += read;
+                    long readBucketNow = totalRead >> 18;
+                    if (readBucketNow != readBucket)
+                    {
+                        readBucket = readBucketNow;
+                        EntryIngressDiagnostics.Emit("ingress_read", totalRead, totalForwarded, read);
+                    }
                     await flow.WriteAsync(clientBuffer.AsMemory(0, read), token).ConfigureAwait(false);
+                    totalForwarded += read;
+                    long forwardedBucketNow = totalForwarded >> 18;
+                    if (forwardedBucketNow != forwardedBucket)
+                    {
+                        forwardedBucket = forwardedBucketNow;
+                        EntryIngressDiagnostics.Emit("ingress_forwarded", totalRead, totalForwarded, read);
+                    }
                 }
             }
             catch
@@ -351,8 +367,23 @@ public sealed partial class EntryServer
             }
         }
 
-        // A clean EOF in one direction is a half-close: the other pump keeps running until its
-        // own EOF. Any fault cancels both directions and ends with a closed client connection.
-        await Task.WhenAll(PumpClientToFlowAsync(), PumpFlowToClientAsync()).ConfigureAwait(false);
+        try
+        {
+            // A clean EOF in one direction is a half-close: the other pump keeps running until its
+            // own EOF. Any fault cancels both directions and ends with a closed client connection.
+            try
+            {
+                await Task.WhenAll(PumpClientToFlowAsync(), PumpFlowToClientAsync()).ConfigureAwait(false);
+            }
+            finally
+            {
+                EntryIngressDiagnostics.Flush();
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(clientBuffer);
+            ArrayPool<byte>.Shared.Return(flowBuffer);
+        }
     }
 }

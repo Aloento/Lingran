@@ -661,8 +661,10 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             {
                 PolicyContext = policy.RuntimeContext!,
                 DomainResolver = domainResolver,
-                RelayBufferSize = 256 * 1024,
-                RelaySocketBufferBytes = 128 * 1024,
+                RelayBufferSize = ResolveStreamCoreIngressKib(
+                    Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_INGRESS_RELAY_KIB"), 256, 1, 1024) * 1024,
+                RelaySocketBufferBytes = ResolveStreamCoreIngressKib(
+                    Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_INGRESS_SOCKET_KIB"), 128, 4, 16384) * 1024,
             };
             ClientHostType host;
             // fastTcpFallback semantics: null = legacy raw-only (tcpFallback=false), true = explicit
@@ -2210,4 +2212,11 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         error.Write(UsageText);
         return 2;
     }
+
+    // Opt-in local ingress tuning for StreamCoreV1 on Windows/Linux. Defaults stay 256 KiB relay chunks and
+    // a 128 KiB accepted-socket buffer; the environment overrides exist for reproducible A/B tests and are
+    // ignored when unset or out of range, so they cannot change WAN framing or fairness scoring.
+    internal static int ResolveStreamCoreIngressKib(string? value, int defaultKib, int minKib, int maxKib)
+        => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int kib)
+            && kib >= minKib && kib <= maxKib ? kib : defaultKib;
 }

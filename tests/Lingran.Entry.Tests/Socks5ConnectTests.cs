@@ -76,6 +76,30 @@ public class Socks5ConnectTests
         await TestWait.UntilAsync(() => flow.DisposeCount == 1);
     }
 
+    [Fact]
+    public async Task Pipelined_bytes_larger_than_handshake_reader_buffer_are_forwarded_unchanged()
+    {
+        await using EntryTestHarness harness = await EntryTestHarness.StartAsync();
+        var flow = new ChannelTcpFlow();
+        harness.Dispatcher.OnTcp = (_, _) => ValueTask.FromResult<IEntryTcpFlow?>(flow);
+        using TcpClient client = await harness.ConnectAsync();
+        NetworkStream stream = client.GetStream();
+        Assert.Equal(new byte[] { 5, 0 }, await Socks5TestWire.NegotiateNoAuthAsync(stream));
+        byte[] request = Socks5TestWire.BuildRequest(1, EntryTargetKind.Domain, "Pipelined.Example.Test", 443);
+        byte[] payload = new byte[(16 * 1024) + 517];
+        for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((i * 31) + 7);
+
+        await TestIo.WriteAsync(stream, [.. request, .. payload]);
+        Assert.Equal((byte)0, (await Socks5TestWire.ReadReplyAsync(stream)).Reply);
+        byte[] forwarded = await TestIo.ReadBytesFromChannelAsync(flow.Written, payload.Length);
+        Assert.Equal(payload, forwarded);
+
+        flow.Responses.Complete();
+        client.Client.Shutdown(SocketShutdown.Send);
+        Assert.True(await TestIo.WaitForCloseAsync(stream));
+        await TestWait.UntilAsync(() => flow.DisposeCount == 1);
+    }
+
     [Theory]
     [InlineData("192.0.2.10", 80, EntryTargetKind.IPv4)]
     [InlineData("2001:db8::10", 443, EntryTargetKind.IPv6)]
