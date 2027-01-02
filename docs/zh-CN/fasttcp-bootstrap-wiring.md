@@ -139,7 +139,7 @@ dotnet test tests/Lingran.ClientHost.Tests/Lingran.ClientHost.Tests.csproj --fil
 
 ### 客户端 CLI / Desktop 配置
 
-CLI 与 Desktop 使用同一份客户端配置（`Lingran.Config.ClientQuicStreamConfig.FastTcpRaw`）；未填写 `fastTcpRaw` 时完全保持原 UDP/T1 行为。填写后为 raw-only：必须同时写 `profile: streamCoreV1` 与 `tcpFallback: false`，且当前仅支持单节点（多节点在组合期以 `fasttcp.raw.client.single_node_required` fail closed）。
+CLI 与 Desktop 使用同一份客户端配置（`Lingran.Config.ClientQuicStreamConfig.FastTcpRaw`）；未填写 `fastTcpRaw` 时完全保持原 UDP/T1 行为。填写后为 raw-only：必须同时写 `profile: streamCoreV1` 与 `tcpFallback: false`，且当前仅支持单节点（多节点在组合期以 `fasttcp.raw.client.single_node_required` fail closed）。Desktop Settings 的非敏感结构化载体编辑器提供这些字段、显式启用 FastTCP raw 开关以及 raw-only/三级/熔断模式选择，并显示本地化组合提示；Dashboard/Network/Tools/Settings 展示配置计划与观测到的回退层级。界面只改写 JSON 的 `quicStream` 块（保留其他区段），`admissionKeyEnv` 仅显示环境变量名，从不展示或编辑准入密钥值；ConfigValidator 与运行时闸门仍是权威。
 
 ```json
 {

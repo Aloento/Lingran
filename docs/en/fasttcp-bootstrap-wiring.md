@@ -139,7 +139,7 @@ dotnet test tests/Lingran.ClientHost.Tests/Lingran.ClientHost.Tests.csproj --fil
 
 ### Client CLI / Desktop configuration
 
-CLI and Desktop share one client configuration (`Lingran.Config.ClientQuicStreamConfig.FastTcpRaw`); omitting `fastTcpRaw` keeps the original UDP/T1 behaviour unchanged. When present without `fastTcpFallback` it is raw-only: `profile: streamCoreV1` and `tcpFallback: false` are both required, and only a single node is supported (multiple nodes fail closed at composition with `fasttcp.raw.client.single_node_required`).
+CLI and Desktop share one client configuration (`Lingran.Config.ClientQuicStreamConfig.FastTcpRaw`); omitting `fastTcpRaw` keeps the original UDP/T1 behaviour unchanged. When present without `fastTcpFallback` it is raw-only: `profile: streamCoreV1` and `tcpFallback: false` are both required, and only a single node is supported (multiple nodes fail closed at composition with `fasttcp.raw.client.single_node_required`). The Desktop Settings structured carrier editor exposes these non-secret fields, an explicit Enable FastTCP raw toggle and raw-only/three-tier/kill-switch mode selector, plus localized validation hints; Dashboard/Network/Tools/Settings show the configured plan and observed fallback tier. The UI edits only the JSON `quicStream` block (preserving unrelated sections) and shows `admissionKeyEnv` as the environment variable name only; it never displays or edits the admission-key value, and ConfigValidator/runtime gates remain authoritative.
 
 ```json
 {

@@ -46,7 +46,7 @@ StreamCoreV1 (UDP)
 | **服务器** | `ServerHost`、`Config` | 严格配置/schema、证书预检、HTTPS cover 监听器、bearer 令牌生命周期、`quicStream`（StreamCoreV1+T1/`tlsTcpV1`/`http3Exit`）或 `l3`、可选宿主自管 ACME（公共 CA/真实 DNS 未资格验证）。 |
 | **出口** | `Exit` | 版本 1 数值 TCP/UDP 线编解码、授权/连接器契约与套接字连接器。默认拒绝；核心出口不做 DNS/NAT/防火墙。当前产品配置只交付 TCP 出口。 |
 | **研究与基准** | `FastTcp`、`NetemBench`、`UdpIoBench`、`TcpStack` | 仅 C# 的 FastTCP 引擎原型/实验，加显式 opt-in 的 raw 包载体（`FastTcp.Raw`，默认关闭）、引擎/基准辅助与 FairBench 工具。T1 仍是最终回退；T2 经批准可通过 C# P/Invoke 使用已有许可证兼容驱动，不编写新的内核/C 驱动。 |
-| **Desktop** | `Desktop`、`Desktop.Runtime`、`Desktop.Core` | Avalonia 开发者预览共享真实进程内运行时：StreamCoreV1 + T1 回退、直接 `tlsTcpV1`、显式 `http3Exit` 与可选 `u2Look`。无 TUN/系统代理/Fake-IP/局域网/UDP 入口/持久化；归档 smoke 不启动 GUI。 |
+| **Desktop** | `Desktop`、`Desktop.Runtime`、`Desktop.Core` | Avalonia 开发者预览共享真实进程内运行时：StreamCoreV1 + T1 回退（默认）、直接 `tlsTcpV1`、显式 `http3Exit` 与可选 `u2Look`，以及显式 opt-in 的 FastTCP raw / 三级回退（`fastTcpRaw`、`fastTcpFallback=true`）。界面展示配置载体计划与观测到的主路径/回退/等待连接/未验证状态，并提供非敏感结构化 `quicStream` 编辑器（准入密钥仅环境变量名）。无 TUN/系统代理/Fake-IP/局域网/UDP 入口/持久化；归档 smoke 不启动 GUI。 |
 | **移动客户端基础** | `Mobile.Core`、`Mobile.Android`、`Mobile.iOS*` | 共享 L3 配置加载器、基于 `L3QuicClientSession` 的 `L3QuicTunClient`、捕获计划与 VPN 生命周期；Android 调试签名预览与未签名 iOS 模拟器应用+扩展。两者都未验证设备运行时。 |
 | **L3 宿主（显式启用）** | `L3`、`L3.Quic`、`L3.Hosts` | 确定性 QUIC-L3/1 核心、带 TS1Q/DATAGRAM/租约/控制的 MsQuic 会话、TUN 客户端路由后端与 Linux/macOS 内核网关及 Windows WinDivert Model R2 网关。只在配置 `l3` 与 `--l3 --l3-state-dir` 时组合。 |
 | **平台显式启用** | `Tun.Host`、`Tun`、`SplitTun`、`SystemProxy.Host`、`SystemTuning`、`Diagnostics*`、`Acme` | 前台 Windows TUN、系统代理事务辅助、Linux TCP 调优、诊断与 ACME。仅显式参数/同意；都不在默认代理路径中。 |

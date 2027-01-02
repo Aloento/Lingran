@@ -1,11 +1,13 @@
 using System.Security.Cryptography;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Fonts.Inter;
 using Avalonia.Headless;
 using Avalonia.Media.Imaging;
 using Avalonia.Skia;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Lingran.Desktop.Core.State;
 using Lingran.Desktop.Core.ViewModels;
 
@@ -23,6 +25,26 @@ internal static class HeadlessEntryPoint
 /// <summary>Renders the real shell off-screen so layout and Fluent resources are exercised without a display server.</summary>
 public sealed class HeadlessRenderingTests
 {
+    private const string CarrierEditorSample = """
+        {
+          "version": 1,
+          "nodes": [],
+          "quicStream": {
+            "profile": "streamCoreV1",
+            "tcpFallback": false,
+            "fastTcpRaw": {
+              "coverBaseUri": "https://cover.example.com",
+              "localAddress": "127.0.0.1",
+              "serverAddress": "127.0.0.1",
+              "serverPort": 9443,
+              "linuxTunInterface": "tun0",
+              "admissionKeyEnv": "LINGRAN_EXAMPLE_ADMISSION_ENV",
+              "bootstrapPath": "/bootstrap",
+              "protocolProfile": "lossyWan"
+            }
+          }
+        }
+        """;
     [Fact]
     public async Task Shell_renders_all_pages_and_theme_variants_with_the_real_skia_renderer()
     {
@@ -52,6 +74,38 @@ public sealed class HeadlessRenderingTests
         }
 
         await CaptureAsync(session, "settings-contrast", AppThemePreference.HighContrast, AppSection.Settings, output);
+        await CaptureAsync(
+            session,
+            "settings-carrier-light",
+            AppThemePreference.Light,
+            AppSection.Settings,
+            output,
+            viewModel => viewModel.Settings.EditorText = CarrierEditorSample,
+            "settings.carrier.editor");
+        await CaptureAsync(
+            session,
+            "settings-carrier-raw-light",
+            AppThemePreference.Light,
+            AppSection.Settings,
+            output,
+            viewModel => viewModel.Settings.EditorText = CarrierEditorSample,
+            "settings.carrier.raw.admissionKeyEnv");
+        await CaptureAsync(
+            session,
+            "settings-carrier-raw-bottom-light",
+            AppThemePreference.Light,
+            AppSection.Settings,
+            output,
+            viewModel => viewModel.Settings.EditorText = CarrierEditorSample,
+            "settings.carrier.raw.enableTcpTimestamps");
+        await CaptureAsync(
+            session,
+            "settings-options-light",
+            AppThemePreference.Light,
+            AppSection.Settings,
+            output,
+            viewModel => viewModel.Settings.EditorText = CarrierEditorSample,
+            "settings.options.ruleSetStore");
         GC.KeepAlive(session);
     }
 
@@ -60,7 +114,9 @@ public sealed class HeadlessRenderingTests
         string name,
         AppThemePreference preference,
         AppSection section,
-        string? output)
+        string? output,
+        Action<MainWindowViewModel>? configure = null,
+        string? bringIntoViewAutomationId = null)
     {
         return await session.Dispatch(async () =>
         {
@@ -72,7 +128,16 @@ public sealed class HeadlessRenderingTests
             MainWindow window = new() { DataContext = viewModel, Width = 1360, Height = 880 };
             window.Show();
             await viewModel.InitializeAsync();
+            configure?.Invoke(viewModel);
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            if (bringIntoViewAutomationId is not null)
+            {
+                Control target = window.GetVisualDescendants().OfType<Control>().Single(control =>
+                    AutomationProperties.GetAutomationId(control) == bringIntoViewAutomationId);
+                target.BringIntoView();
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            }
+
             WriteableBitmap? frame = window.CaptureRenderedFrame();
             Assert.NotNull(frame);
             Assert.True(frame.PixelSize.Width >= 1300 && frame.PixelSize.Height >= 840,

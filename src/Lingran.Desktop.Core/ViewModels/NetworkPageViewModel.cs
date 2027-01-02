@@ -134,6 +134,21 @@ public sealed class NetworkPageViewModel : PageViewModel
     /// <summary>Active carrier as reported by the runtime, or a neutral dash.</summary>
     public string CarrierText => _runtime?.CarrierText ?? "—";
 
+    /// <summary>Fallback state label for the live detail grid.</summary>
+    public string FallbackLabel => Text["carrier.fallback.stateLabel"];
+
+    /// <summary>Whether the connected carrier is the primary path, a fallback tier or unverified.</summary>
+    public string FallbackStateText => _runtime?.FallbackStateText ?? Text["carrier.active.awaiting"];
+
+    /// <summary>Configured carrier plan loaded in the runtime.</summary>
+    public string RuntimeCarrierPlanText => _runtime?.CarrierPlanText ?? string.Empty;
+
+    /// <summary>Whether the runtime has a configured carrier plan to show.</summary>
+    public bool HasRuntimeCarrierPlan => _runtime?.HasConfiguredCarrier ?? false;
+
+    /// <summary>Label for the configured carrier plan loaded in the runtime.</summary>
+    public string RuntimeCarrierLabel => Text["carrier.plan.configuredLabel"];
+
     /// <summary>Local proxy label for the live detail grid.</summary>
     public string LocalProxyLabel => Text["network.localProxy.title"];
 

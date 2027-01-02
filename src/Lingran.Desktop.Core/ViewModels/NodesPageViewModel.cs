@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Globalization;
 using Lingran.Desktop.Core.Infrastructure;
 using Lingran.Desktop.Core.Localization;
+using Lingran.Desktop.Core.Presentation;
 using Lingran.Desktop.Core.Services;
 using Lingran.Desktop.Runtime;
 using Lingran.Nodes;
@@ -70,7 +71,7 @@ public sealed class NodesPageViewModel : PageViewModel
                 string.IsNullOrWhiteSpace(node.Name) ? node.NodeId : node.Name!,
                 connected ? ExitStateText(node.State) : Text["nodes.runtime.state.unknown"],
                 connected ? HealthStateText(node.Health) : Text["nodes.runtime.health.unknown"],
-                connected && node.Carrier is { } carrier ? FormatCarrier(carrier.Name) + " · " + FormatTls(carrier.TlsVersion) : "—",
+        connected && node.Carrier is { } carrier ? CarrierPresentation.FormatActive(carrier) : "—",
                 connected && node.ObservedAtUtc is { } observed
                     ? observed.UtcDateTime.ToString("u", CultureInfo.InvariantCulture)
                     : "—",
@@ -466,9 +467,6 @@ public sealed class NodesPageViewModel : PageViewModel
         _ => Text["nodes.runtime.health.unknown"],
     };
 
-    private static string FormatCarrier(string name) => name.Equals("quic-stream", StringComparison.OrdinalIgnoreCase) ? "QUIC-STREAM/1" : name;
-
-    private static string FormatTls(string version) => version.Equals("tls1.3", StringComparison.OrdinalIgnoreCase) ? "TLS 1.3" : version;
 }
 
 /// <summary>One configured TS1 exit with localized, provenance-explicit runtime values.</summary>

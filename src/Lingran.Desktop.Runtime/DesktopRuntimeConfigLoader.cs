@@ -160,6 +160,7 @@ internal static class DesktopRuntimeConfigLoader
             LocalProxyPort = plan.LocalProxyEndPoint.Port,
             UsesCustomDns = config.Dns.Mode == DnsMode.Custom,
             HasPolicyRules = plan.Rules.Count != 0,
+            Carrier = DesktopRuntimeCarrierPlan.From(config.QuicStream),
         };
         return new DesktopConfigLoadResult(
             new DesktopLoadedConfig(config, plan, built.Snapshot!, summary, frozen, built.Warnings),

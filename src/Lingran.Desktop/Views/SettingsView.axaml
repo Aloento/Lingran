@@ -2,6 +2,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Lingran.Desktop.Core.ViewModels"
+             xmlns:pres="using:Lingran.Desktop.Core.Presentation"
              x:Class="Lingran.Desktop.Views.SettingsView"
              x:DataType="vm:SettingsPageViewModel">
     <StackPanel Spacing="16">
@@ -48,20 +49,321 @@
                                    AutomationProperties.LiveSetting="Polite" />
                     </Grid>
                 </Border>
-                <Border Classes="noticeError" IsVisible="{Binding HasFileError}">
-                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                        <Path Classes="icon iconError" Data="{StaticResource IconWarning}" VerticalAlignment="Top" Margin="0,3,0,0" />
-                        <TextBlock Grid.Column="1" Classes="body" Text="{Binding FileErrorText}" TextWrapping="Wrap"
-                                   AutomationProperties.LiveSetting="Polite" />
+               <Border Classes="noticeError" IsVisible="{Binding HasFileError}">
+                   <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                       <Path Classes="icon iconError" Data="{StaticResource IconWarning}" VerticalAlignment="Top" Margin="0,3,0,0" />
+                       <TextBlock Grid.Column="1" Classes="body" Text="{Binding FileErrorText}" TextWrapping="Wrap"
+                                  AutomationProperties.LiveSetting="Polite" />
+                   </Grid>
+               </Border>
+           </StackPanel>
+       </Border>
+
+        <Border Classes="card" IsVisible="{Binding ShowCarrierEditorUnavailable}">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <Path Classes="icon iconMuted" Data="{StaticResource IconInfo}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                <TextBlock Grid.Column="1" Classes="body" Text="{Binding CarrierEditorUnavailableText}" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" />
+            </Grid>
+        </Border>
+
+        <Border Classes="card" IsVisible="{Binding HasCarrierEditor}"
+                AutomationProperties.AutomationId="settings.carrier.editor">
+            <StackPanel Spacing="12">
+                <StackPanel Spacing="3">
+                    <TextBlock Classes="h2" Text="{Binding CarrierTitle}" />
+                    <TextBlock Classes="muted" Text="{Binding CarrierNote}" TextWrapping="Wrap" />
+                    <TextBlock Classes="small" Text="{Binding CarrierBoundary}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Border Classes="divider" />
+                <StackPanel Spacing="8">
+                    <TextBlock Classes="h3" Text="{Binding CarrierBasicsTitle}" />
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto">
+                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierProfileLabel" Classes="h4" Text="{Binding CarrierProfileLabel}" />
+                            <ComboBox ItemsSource="{Binding CarrierProfileOptions}"
+                                      SelectedItem="{Binding SelectedCarrierProfile, Mode=TwoWay}"
+                                      AutomationProperties.Name="{Binding CarrierProfileLabel}"
+                                      AutomationProperties.HelpText="{Binding CarrierProfileHelp}"
+                                      AutomationProperties.LabeledBy="{Binding #CarrierProfileLabel}"
+                                      AutomationProperties.AutomationId="settings.carrier.CarrierProfileLabel">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="pres:CarrierOption">
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Classes="small" Text="{Binding CarrierProfileHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierTlsBackendLabel" Classes="h4" Text="{Binding CarrierTlsBackendLabel}" />
+                            <ComboBox ItemsSource="{Binding CarrierTlsBackendOptions}"
+                                      SelectedItem="{Binding SelectedCarrierTlsBackend, Mode=TwoWay}" IsEnabled="{Binding IsCarrierTlsBackendEnabled}"
+                                      AutomationProperties.Name="{Binding CarrierTlsBackendLabel}"
+                                      AutomationProperties.HelpText="{Binding CarrierTlsBackendHelp}"
+                                      AutomationProperties.LabeledBy="{Binding #CarrierTlsBackendLabel}"
+                                      AutomationProperties.AutomationId="settings.carrier.CarrierTlsBackendLabel">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="pres:CarrierOption">
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Classes="small" Text="{Binding CarrierTlsBackendHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierLookProfileLabel" Classes="h4" Text="{Binding CarrierLookProfileLabel}" />
+                            <ComboBox ItemsSource="{Binding CarrierLookProfileOptions}"
+                                      SelectedItem="{Binding SelectedCarrierLookProfile, Mode=TwoWay}" IsEnabled="{Binding IsCarrierLookProfileEnabled}"
+                                      AutomationProperties.Name="{Binding CarrierLookProfileLabel}"
+                                      AutomationProperties.HelpText="{Binding CarrierLookProfileHelp}"
+                                      AutomationProperties.LabeledBy="{Binding #CarrierLookProfileLabel}"
+                                      AutomationProperties.AutomationId="settings.carrier.CarrierLookProfileLabel">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="pres:CarrierOption">
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Classes="small" Text="{Binding CarrierLookProfileHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierWindowLabel" Classes="h4" Text="{Binding CarrierWindowLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierWindowText, Mode=TwoWay}" IsEnabled="{Binding IsCarrierWindowEnabled}"
+                                     AutomationProperties.Name="{Binding CarrierWindowLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierWindowHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierWindowLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.window" />
+                            <TextBlock Classes="small" Text="{Binding CarrierWindowHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
                     </Grid>
-                </Border>
+                </StackPanel>
+                <Border Classes="divider" />
+                <StackPanel Spacing="8">
+                    <TextBlock Classes="h3" Text="{Binding CarrierFallbackTitle}" />
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14">
+                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierTcpFallbackLabel" Classes="h4" Text="{Binding CarrierTcpFallbackLabel}" />
+                            <ComboBox ItemsSource="{Binding CarrierTcpFallbackOptions}"
+                                      SelectedItem="{Binding SelectedCarrierTcpFallback, Mode=TwoWay}" IsEnabled="{Binding IsCarrierTcpFallbackEnabled}"
+                                      AutomationProperties.Name="{Binding CarrierTcpFallbackLabel}"
+                                      AutomationProperties.HelpText="{Binding CarrierTcpFallbackHelp}"
+                                      AutomationProperties.LabeledBy="{Binding #CarrierTcpFallbackLabel}"
+                                      AutomationProperties.AutomationId="settings.carrier.CarrierTcpFallbackLabel">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="pres:CarrierOption">
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Classes="small" Text="{Binding CarrierTcpFallbackHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierRawEnableLabel" Classes="h4" Text="{Binding CarrierRawEnableLabel}" />
+                            <ToggleSwitch IsChecked="{Binding IsFastTcpRawConfigured, Mode=TwoWay}"
+                                          OnContent="{Binding CarrierRawOnText}" OffContent="{Binding CarrierRawOffText}"
+                                          AutomationProperties.AutomationId="settings.carrier.rawEnable"
+                                          AutomationProperties.Name="{Binding CarrierRawEnableLabel}"
+                                          AutomationProperties.HelpText="{Binding CarrierRawEnableHelp}"
+                                          AutomationProperties.LabeledBy="{Binding #CarrierRawEnableLabel}" />
+                            <TextBlock Classes="small" Text="{Binding CarrierRawEnableHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                    <Border Classes="noticeWarn" IsVisible="{Binding HasCarrierValidationHint}" Padding="12,9">
+                        <TextBlock Classes="body" Text="{Binding CarrierValidationHint}" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" />
+                    </Border>
+                </StackPanel>
+                <Border Classes="divider" />
+                <StackPanel Spacing="10" IsVisible="{Binding IsFastTcpRawConfigured}">
+                    <TextBlock Classes="h3" Text="{Binding CarrierRawTitle}" />
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierFastTcpModeLabel" Classes="h4" Text="{Binding CarrierFastTcpModeLabel}" />
+                            <ComboBox ItemsSource="{Binding CarrierFastTcpModeOptions}"
+                                      SelectedItem="{Binding SelectedCarrierFastTcpMode, Mode=TwoWay}" IsEnabled="{Binding IsCarrierFastTcpModeEnabled}"
+                                      AutomationProperties.Name="{Binding CarrierFastTcpModeLabel}"
+                                      AutomationProperties.HelpText="{Binding CarrierFastTcpModeHelp}"
+                                      AutomationProperties.LabeledBy="{Binding #CarrierFastTcpModeLabel}"
+                                      AutomationProperties.AutomationId="settings.carrier.CarrierFastTcpModeLabel">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="pres:CarrierOption">
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Classes="small" Text="{Binding CarrierFastTcpModeHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierRawProtocolLabel" Classes="h4" Text="{Binding CarrierRawProtocolLabel}" />
+                            <ComboBox ItemsSource="{Binding CarrierRawProtocolOptions}"
+                                      SelectedItem="{Binding SelectedCarrierRawProtocol, Mode=TwoWay}"
+                                      AutomationProperties.Name="{Binding CarrierRawProtocolLabel}"
+                                      AutomationProperties.HelpText="{Binding CarrierRawProtocolHelp}"
+                                      AutomationProperties.LabeledBy="{Binding #CarrierRawProtocolLabel}"
+                                      AutomationProperties.AutomationId="settings.carrier.CarrierRawProtocolLabel">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="pres:CarrierOption">
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Classes="small" Text="{Binding CarrierRawProtocolHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierCoverBaseUriLabel" Classes="h4" Text="{Binding CarrierCoverBaseUriLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierCoverBaseUri, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierCoverBaseUriLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierCoverBaseUriHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierCoverBaseUriLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.cover" />
+                            <TextBlock Classes="small" Text="{Binding CarrierCoverBaseUriHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierAdmissionLabel" Classes="h4" Text="{Binding CarrierAdmissionLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierAdmissionKeyEnv, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierAdmissionLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierAdmissionHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierAdmissionLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.admissionKeyEnv" />
+                            <TextBlock Classes="small" Text="{Binding CarrierAdmissionHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierLocalAddressLabel" Classes="h4" Text="{Binding CarrierLocalAddressLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierLocalAddress, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierLocalAddressLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierLocalAddressHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierLocalAddressLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.localAddress" />
+                            <TextBlock Classes="small" Text="{Binding CarrierLocalAddressHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierServerAddressLabel" Classes="h4" Text="{Binding CarrierServerAddressLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierServerAddress, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierServerAddressLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierServerAddressHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierServerAddressLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.serverAddress" />
+                            <TextBlock Classes="small" Text="{Binding CarrierServerAddressHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="3" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierServerPortLabel" Classes="h4" Text="{Binding CarrierServerPortLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierServerPort, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierServerPortLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierServerPortHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierServerPortLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.serverPort" />
+                            <TextBlock Classes="small" Text="{Binding CarrierServerPortHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="3" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierBootstrapPathLabel" Classes="h4" Text="{Binding CarrierBootstrapPathLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierBootstrapPath, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierBootstrapPathLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierBootstrapPathHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierBootstrapPathLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.bootstrapPath" />
+                            <TextBlock Classes="small" Text="{Binding CarrierBootstrapPathHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="4" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierLinuxTunLabel" Classes="h4" Text="{Binding CarrierLinuxTunLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierLinuxTunInterface, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierLinuxTunLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierLinuxTunHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierLinuxTunLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.linuxTunInterface" />
+                            <TextBlock Classes="small" Text="{Binding CarrierLinuxTunHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="4" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierWinDivertDllLabel" Classes="h4" Text="{Binding CarrierWinDivertDllLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierWinDivertDllPath, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierWinDivertDllLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierWinDivertDllHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierWinDivertDllLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.winDivertDllPath" />
+                            <TextBlock Classes="small" Text="{Binding CarrierWinDivertDllHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="5" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierWinDivertFilterLabel" Classes="h4" Text="{Binding CarrierWinDivertFilterLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierWinDivertFilter, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierWinDivertFilterLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierWinDivertFilterHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierWinDivertFilterLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.winDivertFilter" />
+                            <TextBlock Classes="small" Text="{Binding CarrierWinDivertFilterHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="5" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierMtuLabel" Classes="h4" Text="{Binding CarrierMtuLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierMtuBytes, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierMtuLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierMtuHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierMtuLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.mtuBytes" />
+                            <TextBlock Classes="small" Text="{Binding CarrierMtuHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="6" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierQueueLabel" Classes="h4" Text="{Binding CarrierQueueLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierQueueCapacity, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierQueueLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierQueueHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierQueueLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.winDivertQueueCapacity" />
+                            <TextBlock Classes="small" Text="{Binding CarrierQueueHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="6" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierBatchLabel" Classes="h4" Text="{Binding CarrierBatchLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierReceiveBatchSize, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierBatchLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierBatchHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierBatchLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.receiveBatchSize" />
+                            <TextBlock Classes="small" Text="{Binding CarrierBatchHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="7" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierPollLabel" Classes="h4" Text="{Binding CarrierPollLabel}" />
+                            <TextBox Classes="field" Text="{Binding CarrierPollMilliseconds, Mode=TwoWay}"
+                                     AutomationProperties.Name="{Binding CarrierPollLabel}"
+                                     AutomationProperties.HelpText="{Binding CarrierPollHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #CarrierPollLabel}"
+                                     AutomationProperties.AutomationId="settings.carrier.raw.pollMilliseconds" />
+                            <TextBlock Classes="small" Text="{Binding CarrierPollHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="8" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="CarrierValidateSupplyLabel" Classes="h4" Text="{Binding CarrierValidateSupplyLabel}" />
+                            <ToggleSwitch IsChecked="{Binding CarrierValidateSupply, Mode=TwoWay}"
+                                          OnContent="{Binding CarrierRawOnText}" OffContent="{Binding CarrierRawOffText}"
+                                          AutomationProperties.AutomationId="settings.carrier.raw.validateOfficialWinDivertSupply"
+                                          AutomationProperties.Name="{Binding CarrierValidateSupplyLabel}"
+                                          AutomationProperties.HelpText="{Binding CarrierValidateSupplyHelp}"
+                                          AutomationProperties.LabeledBy="{Binding #CarrierValidateSupplyLabel}" />
+                            <TextBlock Classes="small" Text="{Binding CarrierValidateSupplyHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="8" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="CarrierTimestampsLabel" Classes="h4" Text="{Binding CarrierTimestampsLabel}" />
+                            <ToggleSwitch IsChecked="{Binding CarrierEnableTcpTimestamps, Mode=TwoWay}"
+                                          OnContent="{Binding CarrierRawOnText}" OffContent="{Binding CarrierRawOffText}"
+                                          AutomationProperties.AutomationId="settings.carrier.raw.enableTcpTimestamps"
+                                          AutomationProperties.Name="{Binding CarrierTimestampsLabel}"
+                                          AutomationProperties.HelpText="{Binding CarrierTimestampsHelp}"
+                                          AutomationProperties.LabeledBy="{Binding #CarrierTimestampsLabel}" />
+                            <TextBlock Classes="small" Text="{Binding CarrierTimestampsHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Classes="small" Text="{Binding CarrierAdmissionNote}" TextWrapping="Wrap" />
+                    <Button Classes="app subtle action" Command="{Binding RemoveFastTcpRawCommand}" HorizontalAlignment="Left">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon iconMuted" Data="{StaticResource IconTrash}" />
+                            <TextBlock Text="{Binding CarrierRemoveRawText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
             </StackPanel>
         </Border>
 
-        <Border Classes="card">
-            <StackPanel Spacing="10">
-                <StackPanel Spacing="3">
-                    <TextBlock Classes="h2" Text="{Binding AccessibilityTitle}" />
+
+       <Border Classes="card">
+           <StackPanel Spacing="10">
+               <StackPanel Spacing="3">
+                   <TextBlock Classes="h2" Text="{Binding AccessibilityTitle}" />
                     <TextBlock Classes="muted" Text="{Binding AccessibilityNote}" TextWrapping="Wrap" />
                 </StackPanel>
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12" Margin="0,2,0,0">
@@ -85,7 +387,7 @@
                     <TextBlock Classes="h2" Text="{Binding OptionsTitle}" />
                     <TextBlock Classes="muted" Text="{Binding OptionsNote}" TextWrapping="Wrap" />
                 </StackPanel>
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" Margin="0,4,0,0">
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto" Margin="0,4,0,0">
                     <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
                         <TextBlock x:Name="TrustRootLabel" Classes="h4" Text="{Binding TrustRootLabel}" />
                         <TextBox Classes="field" Text="{Binding TrustRootPath, Mode=TwoWay}"
@@ -229,16 +531,30 @@
                              AutomationProperties.Name="{Binding RuntimeStateText}" />
                 <TextBlock Classes="small" Text="{Binding MotionPausedText}" IsVisible="{Binding ShowStaticBusyNote}"
                            AutomationProperties.LiveSetting="Polite" />
-                <Border Classes="subcard" Padding="12,9" IsVisible="{Binding HasRuntimeConfigurationText}">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Path Classes="icon iconSuccess" Data="{StaticResource IconCheckCircle}" VerticalAlignment="Center" />
-                        <TextBlock Classes="caption" Text="{Binding RuntimeConfigurationLabel}" VerticalAlignment="Center" />
-                        <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding RuntimeConfigurationText}" VerticalAlignment="Center" />
+               <Border Classes="subcard" Padding="12,9" IsVisible="{Binding HasRuntimeConfigurationText}">
+                   <StackPanel Orientation="Horizontal" Spacing="8">
+                       <Path Classes="icon iconSuccess" Data="{StaticResource IconCheckCircle}" VerticalAlignment="Center" />
+                       <TextBlock Classes="caption" Text="{Binding RuntimeConfigurationLabel}" VerticalAlignment="Center" />
+                       <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding RuntimeConfigurationText}" VerticalAlignment="Center" />
+                   </StackPanel>
+               </Border>
+                <Border Classes="subcard" Padding="12,9" IsVisible="{Binding HasRuntimeCarrierPlan}">
+                    <StackPanel Spacing="5">
+                        <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding RuntimeCarrierLabel}" />
+                        <TextBlock Classes="caption" Text="{Binding RuntimeCarrierPlanText}" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2,0,0">
+                            <TextBlock Classes="caption" Text="{Binding RuntimeCarrierActiveLabel}" />
+                            <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding RuntimeCarrierActiveText}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Classes="caption" Text="{Binding RuntimeCarrierFallbackLabel}" />
+                            <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding RuntimeCarrierFallbackText}" TextWrapping="Wrap" />
+                        </StackPanel>
                     </StackPanel>
                 </Border>
-                <Border Classes="notice" Padding="12,9">
-                    <TextBlock Classes="body" Text="{Binding RuntimeLoadHint}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                </Border>
+               <Border Classes="notice" Padding="12,9">
+                   <TextBlock Classes="body" Text="{Binding RuntimeLoadHint}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+               </Border>
                 <Border Classes="noticeError" IsVisible="{Binding HasRuntimeError}">
                     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
                         <Path Classes="icon iconError" Data="{StaticResource IconWarning}" VerticalAlignment="Top" Margin="0,2,0,0" />

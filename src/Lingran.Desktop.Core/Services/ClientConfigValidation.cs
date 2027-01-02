@@ -1,4 +1,5 @@
 using Lingran.Config;
+using Lingran.Desktop.Runtime;
 
 namespace Lingran.Desktop.Core.Services;
 
@@ -28,6 +29,9 @@ public sealed record ClientConfigSummary(
     long? LanMaxBytesPerSecond,
     IReadOnlyList<ClientPoolSummary> Pools)
 {
+    /// <summary>The configured carrier plan derived from quicStream, with Config defaults and no secret values.</summary>
+    public DesktopRuntimeCarrierPlan Carrier { get; init; } = DesktopRuntimeCarrierPlan.From(null);
+
     /// <summary>Builds a summary from an already validated configuration.</summary>
     public static ClientConfigSummary From(ClientConfig config)
     {
@@ -56,7 +60,10 @@ public sealed record ClientConfigSummary(
             LanMaxConnections: config.LanShare.MaxConnections,
             LanMaxBytesPerSecond: config.LanShare.MaxBytesPerSecond,
             Pools: config.Pools.Select(pool => new ClientPoolSummary(
-                pool.Id, pool.Selector, pool.ManualNodeId, pool.Members.ToArray())).ToArray());
+                pool.Id, pool.Selector, pool.ManualNodeId, pool.Members.ToArray())).ToArray())
+        {
+            Carrier = DesktopRuntimeCarrierPlan.From(config.QuicStream),
+        };
     }
 }
 

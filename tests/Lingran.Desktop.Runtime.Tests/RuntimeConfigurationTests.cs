@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Lingran.Config;
 using Lingran.Desktop.Runtime;
 using Lingran.QuicStreams;
+using Lingran.StreamCore.Security;
 
 namespace Lingran.Desktop.Runtime.Tests;
 
@@ -322,4 +323,195 @@ public sealed class RuntimeConfigurationTests
         Assert.False(loaded.IsValid);
         Assert.Contains(loaded.Diagnostics, diagnostic => diagnostic.Path == "$.quicStream.enableDatagrams");
     }
+
+    [Theory]
+    [InlineData("default", DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback, true, false, false, false)]
+    [InlineData("streamCoreOnly", DesktopRuntimeCarrierMode.StreamCoreOnly, false, false, false, false)]
+    [InlineData("tlsTcp", DesktopRuntimeCarrierMode.TlsTcpOnly, false, false, false, false)]
+    [InlineData("http3", DesktopRuntimeCarrierMode.Http3Exit, false, false, false, false)]
+    [InlineData("rawOnly", DesktopRuntimeCarrierMode.FastTcpRawOnly, false, true, false, false)]
+    [InlineData("threeTier", DesktopRuntimeCarrierMode.ThreeTier, true, false, true, false)]
+    [InlineData("killSwitch", DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback, true, false, false, true)]
+    public void CarrierPlan_FromConfig_MirrorsConfiguredModeAndFallbackFlags(
+        string shape, DesktopRuntimeCarrierMode expectedMode, bool expectedTcpFallback, bool expectedRawOnly,
+        bool expectedThreeTier, bool expectedKillSwitch)
+    {
+        ClientQuicStreamConfig config = shape switch
+        {
+            "default" => new ClientQuicStreamConfig(),
+            "streamCoreOnly" => new ClientQuicStreamConfig { TcpFallback = false },
+            "tlsTcp" => new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcpV1 },
+            "http3" => new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look },
+            "rawOnly" => new ClientQuicStreamConfig { TcpFallback = false, FastTcpRaw = RawConfig() },
+            "threeTier" => new ClientQuicStreamConfig { TcpFallback = true, FastTcpFallback = true, FastTcpRaw = RawConfig() },
+            "killSwitch" => new ClientQuicStreamConfig { TcpFallback = true, FastTcpFallback = false, FastTcpRaw = RawConfig() },
+            _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+        };
+
+        DesktopRuntimeCarrierPlan plan = DesktopRuntimeCarrierPlan.From(config);
+
+        Assert.Equal(expectedMode, plan.Mode);
+        Assert.Equal(expectedTcpFallback, plan.TcpFallbackEnabled);
+        Assert.Equal(expectedRawOnly, plan.FastTcpRawOnlyEnabled);
+        Assert.Equal(expectedThreeTier, plan.FastTcpFallbackEnabled);
+        Assert.Equal(expectedKillSwitch, plan.FastTcpRawKillSwitch);
+        if (shape is "rawOnly" or "threeTier" or "killSwitch")
+        {
+            Assert.True(plan.FastTcpRawConfigured);
+            Assert.Equal("LINGRAN_TEST_FASTTCP_ADMISSION", plan.AdmissionKeyEnvironment);
+            Assert.Equal(9443, plan.FastTcpRawServerPort);
+            Assert.Equal(FastTcpRawProtocolProfile.LossyWan, plan.FastTcpRawProtocolProfile);
+        }
+        else
+        {
+            Assert.False(plan.FastTcpRawConfigured);
+            Assert.Null(plan.AdmissionKeyEnvironment);
+        }
+    }
+
+    [Theory]
+    [InlineData("rawOnly", DesktopRuntimeCarrierMode.FastTcpRawOnly, false, true, false)]
+    [InlineData("threeTier", DesktopRuntimeCarrierMode.ThreeTier, true, false, true)]
+    [InlineData("killSwitch", DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback, true, false, false)]
+    public async Task LoadAsync_RawFastTcpTriState_PublishesCarrierPlanWithMatchingMode(
+        string shape, DesktopRuntimeCarrierMode expectedMode, bool expectedTcpFallback, bool expectedRawOnly, bool expectedThreeTier)
+    {
+        JsonObject document = RawFastTcpDocument(shape);
+        await using var runtime = new DesktopClientRuntime();
+
+        DesktopRuntimeOperationResult result = await runtime.LoadAsync(document.ToJsonString(), RuntimeTestData.ExplicitSecrets());
+
+        Assert.True(result.Succeeded, result.ToString());
+        DesktopRuntimeCarrierPlan plan = Assert.IsType<DesktopRuntimeCarrierPlan>(runtime.Snapshot.Configuration?.Carrier);
+        Assert.Equal(expectedMode, plan.Mode);
+        Assert.Equal(expectedTcpFallback, plan.TcpFallbackEnabled);
+        Assert.Equal(expectedRawOnly, plan.FastTcpRawOnlyEnabled);
+        Assert.Equal(expectedThreeTier, plan.FastTcpFallbackEnabled);
+        Assert.Equal(shape == "killSwitch", plan.FastTcpRawKillSwitch);
+        Assert.Equal(FastTcpRawProtocolProfile.LossyWan, plan.FastTcpRawProtocolProfile);
+        Assert.Equal(9443, plan.FastTcpRawServerPort);
+        Assert.Equal("LINGRAN_TEST_FASTTCP_ADMISSION", plan.AdmissionKeyEnvironment);
+    }
+
+    [Fact]
+    public async Task LoadAsync_DefaultCarrierPlan_StaysStreamCoreWithT1Fallback()
+    {
+        await using var runtime = new DesktopClientRuntime();
+
+        DesktopRuntimeOperationResult result = await runtime.LoadAsync(RuntimeTestData.SingleNode().ToJsonString(), RuntimeTestData.ExplicitSecrets());
+
+        Assert.True(result.Succeeded, result.ToString());
+        DesktopRuntimeCarrierPlan plan = Assert.IsType<DesktopRuntimeCarrierPlan>(runtime.Snapshot.Configuration?.Carrier);
+        Assert.Equal(DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback, plan.Mode);
+        Assert.Equal(QuicStreamProfile.StreamCoreV1, plan.Profile);
+        Assert.Equal(QuicStreamTlsBackend.Auto, plan.TlsBackend);
+        Assert.Null(plan.TcpFallback);
+        Assert.True(plan.TcpFallbackEnabled);
+        Assert.False(plan.FastTcpRawConfigured);
+        Assert.Equal(ConfigDefaults.TlsTcpFlowWindowBytes, plan.TlsTcpFlowWindowBytes);
+        Assert.Null(plan.FastTcpFallback);
+        Assert.False(plan.FastTcpFallbackEnabled);
+        Assert.False(plan.FastTcpRawOnlyEnabled);
+    }
+
+    [Fact]
+    public async Task LoadAsync_ThreeTierPlan_NeverPublishesAdmissionKeyValue()
+    {
+        const string admissionEnv = "LINGRAN_TEST_FASTTCP_ADMISSION";
+        const string admissionCanary = "synthetic-fasttcp-admission-canary-value";
+        JsonObject document = RawFastTcpDocument("threeTier");
+        var environment = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [RuntimeTestData.SecretName] = RuntimeTestData.SecretCanary,
+            [admissionEnv] = admissionCanary,
+        };
+        var options = RuntimeTestData.ExplicitSecrets() with { SecretEnvironment = environment };
+        await using var runtime = new DesktopClientRuntime();
+
+        DesktopRuntimeOperationResult result = await runtime.LoadAsync(document.ToJsonString(), options);
+
+        Assert.True(result.Succeeded, result.ToString());
+        DesktopRuntimeCarrierPlan plan = Assert.IsType<DesktopRuntimeCarrierPlan>(runtime.Snapshot.Configuration?.Carrier);
+        Assert.Equal(DesktopRuntimeCarrierMode.ThreeTier, plan.Mode);
+        Assert.Equal(admissionEnv, plan.AdmissionKeyEnvironment);
+        string serialized = JsonSerializer.Serialize(runtime.Snapshot);
+        Assert.Contains(admissionEnv, serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain(admissionCanary, serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain(admissionCanary, runtime.Snapshot.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(admissionCanary, result.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Capabilities_AdvertiseFastTcpRawAndThreeTierAsExplicitOptIn()
+    {
+        DesktopRuntimeFeature raw = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "transport.fasttcp-raw");
+        DesktopRuntimeFeature threeTier = Assert.Single(DesktopRuntimeCapabilities.All, feature => feature.Id == "transport.three-tier-fallback");
+        Assert.True(raw.Available);
+        Assert.True(threeTier.Available);
+        Assert.Contains("opt-in", raw.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Never a default", raw.Detail, StringComparison.Ordinal);
+        Assert.Contains("explicit opt-in", threeTier.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("default stays StreamCoreV1", threeTier.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(DesktopRuntimeCapabilities.All, feature => feature.Id is "entry.socks5-udp-associate" or "system-proxy" or "tun" or "fake-ip" or "lan-share" && feature.Available);
+    }
+
+    [Theory]
+    [InlineData(QuicStreamTlsBackend.Auto, StreamCoreTlsBackend.Auto)]
+    [InlineData(QuicStreamTlsBackend.Platform, StreamCoreTlsBackend.Platform)]
+    [InlineData(QuicStreamTlsBackend.Portable, StreamCoreTlsBackend.Portable)]
+    public void CompositionTlsBackendMapping_MatchesConfiguredBackend(QuicStreamTlsBackend configured, StreamCoreTlsBackend expected)
+    {
+        Assert.Equal(expected, DesktopRuntimeComposition.MapTlsBackend(configured));
+    }
+
+    private static ClientFastTcpRawConfig RawConfig() => new()
+    {
+        CoverBaseUri = new Uri("https://cover.example.com"),
+        LocalAddress = "127.0.0.1",
+        ServerAddress = "127.0.0.1",
+        ServerPort = 9443,
+        LinuxTunInterface = "tun0",
+        AdmissionKeyEnv = "LINGRAN_TEST_FASTTCP_ADMISSION",
+        ProtocolProfile = FastTcpRawProtocolProfile.LossyWan,
+    };
+
+    private static JsonObject RawFastTcpDocument(string shape)
+    {
+        var quic = new JsonObject
+        {
+            ["profile"] = "streamCoreV1",
+            ["tlsBackend"] = "portable",
+            ["fastTcpRaw"] = new JsonObject
+            {
+                ["coverBaseUri"] = "https://cover.example.com",
+                ["localAddress"] = "127.0.0.1",
+                ["serverAddress"] = "127.0.0.1",
+                ["serverPort"] = 9443,
+                ["linuxTunInterface"] = "tun0",
+                ["admissionKeyEnv"] = "LINGRAN_TEST_FASTTCP_ADMISSION",
+                ["protocolProfile"] = "lossyWan",
+            },
+        };
+        switch (shape)
+        {
+            case "rawOnly":
+                quic["tcpFallback"] = false;
+                break;
+            case "threeTier":
+                quic["tcpFallback"] = true;
+                quic["fastTcpFallback"] = true;
+                break;
+            case "killSwitch":
+                quic["tcpFallback"] = true;
+                quic["fastTcpFallback"] = false;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(shape));
+        }
+
+        JsonObject document = RuntimeTestData.SingleNode();
+        document["quicStream"] = quic;
+        return document;
+    }
+
 }
