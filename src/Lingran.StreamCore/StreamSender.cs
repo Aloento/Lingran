@@ -51,8 +51,10 @@ internal sealed class StreamSender
         public long LastSendTimeUs;
         public long LastExtraRepairAtUs;
         public ulong HarqInFlightMask;
+        public ulong HarqUnsentMask;
         public long LastHarqRepairAtUs;
         public uint LastExtraParitySeq;
+        public uint LastHarqRepairSeq;
         public OwnFecBlock? Block;
     }
 
@@ -305,6 +307,14 @@ internal sealed class StreamSender
                     _extraRepairRowsSent++;
                     repairSlot.LastExtraParitySeq = seq;
                 }
+                if (item.IsData)
+                {
+                    // The repair is marked in flight when queued; record its sequence and clear the unsent bit once
+                    // it is written, so a report watermark can prove a sent repair lost without mistaking queued work
+                    // for an outstanding transmission.
+                    repairSlot.HarqUnsentMask &= ~(1UL << item.Row);
+                    repairSlot.LastHarqRepairSeq = seq;
+                }
                 output.Add(new OutgoingPacket
                 {
                     Kind = item.IsData ? StreamCorePacketKind.RepairData : StreamCorePacketKind.Parity,
@@ -524,8 +534,10 @@ internal sealed class StreamSender
         slot.LastSendTimeUs = nowUs;
         slot.LastExtraRepairAtUs = 0;
         slot.HarqInFlightMask = 0;
+        slot.HarqUnsentMask = 0;
         slot.LastHarqRepairAtUs = 0;
         slot.LastExtraParitySeq = 0;
+        slot.LastHarqRepairSeq = 0;
         _lastSealedDataCount = (byte)dataCount;
         _lastSealedValidAppBytes = (uint)_pendingBytes;
         _nextBlockId++;
@@ -879,6 +891,15 @@ internal sealed class StreamSender
                 ulong missing = gap ? validData : ((~entry.DataMask) & validData);
                 if (missing == 0) continue;
                 slot.HarqInFlightMask &= missing;
+                if (!UseLegacyLowRttHighLossRepairPacing && _adaptiveLossEwma >= _cfg.AdaptiveMidLossBelow
+                    && slot.LastHarqRepairSeq != 0 && report.LargestPacketSeq >= slot.LastHarqRepairSeq)
+                {
+                    // The cumulative watermark now covers every RepairData packet the sender has written for this
+                    // block. Keep only repairs still waiting in the sender queue: a missing symbol covered by the
+                    // watermark was sent and lost, so retry it in this report instead of waiting a full
+                    // 1.25*SRTT+margin timeout. This mirrors the extra-parity watermark rule on high-RTT paths.
+                    slot.HarqInFlightMask &= slot.HarqUnsentMask;
+                }
                 int missingCount = BitOperations.PopCount(missing);
                 int receivedParityCount = gap ? 0 : BitOperations.PopCount(entry.ParityMask);
                 bool highLossHarq = _adaptiveLossEwma >= _cfg.AdaptiveMidLossBelow;
@@ -895,8 +916,10 @@ internal sealed class StreamSender
                 ulong harqCandidates = missing & ~slot.HarqInFlightMask;
                 if (harqCandidates == 0 && slot.HarqInFlightMask != 0 && nowUs - slot.LastHarqRepairAtUs >= repairIntervalUs)
                 {
-                    slot.HarqInFlightMask = 0;
-                    harqCandidates = missing;
+                    // Retain bits for repair packets queued but not yet written; clearing those would enqueue the
+                    // same symbol twice under pacing or repair-queue pressure.
+                    slot.HarqInFlightMask = slot.HarqUnsentMask;
+                    harqCandidates = missing & ~slot.HarqInFlightMask;
                 }
                 if (harqCandidates == 0)
                 {
@@ -922,6 +945,7 @@ internal sealed class StreamSender
                         break;
                     }
                     slot.HarqInFlightMask |= 1UL << row;
+                    slot.HarqUnsentMask |= 1UL << row;
                     slot.LastHarqRepairAtUs = nowUs;
                     repairs++;
                     harqCandidates &= harqCandidates - 1;
