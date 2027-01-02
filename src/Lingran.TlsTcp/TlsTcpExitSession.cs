@@ -63,6 +63,9 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
     public ClientCarrierKind CarrierKind => ClientCarrierKind.TlsTcp;
     public ClientRuntimeState State => (ClientRuntimeState)Volatile.Read(ref _state);
 
+    /// <summary>Test-only explicit carrier count; production paths read the bounded environment tuning.</summary>
+    internal int? CarrierCountOverride { get; init; }
+
     /// <summary>Establishes the TCP, TLS 1.3 and TS1Q-admitted session. A single session carries all flows.</summary>
     public async ValueTask StartAsync(CancellationToken cancellationToken = default)
     {
@@ -209,7 +212,9 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
             TrustRoots = _trustRoots,
             TimeProvider = _options.TimeProvider,
         };
-        int count = TlsTcpCarrierTuning.Carriers();
+        int count = CarrierCountOverride ?? TlsTcpCarrierTuning.Carriers();
+        if (count < TlsTcpCarrierTuning.MinCarriers || count > TlsTcpCarrierTuning.MaxCarriers)
+            throw new ArgumentOutOfRangeException(nameof(CarrierCountOverride));
         Console.Error.WriteLine("t1-carrier-tuning: carriers=" + count.ToString(CultureInfo.InvariantCulture));
         byte[] bundleId = RandomNumberGenerator.GetBytes(16);
         var established = new List<(Stream Tls, Action? Release)>(count);

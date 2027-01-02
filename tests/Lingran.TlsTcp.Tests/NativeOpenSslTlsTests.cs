@@ -146,4 +146,40 @@ public sealed class NativeOpenSslTlsTests
             await session.CloseAsync();
         }
     }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public async Task Native_openssl_multicarrier_session_starts_and_echoes_without_blocking_admission(int carriers)
+    {
+        if (!Enabled()) return;
+        using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
+        ITlsTcpStreamFactory factory = NativeOpenSslTcpStreamFactory.Instance;
+        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, factory, flowWindow: 32 * 1024);
+        var session = new TlsTcpExitSession(T1TestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
+            Ts1Credential.FromToken(T1TestData.NodeId, server.Token), T1TestData.ClientOptions(cert, factory, flowWindow: 32 * 1024))
+        {
+            CarrierCountOverride = carriers,
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            await session.StartAsync(timeout.Token);
+            Assert.Equal(ClientRuntimeState.Connected, session.State);
+            await using IEntryTcpFlow flow = await session.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), timeout.Token);
+            byte[] payload = T1TestData.Payload(300_123 + carriers * 17, (byte)(0x30 + carriers));
+            Task write = Task.Run(async () =>
+            {
+                await T1TestData.WriteAllFlowAsync(flow, payload, timeout.Token);
+                await flow.CompleteWritesAsync(timeout.Token);
+            }, timeout.Token);
+            byte[] echoed = await T1TestData.ReadToEndFlowAsync(flow, timeout.Token);
+            await write;
+            Assert.Equal(payload, echoed);
+        }
+        finally
+        {
+            await session.CloseAsync();
+        }
+    }
 }

@@ -198,8 +198,21 @@ internal sealed class TlsTcpStripedStream : Stream
         var loops = new List<Task>(_carriers.Length * 2);
         foreach (Carrier carrier in _carriers)
         {
-            loops.Add(RunWriterAsync(carrier, _cts.Token));
-            loops.Add(RunReaderAsync(carrier, _cts.Token));
+            // These are long-lived per-carrier pumps. Start each on its own dedicated thread: the native
+            // OpenSSL backend performs blocking SSL_read/SSL_write on the pump loop, so starting the reader
+            // inline here would block the constructor in the first ReadAsync (before TS1Q admission could run)
+            // and could also starve the shared thread pool for multi-carrier sessions. This is one long-running
+            // task per pump for the stream lifetime, not a per-I/O thread-pool work item.
+            loops.Add(Task.Factory.StartNew(static state =>
+            {
+                var (owner, carrier, writer) = ((TlsTcpStripedStream Owner, Carrier Carrier, bool Writer))state!;
+                return writer ? owner.RunWriterAsync(carrier, owner._cts.Token) : owner.RunReaderAsync(carrier, owner._cts.Token);
+            }, (this, carrier, true), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap());
+            loops.Add(Task.Factory.StartNew(static state =>
+            {
+                var (owner, carrier, writer) = ((TlsTcpStripedStream Owner, Carrier Carrier, bool Writer))state!;
+                return writer ? owner.RunWriterAsync(carrier, owner._cts.Token) : owner.RunReaderAsync(carrier, owner._cts.Token);
+            }, (this, carrier, false), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap());
         }
         _loops = loops.ToArray();
     }

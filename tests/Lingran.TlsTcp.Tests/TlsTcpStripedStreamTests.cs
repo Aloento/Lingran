@@ -126,4 +126,35 @@ public sealed class TlsTcpStripedStreamTests
         Assert.Equal(1, legacyCount);
         Assert.Equal(TlsTcpBundleProtocol.LegacyStripedVersion, legacyVersion);
     }
+
+    [Fact]
+    public void Striped_stream_constructor_does_not_block_on_synchronous_carrier_reads()
+    {
+        using var gate = new ManualResetEventSlim(false);
+        using var carrier = new SynchronouslyBlockingReadStream(gate);
+        var striped = new TlsTcpStripedStream([(carrier, (Action?)null)]);
+        gate.Set();
+        striped.Dispose();
+    }
+
+    private sealed class SynchronouslyBlockingReadStream(ManualResetEventSlim gate) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanWrite => true;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) { gate.Wait(); return 0; }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            // Mirrors the native OpenSSL stream: the blocking SSL_read runs inline before the ValueTask is returned.
+            gate.Wait(cancellationToken);
+            return ValueTask.FromResult(0);
+        }
+        public override void Write(byte[] buffer, int offset, int count) { }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
 }
