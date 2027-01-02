@@ -215,7 +215,7 @@ class ConvergedCarrierPackagingTests(unittest.TestCase):
                 self.assertNotIn(field, text, f"{item['source']} still carries removed field {field}")
             quic = document.get("quicStream")
             if quic is not None:
-                self.assertIn(quic.get("profile", "streamCore"), ("streamCore", "tlsTcp", "http3Exit"), item["source"])
+                self.assertIn(quic.get("profile", "streamCore"), ("streamCore", "tlsTcp"), item["source"])
                 self.assertNotIn(quic.get("profile"), ("legacyV0", "thinQuic", "luc", "quicFec", "quicUdpFec"), item["source"])
 
     def test_smoke_and_release_index_use_current_carrier_names(self) -> None:

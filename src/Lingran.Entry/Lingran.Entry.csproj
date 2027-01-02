@@ -7,6 +7,5 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.Entry.Tests" />
-    <InternalsVisibleTo Include="Lingran.QuicStreams" />
   </ItemGroup>
 </Project>

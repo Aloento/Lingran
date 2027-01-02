@@ -126,7 +126,7 @@ internal sealed class TestDatagramExit : IClientHostDirectTcpExit, IClientHostDi
 {
     private int _state = (int)ClientRuntimeState.Idle;
     public string NodeId => ClientHostTestData.NodeId;
-    public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
+    public ClientCarrierKind CarrierKind => ClientCarrierKind.StreamCore;
     public ClientRuntimeState State { get => (ClientRuntimeState)Volatile.Read(ref _state); set => Volatile.Write(ref _state, (int)value); }
     public bool IsUdpEnabled { get; set; } = true;
     public bool IsIcmpEnabled { get; set; } = true;
