@@ -266,8 +266,8 @@ public sealed class FluentExperienceBindingTests
         XElement[] optionTemplates = settings.Descendants()
             .Where(element => element.Name.LocalName == "DataTemplate" && (string?)element.Attribute(Xaml + "DataType") == "pres:CarrierOption")
             .ToArray();
-        // The TUN mode selector also uses the shared CarrierOption template.
-        Assert.Equal(combos.Length + 1, optionTemplates.Length);
+        // The TUN mode, DNS mode and DNS default-pool selectors also use the shared CarrierOption template.
+        Assert.Equal(combos.Length + 3, optionTemplates.Length);
         Assert.All(optionTemplates, template =>
             Assert.Contains(template.Descendants(), element => element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding Label}"));
 

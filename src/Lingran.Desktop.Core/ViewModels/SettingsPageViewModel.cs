@@ -71,6 +71,11 @@ public sealed class SettingsPageViewModel : PageViewModel
     private TunDocumentError _tunError = TunDocumentError.Empty;
     private IReadOnlyList<CarrierOption> _tunModeOptions = Array.Empty<CarrierOption>();
     private string _tunRoutesText = string.Empty;
+    private DnsDocumentState? _dnsState;
+    private DnsDocumentError _dnsError = DnsDocumentError.Empty;
+    private IReadOnlyList<CarrierOption> _dnsModeOptions = Array.Empty<CarrierOption>();
+    private IReadOnlyList<CarrierOption> _dnsDefaultPoolOptions = Array.Empty<CarrierOption>();
+    private string _dnsFakeIpPrefixesText = string.Empty;
 
     /// <summary>Creates the settings page.</summary>
     public SettingsPageViewModel(
@@ -101,6 +106,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         ClearCommand = new RelayCommand(Clear);
         RemoveFastTcpRawCommand = new RelayCommand(() => IsFastTcpRawConfigured = false);
         ApplyTunRoutesCommand = new RelayCommand(ApplyTunRoutes);
+        ApplyDnsFakeIpPrefixesCommand = new RelayCommand(ApplyDnsFakeIpPrefixes);
         LoadIntoRuntimeCommand = new AsyncRelayCommand(LoadIntoRuntimeAsync, () => CanLoadIntoRuntime);
         ImportFromFileCommand = new AsyncRelayCommand(() => ImportFromFileAsync());
         ImportFromClipboardCommand = new AsyncRelayCommand(() => ImportFromClipboardAsync());
@@ -110,6 +116,8 @@ public sealed class SettingsPageViewModel : PageViewModel
         RefreshCarrierEditor();
         RebuildTunOptions();
         RefreshTunEditor();
+        RebuildDnsOptions();
+        RefreshDnsEditor();
         if (_runtime is not null)
         {
             _runtime.PropertyChanged += (_, _) => OnRuntimeStateChanged();
@@ -142,6 +150,9 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Applies the edited split routes to the tun section of the JSON document.</summary>
     public RelayCommand ApplyTunRoutesCommand { get; }
+
+    /// <summary>Writes the Fake-IP prefix draft into the dns.fakeIp section.</summary>
+    public RelayCommand ApplyDnsFakeIpPrefixesCommand { get; }
 
     /// <summary>Whether this view is connected to a shared runtime session.</summary>
     public bool HasRuntime => _runtime is not null;
@@ -979,6 +990,384 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Whether the runtime currently reports TUN as active.</summary>
     public bool IsTunRuntimeActive => _runtime?.Snapshot.Tun is { Active: true };
 
+    /// <summary>Label for the LAN/private-range bypass switch.</summary>
+    public string TunBypassLanLabel => Text["settings.tun.bypassLan.label"];
+
+    /// <summary>Help text for the LAN bypass switch, including the ranges it excludes.</summary>
+    public string TunBypassLanHelp => Text["settings.tun.bypassLan.help"];
+
+    /// <summary>Whether the LAN bypass switch applies for the current TUN mode.</summary>
+    public bool IsTunBypassLanEnabled => _tunState is { Mode: TunMode.Split or TunMode.Full };
+
+    /// <summary>Whether private/LAN destinations bypass TUN capture; defaults to true when omitted.</summary>
+    public bool TunBypassLan
+    {
+        get => _tunState?.BypassLan ?? TunFeatureContract.DefaultBypassLan;
+        set
+        {
+            if (_tunState is not { } state || state.Mode == TunMode.Disabled || state.BypassLan == value)
+            {
+                return;
+            }
+            ApplyTunEdit(tun => tun[TunFeatureContract.BypassLanField] = value);
+        }
+    }
+
+    /// <summary>Label for the TUN interface MTU field.</summary>
+    public string TunMtuLabel => Text["settings.tun.mtu.label"];
+
+    /// <summary>Help text for the TUN interface MTU field.</summary>
+    public string TunMtuHelp => Text["settings.tun.mtu.help"];
+
+    /// <summary>Whether the MTU field applies for the current TUN mode.</summary>
+    public bool IsTunMtuEnabled => _tunState is { Mode: TunMode.Split or TunMode.Full };
+
+    /// <summary>Interface MTU shown by the numeric field; out-of-range values are rejected before they reach the document.</summary>
+    public decimal? TunMtuValue
+    {
+        get => _tunState?.Mtu ?? TunFeatureContract.DefaultMtu;
+        set
+        {
+            if (_tunState is not { } state || state.Mode == TunMode.Disabled || value is null)
+            {
+                OnPropertyChanged(nameof(TunMtuValue));
+                return;
+            }
+            int mtu = (int)decimal.Round(value.Value, MidpointRounding.AwayFromZero);
+            if (!TunFeatureContract.IsValidMtu(mtu) || mtu == state.Mtu)
+            {
+                OnPropertyChanged(nameof(TunMtuValue));
+                return;
+            }
+            ApplyTunEdit(tun => tun[TunFeatureContract.MtuField] = mtu);
+        }
+    }
+
+    /// <summary>Capture route summary for the next connection from the edited document.</summary>
+    public string TunRouteSummaryText
+    {
+        get
+        {
+            if (_tunState is not { } state || state.Mode == TunMode.Disabled)
+            {
+                return Text["settings.tun.routes.summary.disabled"];
+            }
+            if (state.Mode == TunMode.Full)
+            {
+                string routes = state.IncludeIpv6 ? "0.0.0.0/0, ::/0" : "0.0.0.0/0";
+                return Text.Format("settings.tun.routes.summary.full", routes);
+            }
+            return state.Routes.Count == 0
+                ? Text["settings.tun.routes.summary.splitEmpty"]
+                : Text.Format("settings.tun.routes.summary.split", string.Join(", ", state.Routes));
+        }
+    }
+
+    /// <summary>Whether the next connection keeps LAN/private destinations out of TUN capture.</summary>
+    public bool IsTunBypassEffective => (_tunState?.Mode ?? TunMode.Disabled) is TunMode.Split or TunMode.Full
+        && (_tunState?.BypassLan ?? TunFeatureContract.DefaultBypassLan);
+
+    /// <summary>Plain-language LAN bypass summary for the capture plan preview.</summary>
+    public string TunBypassSummaryText
+    {
+        get
+        {
+            if (_tunState is not { } state || state.Mode == TunMode.Disabled)
+            {
+                return Text["settings.tun.bypass.summary.disabled"];
+            }
+            return state.BypassLan
+                ? Text["settings.tun.bypass.summary.on"]
+                : Text["settings.tun.bypass.summary.off"];
+        }
+    }
+
+    /// <summary>Platform privilege and device requirements for TUN capture.</summary>
+    public string TunPlatformHint => Text["settings.tun.platform.hint"];
+
+    /// <summary>Heading of the TUN capture plan preview.</summary>
+    public string TunPlanTitle => Text["settings.tun.plan.title"];
+
+    /// <summary>Heading of the DNS resolver card.</summary>
+    public string DnsTitle => Text["settings.dns.title"];
+
+    /// <summary>Explains that structured DNS edits change only dns inside the editor document.</summary>
+    public string DnsNote => Text["settings.dns.note"];
+
+    /// <summary>Boundary text covering system/custom DNS, Fake-IP, TUN interaction and fail-closed validation.</summary>
+    public string DnsBoundary => Text["settings.dns.boundary"];
+
+    /// <summary>Whether the document can be projected into the structured DNS editor.</summary>
+    public bool HasDnsEditor => _dnsState is not null;
+
+    /// <summary>Whether the DNS editor-unavailable notice is shown.</summary>
+    public bool ShowDnsEditorUnavailable => !HasDnsEditor;
+
+    /// <summary>Explains why the structured DNS editor is unavailable.</summary>
+    public string DnsEditorUnavailableText => _dnsError switch
+    {
+        DnsDocumentError.Empty => Text["settings.dns.unavailable.empty"],
+        DnsDocumentError.InvalidJson => Text["settings.dns.unavailable.json"],
+        _ => Text["settings.dns.unavailable.shape"],
+    };
+
+    /// <summary>Label for the DNS mode selector.</summary>
+    public string DnsModeLabel => Text["settings.dns.mode.label"];
+
+    /// <summary>Help text for the DNS mode selector.</summary>
+    public string DnsModeHelp => Text["settings.dns.mode.help"];
+
+    /// <summary>Localized DNS mode choices.</summary>
+    public IReadOnlyList<CarrierOption> DnsModeOptions => _dnsModeOptions;
+
+    /// <summary>Currently selected DNS mode option.</summary>
+    public CarrierOption? SelectedDnsMode
+    {
+        get => FindOption(_dnsModeOptions, _dnsState is { } state ? DnsModeKey(state.Mode) : null);
+        set
+        {
+            if (_dnsState is not { } state || value is null || DnsModeKey(state.Mode) == value.Key)
+            {
+                return;
+            }
+            ChangeDnsMode(value.Key);
+        }
+    }
+
+    /// <summary>Whether custom DNS pools, default pool and Fake-IP settings apply.</summary>
+    public bool IsDnsCustomMode => _dnsState is { Mode: DnsMode.Custom };
+
+    /// <summary>Label for the default DNS pool selector.</summary>
+    public string DnsDefaultPoolLabel => Text["settings.dns.defaultPool.label"];
+
+    /// <summary>Help text for the default DNS pool selector.</summary>
+    public string DnsDefaultPoolHelp => Text["settings.dns.defaultPool.help"];
+
+    /// <summary>Default-pool choices; the first entry clears the selection.</summary>
+    public IReadOnlyList<CarrierOption> DnsDefaultPoolOptions => _dnsDefaultPoolOptions;
+
+    /// <summary>Currently selected default DNS pool, or the unset entry.</summary>
+    public CarrierOption? SelectedDnsDefaultPool
+    {
+        get => _dnsDefaultPoolOptions.FirstOrDefault(option => option.Key == (_dnsState?.DefaultPool ?? string.Empty));
+        set
+        {
+            if (_dnsState is not { Mode: DnsMode.Custom } state || value is null
+                || string.Equals(state.DefaultPool ?? string.Empty, value.Key, StringComparison.Ordinal))
+            {
+                return;
+            }
+            ApplyDnsEdit(dns =>
+            {
+                if (value.Key.Length == 0)
+                {
+                    dns.Remove("defaultPool");
+                }
+                else
+                {
+                    dns["defaultPool"] = value.Key;
+                }
+            });
+        }
+    }
+
+    /// <summary>Heading for configured DNS pools.</summary>
+    public string DnsPoolsTitle => Text["settings.dns.pools.title"];
+
+    /// <summary>Whether the document contains any DNS pools.</summary>
+    public bool HasDnsPools => _dnsState is { Pools.Count: > 0 };
+
+    /// <summary>Whether custom mode has no pool yet.</summary>
+    public bool ShowDnsPoolsEmpty => _dnsState is { Mode: DnsMode.Custom, Pools.Count: 0 };
+
+    /// <summary>Actionable guidance when custom mode has no pool.</summary>
+    public string DnsPoolsEmptyText => Text["settings.dns.pools.empty"];
+
+    /// <summary>Whether custom mode is still missing a valid default pool reference.</summary>
+    public bool ShowDnsDefaultPoolMissing => _dnsState is { Mode: DnsMode.Custom } state
+        && (state.Pools.Count == 0 || string.IsNullOrEmpty(state.DefaultPool)
+            || !state.Pools.Any(pool => string.Equals(pool.Id, state.DefaultPool, StringComparison.Ordinal)));
+
+    /// <summary>Actionable guidance for the missing default pool.</summary>
+    public string DnsDefaultPoolMissingText => Text["settings.dns.defaultPool.missing"];
+
+    /// <summary>Rows describing each DNS pool and its upstreams.</summary>
+    public IReadOnlyList<DnsPoolRowViewModel> DnsPools => _dnsState is { } state
+        ? state.Pools.Select(pool => new DnsPoolRowViewModel(
+            pool.Id,
+            FormatDnsUpstreams(pool.Upstreams),
+            string.Equals(pool.Id, state.DefaultPool, StringComparison.Ordinal) ? Text["settings.dns.pool.default"] : string.Empty)).ToArray()
+        : Array.Empty<DnsPoolRowViewModel>();
+
+    /// <summary>Label for the Fake-IP switch.</summary>
+    public string DnsFakeIpLabel => Text["settings.dns.fakeIp.label"];
+
+    /// <summary>Help text for the Fake-IP switch.</summary>
+    public string DnsFakeIpHelp => Text["settings.dns.fakeIp.help"];
+
+    /// <summary>Whether Fake-IP applies in the current DNS mode.</summary>
+    public bool IsDnsFakeIpEditable => _dnsState is { Mode: DnsMode.Custom };
+
+    /// <summary>Whether Fake-IP synthesis is enabled in the edited dns section.</summary>
+    public bool DnsFakeIpEnabled
+    {
+        get => _dnsState is { Mode: DnsMode.Custom, FakeIpEnabled: true };
+        set
+        {
+            if (_dnsState is not { Mode: DnsMode.Custom } state || state.FakeIpEnabled == value)
+            {
+                return;
+            }
+            ApplyDnsEdit(dns =>
+            {
+                JsonObject fakeIp = dns["fakeIp"] as JsonObject ?? new JsonObject();
+                fakeIp["enabled"] = value;
+                if (value)
+                {
+                    if (fakeIp["prefixes"] is not JsonArray)
+                    {
+                        fakeIp["prefixes"] = new JsonArray();
+                    }
+                }
+                else
+                {
+                    fakeIp.Remove("prefixes");
+                }
+                dns["fakeIp"] = fakeIp;
+            });
+        }
+    }
+
+    /// <summary>Help text for the Fake-IP prefixes field.</summary>
+    public string DnsFakeIpPrefixesLabel => Text["settings.dns.fakeIp.prefixes.label"];
+
+    /// <summary>Help text for the Fake-IP prefixes field.</summary>
+    public string DnsFakeIpPrefixesHelp => Text["settings.dns.fakeIp.prefixes.help"];
+
+    /// <summary>Label for the apply-prefixes action.</summary>
+    public string DnsApplyFakeIpPrefixesText => Text["settings.dns.fakeIp.prefixes.apply"];
+
+    /// <summary>Whether the Fake-IP prefix draft can be applied.</summary>
+    public bool IsDnsFakeIpPrefixesEnabled => _dnsState is { Mode: DnsMode.Custom, FakeIpEnabled: true };
+
+    /// <summary>Editable Fake-IP prefix draft, one CIDR prefix per line or comma-separated.</summary>
+    public string DnsFakeIpPrefixesText
+    {
+        get => _dnsFakeIpPrefixesText;
+        set
+        {
+            if (SetProperty(ref _dnsFakeIpPrefixesText, value ?? string.Empty))
+            {
+                ApplyDnsFakeIpPrefixesCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    /// <summary>Whether Fake-IP is enabled without any configured prefix.</summary>
+    public bool ShowDnsFakeIpPrefixesError => _dnsState is { Mode: DnsMode.Custom, FakeIpEnabled: true, FakeIpPrefixes.Count: 0 };
+
+    /// <summary>Actionable guidance when Fake-IP has no prefix.</summary>
+    public string DnsFakeIpPrefixesErrorText => Text["settings.dns.fakeIp.prefixes.required"];
+
+    /// <summary>Compact summary of the configured DNS plan for the next connection.</summary>
+    public string DnsPlanSummaryText
+    {
+        get
+        {
+            if (_dnsState is not { } state)
+            {
+                return string.Empty;
+            }
+            string mode = EnumText.ForDnsMode(Text, state.Mode);
+            if (state.Mode == DnsMode.System)
+            {
+                return Text.Format("settings.dns.plan.system", mode);
+            }
+            string pool = string.IsNullOrEmpty(state.DefaultPool) ? Text["common.notSet"] : state.DefaultPool;
+            string fakeIp = state.FakeIpEnabled
+                ? Text.Format("settings.dns.plan.fakeIpOn", state.FakeIpPrefixes.Count == 0 ? "—" : string.Join(", ", state.FakeIpPrefixes))
+                : Text["settings.dns.plan.fakeIpOff"];
+            return Text.Format("settings.dns.plan.custom", mode, pool, state.Pools.Count, fakeIp);
+        }
+    }
+
+    /// <summary>Heading of the DNS status and anti-leak block.</summary>
+    public string DnsStatusTitle => Text["settings.dns.status.title"];
+
+    /// <summary>Runtime or configured DNS status line.</summary>
+    public string DnsStatusText
+    {
+        get
+        {
+            if (_runtime is null)
+            {
+                return Text["settings.dns.status.noRuntime"];
+            }
+            DesktopRuntimeSnapshot snapshot = _runtime.Snapshot;
+            if (snapshot.State == DesktopRuntimeState.Connected)
+            {
+                string mode = snapshot.Configuration?.UsesCustomDns == true
+                    ? Text["enum.dns.custom"]
+                    : Text["enum.dns.system"];
+                return Text.Format("settings.dns.status.connected", mode);
+            }
+            if (snapshot.HasConfiguration)
+            {
+                return snapshot.Configuration is { UsesCustomDns: true }
+                    ? Text["settings.dns.status.configuredCustom"]
+                    : Text["settings.dns.status.configuredSystem"];
+            }
+            return DnsPlanSummaryText;
+        }
+    }
+
+    /// <summary>System DNS takeover status for this connection.</summary>
+    public string DnsTakeoverStatusText
+    {
+        get
+        {
+            if (_runtime?.Snapshot.SystemDns is { Enabled: true } status)
+            {
+                return status.Active
+                    ? Text.Format("settings.dns.takeover.active", status.Target ?? "—")
+                    : Text["settings.dns.takeover.failed"];
+            }
+            return _systemDnsEnabled
+                ? Text["settings.dns.takeover.pending"]
+                : Text["settings.dns.takeover.off"];
+        }
+    }
+
+    /// <summary>Runtime-provided takeover explanation or warning; empty when none is available.</summary>
+    public string DnsTakeoverDetailText => _runtime?.SystemDnsDetailText ?? string.Empty;
+
+    /// <summary>Whether a runtime takeover detail is visible.</summary>
+    public bool HasDnsTakeoverDetail => DnsTakeoverDetailText.Length > 0;
+
+    /// <summary>Plain-language DNS leak posture for the current document and takeover switch.</summary>
+    public string DnsPostureText
+    {
+        get
+        {
+            bool custom = _dnsState?.Mode == DnsMode.Custom;
+            if (!custom)
+            {
+                return _systemDnsEnabled
+                    ? Text["settings.dns.posture.systemTakeoverInvalid"]
+                    : Text["settings.dns.posture.systemNoTakeover"];
+            }
+            return _systemDnsEnabled
+                ? Text["settings.dns.posture.customTakeover"]
+                : Text["settings.dns.posture.customNoTakeover"];
+        }
+    }
+
+    /// <summary>Whether the DNS posture is protected (system takeover with custom DNS).</summary>
+    public bool IsDnsPostureProtected => _dnsState?.Mode == DnsMode.Custom && _systemDnsEnabled;
+
+    /// <summary>Whether the DNS posture needs attention.</summary>
+    public bool IsDnsPostureWarning => !IsDnsPostureProtected;
+
     /// <summary>Heading of the runtime loading options card.</summary>
     public string OptionsTitle => Text["settings.options.title"];
 
@@ -1188,6 +1577,7 @@ public sealed class SettingsPageViewModel : PageViewModel
             _diagnostics = Array.Empty<ConfigDiagnostic>();
             RefreshCarrierEditor();
             RefreshTunEditor();
+            RefreshDnsEditor();
             NotifyValidationStateChanged();
         }
     }
@@ -1476,6 +1866,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         OnPropertyChanged(nameof(EditorText));
         RefreshCarrierEditor();
         RefreshTunEditor();
+        RefreshDnsEditor();
         NotifyValidationStateChanged();
     }
 
@@ -1787,6 +2178,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     {
         RebuildCarrierOptions();
         RebuildTunOptions();
+        RebuildDnsOptions();
         OnAllPropertiesChanged();
         base.OnLanguageChangedCore();
     }
@@ -1826,8 +2218,11 @@ public sealed class SettingsPageViewModel : PageViewModel
     }
 
     private static IEnumerable<string> ParseTunRoutes(string text)
+        => ParseList(text);
+
+    private static IEnumerable<string> ParseList(string? text)
     {
-        string[] parts = text.Split([',', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] parts = (text ?? string.Empty).Split([',', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         foreach (string part in parts)
         {
             if (part.Length > 0)
@@ -1851,6 +2246,8 @@ public sealed class SettingsPageViewModel : PageViewModel
                 tun["mode"] = "disabled";
                 tun.Remove("includeIpv6");
                 tun.Remove("routes");
+                tun.Remove(TunFeatureContract.BypassLanField);
+                tun.Remove(TunFeatureContract.MtuField);
                 return;
             }
             if (key == "full")
@@ -1892,6 +2289,138 @@ public sealed class SettingsPageViewModel : PageViewModel
             return;
         }
         EditorText = updated;
+    }
+
+    private void RebuildDnsOptions()
+    {
+        _dnsModeOptions =
+        [
+            new("system", Text["enum.dns.system"]),
+            new("custom", Text["enum.dns.custom"]),
+        ];
+        RebuildDnsDefaultPoolOptions();
+    }
+
+    private void RebuildDnsDefaultPoolOptions()
+    {
+        var options = new List<CarrierOption>
+        {
+            new(string.Empty, Text["settings.dns.defaultPool.none"]),
+        };
+        if (_dnsState is { } state)
+        {
+            foreach (DnsDocumentPool pool in state.Pools)
+            {
+                options.Add(new CarrierOption(pool.Id, pool.Id));
+            }
+        }
+        _dnsDefaultPoolOptions = options;
+    }
+
+    private static string DnsModeKey(DnsMode mode) => mode == DnsMode.Custom ? "custom" : "system";
+
+    private void RefreshDnsEditor()
+    {
+        if (DnsSettingsDocument.TryRead(_editorText, out DnsDocumentState? state, out DnsDocumentError error))
+        {
+            _dnsState = state;
+            _dnsError = DnsDocumentError.None;
+            _dnsFakeIpPrefixesText = state is null ? string.Empty : string.Join("\n", state.FakeIpPrefixes);
+        }
+        else
+        {
+            _dnsState = null;
+            _dnsError = error;
+            _dnsFakeIpPrefixesText = string.Empty;
+        }
+        RebuildDnsDefaultPoolOptions();
+        ApplyDnsFakeIpPrefixesCommand.RaiseCanExecuteChanged();
+    }
+
+    private void ChangeDnsMode(string key)
+    {
+        if (_dnsState is null)
+        {
+            return;
+        }
+        ApplyDnsEdit(dns =>
+        {
+            if (key == "system")
+            {
+                dns["mode"] = "system";
+                dns.Remove("pools");
+                dns.Remove("defaultPool");
+                dns.Remove("fakeIp");
+            }
+            else
+            {
+                dns["mode"] = "custom";
+            }
+        });
+    }
+
+    /// <summary>Writes the Fake-IP prefix draft into the dns.fakeIp section.</summary>
+    public void ApplyDnsFakeIpPrefixes()
+    {
+        if (_dnsState is not { Mode: DnsMode.Custom, FakeIpEnabled: true })
+        {
+            return;
+        }
+        ApplyDnsEdit(dns =>
+        {
+            JsonObject fakeIp = dns["fakeIp"] as JsonObject ?? new JsonObject();
+            fakeIp["enabled"] = true;
+            JsonArray prefixes = [];
+            foreach (string prefix in ParseList(_dnsFakeIpPrefixesText))
+            {
+                prefixes.Add(prefix);
+            }
+            fakeIp["prefixes"] = prefixes;
+            dns["fakeIp"] = fakeIp;
+        });
+        ApplyDnsFakeIpPrefixesCommand.RaiseCanExecuteChanged();
+    }
+
+    private void ApplyDnsEdit(Action<JsonObject> edit)
+    {
+        if (!DnsSettingsDocument.TryEdit(_editorText, edit, out string updated))
+        {
+            return;
+        }
+        if (string.Equals(updated, _editorText, StringComparison.Ordinal))
+        {
+            RefreshDnsEditor();
+            OnAllPropertiesChanged();
+            return;
+        }
+        EditorText = updated;
+    }
+
+    private string FormatDnsUpstreams(IReadOnlyList<DnsDocumentUpstream> upstreams)
+    {
+        if (upstreams.Count == 0)
+        {
+            return Text["settings.dns.pool.noUpstreams"];
+        }
+        var lines = new List<string>(upstreams.Count);
+        foreach (DnsDocumentUpstream upstream in upstreams)
+        {
+            string endpoint = upstream.Kind switch
+            {
+                DnsUpstreamKind.Doh => upstream.Target,
+                DnsUpstreamKind.Dot => upstream.Target + ":" + (upstream.Port ?? 853),
+                _ => upstream.Target + ":" + (upstream.Port ?? 53),
+            };
+            string kind = upstream.Kind switch
+            {
+                DnsUpstreamKind.Doh => "DoH",
+                DnsUpstreamKind.Dot => "DoT",
+                DnsUpstreamKind.Udp => "UDP",
+                _ => "TCP",
+            };
+            lines.Add(kind + " · " + endpoint);
+        }
+        return string.Join("\n", lines);
     }
 
     private void RebuildCarrierOptions()
@@ -2200,6 +2729,13 @@ public sealed class SettingsPageViewModel : PageViewModel
         });
     }
 
+}
+
+/// <summary>One configured DNS pool row with its default marker and formatted upstreams.</summary>
+public sealed record DnsPoolRowViewModel(string Id, string UpstreamsText, string DefaultText)
+{
+    /// <summary>Whether this pool is the default resolver pool.</summary>
+    public bool IsDefault => !string.IsNullOrEmpty(DefaultText);
 }
 
 internal static class ConfigFileErrorText

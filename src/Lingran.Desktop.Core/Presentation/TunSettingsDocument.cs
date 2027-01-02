@@ -14,8 +14,43 @@ public enum TunDocumentError
     InvalidShape,
 }
 
+/// <summary>Field names and schema bounds of the TUN feature set shared with the runtime contract.</summary>
+public static class TunFeatureContract
+{
+    /// <summary>JSON name of the LAN bypass switch.</summary>
+    public const string BypassLanField = "bypassLan";
+
+    /// <summary>JSON name of the interface MTU.</summary>
+    public const string MtuField = "mtu";
+
+    /// <summary>Default LAN bypass value when the field is omitted.</summary>
+    public const bool DefaultBypassLan = true;
+
+    /// <summary>Default TUN interface MTU when the field is omitted.</summary>
+    public const int DefaultMtu = 1400;
+
+    /// <summary>Lowest accepted TUN interface MTU.</summary>
+    public const int MinimumMtu = 1280;
+
+    /// <summary>Highest accepted TUN interface MTU.</summary>
+    public const int MaximumMtu = 1500;
+
+    /// <summary>Whether an MTU value is within the TUN host's accepted range.</summary>
+    public static bool IsValidMtu(int mtu) => mtu is >= MinimumMtu and <= MaximumMtu;
+}
+
 /// <summary>Non-secret editable projection of the tun section of an arbitrary client JSON document.</summary>
-public sealed record TunDocumentState(TunMode Mode, bool IncludeIpv6, IReadOnlyList<string> Routes);
+/// <param name="Mode">Capture mode.</param>
+/// <param name="IncludeIpv6">Whether IPv6 capture is requested.</param>
+/// <param name="Routes">Split capture routes in document order.</param>
+/// <param name="BypassLan">Whether private/LAN destinations bypass TUN capture; defaults to true when omitted.</param>
+/// <param name="Mtu">TUN interface MTU; defaults to 1400 when omitted.</param>
+public sealed record TunDocumentState(
+    TunMode Mode,
+    bool IncludeIpv6,
+    IReadOnlyList<string> Routes,
+    bool BypassLan = TunFeatureContract.DefaultBypassLan,
+    int Mtu = TunFeatureContract.DefaultMtu);
 
 /// <summary>Reads and edits only the tun object inside the existing JSON document without touching unrelated sections.</summary>
 public static class TunSettingsDocument
@@ -52,12 +87,14 @@ public static class TunSettingsDocument
 
         TunMode mode = TunMode.Disabled;
         bool includeIpv6 = false;
+        bool bypassLan = TunFeatureContract.DefaultBypassLan;
+        int mtu = TunFeatureContract.DefaultMtu;
         var routes = new List<string>();
         if (root.TryGetPropertyValue("tun", out JsonNode? tunNode))
         {
             if (tunNode is null)
             {
-                state = new TunDocumentState(mode, includeIpv6, routes);
+                state = new TunDocumentState(mode, includeIpv6, routes, bypassLan, mtu);
                 return true;
             }
             if (tunNode is not JsonObject tun)
@@ -90,6 +127,20 @@ public static class TunSettingsDocument
                 error = TunDocumentError.InvalidShape;
                 return false;
             }
+            if (!TryOptionalBool(tun, TunFeatureContract.BypassLanField, ref bypassLan))
+            {
+                error = TunDocumentError.InvalidShape;
+                return false;
+            }
+            if (!TryInt(tun, TunFeatureContract.MtuField, out int? mtuValue))
+            {
+                error = TunDocumentError.InvalidShape;
+                return false;
+            }
+            if (mtuValue is { } explicitMtu)
+            {
+                mtu = explicitMtu;
+            }
             if (tun.TryGetPropertyValue("routes", out JsonNode? routesNode))
             {
                 if (routesNode is not JsonArray array)
@@ -113,7 +164,7 @@ public static class TunSettingsDocument
             }
         }
 
-        state = new TunDocumentState(mode, includeIpv6, routes);
+        state = new TunDocumentState(mode, includeIpv6, routes, bypassLan, mtu);
         return true;
     }
 
@@ -170,6 +221,11 @@ public static class TunSettingsDocument
     private static bool TryBool(JsonObject obj, string name, out bool value)
     {
         value = false;
+        return TryOptionalBool(obj, name, ref value);
+    }
+
+    private static bool TryOptionalBool(JsonObject obj, string name, ref bool value)
+    {
         if (!obj.TryGetPropertyValue(name, out JsonNode? node))
             return true;
         if (node is JsonValue jsonValue
@@ -181,6 +237,23 @@ public static class TunSettingsDocument
         }
         if (node is null)
             return true;
+        return false;
+    }
+
+    private static bool TryInt(JsonObject obj, string name, out int? value)
+    {
+        value = null;
+        if (!obj.TryGetPropertyValue(name, out JsonNode? node))
+            return true;
+        if (node is null)
+            return false;
+        if (node is JsonValue jsonValue
+            && jsonValue.GetValueKind() == JsonValueKind.Number
+            && jsonValue.TryGetValue(out int parsed))
+        {
+            value = parsed;
+            return true;
+        }
         return false;
     }
 }

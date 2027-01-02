@@ -450,7 +450,7 @@
 
 
         <Border Classes="card" AutomationProperties.AutomationId="settings.tun.card">
-            <StackPanel Spacing="10">
+            <StackPanel Spacing="12">
                 <StackPanel Spacing="3">
                     <TextBlock Classes="h2" Text="{Binding TunTitle}" />
                     <TextBlock Classes="muted" Text="{Binding TunNote}" TextWrapping="Wrap" />
@@ -461,54 +461,95 @@
                 <Border Classes="noticeError" IsVisible="{Binding ShowTunEditorUnavailable}">
                     <TextBlock Classes="body" Text="{Binding TunEditorUnavailableText}" TextWrapping="Wrap" />
                 </Border>
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto" IsVisible="{Binding HasTunEditor}">
-                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
-                        <TextBlock x:Name="TunModeLabel" Classes="h4" Text="{Binding TunModeLabel}" />
-                        <ComboBox ItemsSource="{Binding TunModeOptions}" SelectedItem="{Binding SelectedTunMode, Mode=TwoWay}"
-                                  HorizontalAlignment="Stretch"
-                                  AutomationProperties.Name="{Binding TunModeLabel}"
-                                  AutomationProperties.HelpText="{Binding TunModeHelp}"
-                                  AutomationProperties.LabeledBy="{Binding #TunModeLabel}"
-                                  AutomationProperties.AutomationId="settings.tun.mode">
-                            <ComboBox.ItemTemplate>
-                                <DataTemplate x:DataType="pres:CarrierOption">
-                                    <TextBlock Text="{Binding Label}" />
-                                </DataTemplate>
-                            </ComboBox.ItemTemplate>
-                        </ComboBox>
-                        <TextBlock Classes="small" Text="{Binding TunModeHelp}" TextWrapping="Wrap" />
-                    </StackPanel>
-                    <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
-                        <TextBlock x:Name="TunIncludeIpv6Label" Classes="h4" Text="{Binding TunIncludeIpv6Label}" />
-                        <ToggleSwitch IsChecked="{Binding TunIncludeIpv6, Mode=TwoWay}"
-                                      IsEnabled="{Binding IsTunIncludeIpv6Enabled}"
-                                      OnContent="{Binding TunOnText}" OffContent="{Binding TunOffText}"
-                                      AutomationProperties.Name="{Binding TunIncludeIpv6Label}"
-                                      AutomationProperties.HelpText="{Binding TunIncludeIpv6Help}"
-                                      AutomationProperties.LabeledBy="{Binding #TunIncludeIpv6Label}"
-                                      AutomationProperties.AutomationId="settings.tun.ipv6" />
-                        <TextBlock Classes="small" Text="{Binding TunIncludeIpv6Help}" TextWrapping="Wrap" />
-                    </StackPanel>
-                    <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Spacing="4">
-                        <TextBlock x:Name="TunRoutesLabel" Classes="h4" Text="{Binding TunRoutesLabel}" />
-                        <TextBox Classes="field" Text="{Binding TunRoutesText, Mode=TwoWay}"
-                                 IsEnabled="{Binding IsTunRoutesEnabled}"
-                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64"
-                                 AutomationProperties.Name="{Binding TunRoutesLabel}"
-                                 AutomationProperties.HelpText="{Binding TunRoutesHelp}"
-                                 AutomationProperties.LabeledBy="{Binding #TunRoutesLabel}"
-                                 AutomationProperties.AutomationId="settings.tun.routes" />
-                        <TextBlock Classes="small" Text="{Binding TunRoutesHelp}" TextWrapping="Wrap" />
-                        <Button Classes="app subtle action" Command="{Binding ApplyTunRoutesCommand}" HorizontalAlignment="Left"
-                                IsEnabled="{Binding IsTunRoutesEnabled}"
-                                AutomationProperties.AutomationId="settings.tun.routes.apply">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Path Classes="icon iconMuted" Data="{StaticResource IconCheckCircle}" />
-                                <TextBlock Text="{Binding TunApplyRoutesText}" VerticalAlignment="Center" />
+                <StackPanel Spacing="12" IsVisible="{Binding HasTunEditor}">
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto,Auto">
+                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="TunModeLabel" Classes="h4" Text="{Binding TunModeLabel}" />
+                            <ComboBox ItemsSource="{Binding TunModeOptions}" SelectedItem="{Binding SelectedTunMode, Mode=TwoWay}"
+                                      HorizontalAlignment="Stretch"
+                                      AutomationProperties.Name="{Binding TunModeLabel}"
+                                      AutomationProperties.HelpText="{Binding TunModeHelp}"
+                                      AutomationProperties.LabeledBy="{Binding #TunModeLabel}"
+                                      AutomationProperties.AutomationId="settings.tun.mode">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="pres:CarrierOption">
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Classes="small" Text="{Binding TunModeHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="TunIncludeIpv6Label" Classes="h4" Text="{Binding TunIncludeIpv6Label}" />
+                            <ToggleSwitch IsChecked="{Binding TunIncludeIpv6, Mode=TwoWay}"
+                                          IsEnabled="{Binding IsTunIncludeIpv6Enabled}"
+                                          OnContent="{Binding TunOnText}" OffContent="{Binding TunOffText}"
+                                          AutomationProperties.Name="{Binding TunIncludeIpv6Label}"
+                                          AutomationProperties.HelpText="{Binding TunIncludeIpv6Help}"
+                                          AutomationProperties.LabeledBy="{Binding #TunIncludeIpv6Label}"
+                                          AutomationProperties.AutomationId="settings.tun.ipv6" />
+                            <TextBlock Classes="small" Text="{Binding TunIncludeIpv6Help}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="TunBypassLanLabel" Classes="h4" Text="{Binding TunBypassLanLabel}" TextWrapping="Wrap" />
+                            <ToggleSwitch IsChecked="{Binding TunBypassLan, Mode=TwoWay}"
+                                          IsEnabled="{Binding IsTunBypassLanEnabled}"
+                                          OnContent="{Binding TunOnText}" OffContent="{Binding TunOffText}"
+                                          AutomationProperties.Name="{Binding TunBypassLanLabel}"
+                                          AutomationProperties.HelpText="{Binding TunBypassLanHelp}"
+                                          AutomationProperties.LabeledBy="{Binding #TunBypassLanLabel}"
+                                          AutomationProperties.AutomationId="settings.tun.bypassLan" />
+                            <TextBlock Classes="small" Text="{Binding TunBypassLanHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="TunMtuLabel" Classes="h4" Text="{Binding TunMtuLabel}" TextWrapping="Wrap" />
+                            <NumericUpDown Value="{Binding TunMtuValue, Mode=TwoWay}"
+                                           Minimum="1280" Maximum="1500" Increment="10" FormatString="0"
+                                           IsEnabled="{Binding IsTunMtuEnabled}"
+                                           HorizontalAlignment="Left" MinWidth="160"
+                                           AutomationProperties.Name="{Binding TunMtuLabel}"
+                                           AutomationProperties.HelpText="{Binding TunMtuHelp}"
+                                           AutomationProperties.LabeledBy="{Binding #TunMtuLabel}"
+                                           AutomationProperties.AutomationId="settings.tun.mtu" />
+                            <TextBlock Classes="small" Text="{Binding TunMtuHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Spacing="4">
+                            <TextBlock x:Name="TunRoutesLabel" Classes="h4" Text="{Binding TunRoutesLabel}" />
+                            <TextBox Classes="field" Text="{Binding TunRoutesText, Mode=TwoWay}"
+                                     IsEnabled="{Binding IsTunRoutesEnabled}"
+                                     AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64"
+                                     AutomationProperties.Name="{Binding TunRoutesLabel}"
+                                     AutomationProperties.HelpText="{Binding TunRoutesHelp}"
+                                     AutomationProperties.LabeledBy="{Binding #TunRoutesLabel}"
+                                     AutomationProperties.AutomationId="settings.tun.routes" />
+                            <TextBlock Classes="small" Text="{Binding TunRoutesHelp}" TextWrapping="Wrap" />
+                            <Button Classes="app subtle action" Command="{Binding ApplyTunRoutesCommand}" HorizontalAlignment="Left"
+                                    IsEnabled="{Binding IsTunRoutesEnabled}"
+                                    AutomationProperties.AutomationId="settings.tun.routes.apply">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Path Classes="icon iconMuted" Data="{StaticResource IconCheckCircle}" />
+                                    <TextBlock Text="{Binding TunApplyRoutesText}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                    <Border Classes="subcard" Padding="14" AutomationProperties.AutomationId="settings.tun.plan">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                            <Border Classes="iconBadge iconBadgeMuted" VerticalAlignment="Top">
+                                <Path Classes="icon iconMuted" Data="{StaticResource IconShield}" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="h4" Text="{Binding TunPlanTitle}" />
+                                <TextBlock Classes="body" Text="{Binding TunRouteSummaryText}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="settings.tun.plan.routes" />
+                                <TextBlock Classes="small" Text="{Binding TunBypassSummaryText}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="settings.tun.plan.bypass" />
+                                <TextBlock Classes="caption" Text="{Binding TunPlatformHint}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="settings.tun.plan.platform" />
                             </StackPanel>
-                        </Button>
-                    </StackPanel>
-                </Grid>
+                        </Grid>
+                    </Border>
+                </StackPanel>
                 <Border Classes="subcard" Padding="14">
                     <StackPanel Spacing="4">
                         <TextBlock Classes="h4" Text="{Binding TunStatusTitle}" />
@@ -522,6 +563,152 @@
                         </Border>
                     </StackPanel>
                 </Border>
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card" AutomationProperties.AutomationId="settings.dns.card">
+            <StackPanel Spacing="12">
+                <StackPanel Spacing="3">
+                    <TextBlock Classes="h2" Text="{Binding DnsTitle}" />
+                    <TextBlock Classes="muted" Text="{Binding DnsNote}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Border Classes="notice" Padding="12,9">
+                    <TextBlock Classes="small" Text="{Binding DnsBoundary}" TextWrapping="Wrap" />
+                </Border>
+                <Border Classes="noticeError" IsVisible="{Binding ShowDnsEditorUnavailable}">
+                    <TextBlock Classes="body" Text="{Binding DnsEditorUnavailableText}" TextWrapping="Wrap" />
+                </Border>
+                <StackPanel Spacing="12" IsVisible="{Binding HasDnsEditor}">
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14" RowDefinitions="Auto,Auto">
+                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
+                            <TextBlock x:Name="DnsModeLabel" Classes="h4" Text="{Binding DnsModeLabel}" />
+                            <ComboBox ItemsSource="{Binding DnsModeOptions}" SelectedItem="{Binding SelectedDnsMode, Mode=TwoWay}"
+                                      HorizontalAlignment="Stretch"
+                                      AutomationProperties.Name="{Binding DnsModeLabel}"
+                                      AutomationProperties.HelpText="{Binding DnsModeHelp}"
+                                      AutomationProperties.LabeledBy="{Binding #DnsModeLabel}"
+                                      AutomationProperties.AutomationId="settings.dns.mode">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="pres:CarrierOption">
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Classes="small" Text="{Binding DnsModeHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
+                            <TextBlock x:Name="DnsDefaultPoolLabel" Classes="h4" Text="{Binding DnsDefaultPoolLabel}" TextWrapping="Wrap" />
+                            <ComboBox ItemsSource="{Binding DnsDefaultPoolOptions}" SelectedItem="{Binding SelectedDnsDefaultPool, Mode=TwoWay}"
+                                      IsEnabled="{Binding IsDnsCustomMode}"
+                                      HorizontalAlignment="Stretch"
+                                      AutomationProperties.Name="{Binding DnsDefaultPoolLabel}"
+                                      AutomationProperties.HelpText="{Binding DnsDefaultPoolHelp}"
+                                      AutomationProperties.LabeledBy="{Binding #DnsDefaultPoolLabel}"
+                                      AutomationProperties.AutomationId="settings.dns.defaultPool">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="pres:CarrierOption">
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Classes="small" Text="{Binding DnsDefaultPoolHelp}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                    <Border Classes="noticeWarn" IsVisible="{Binding ShowDnsPoolsEmpty}">
+                        <TextBlock Classes="small" Text="{Binding DnsPoolsEmptyText}" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="settings.dns.pools.empty" />
+                    </Border>
+                    <Border Classes="noticeWarn" IsVisible="{Binding ShowDnsDefaultPoolMissing}">
+                        <TextBlock Classes="small" Text="{Binding DnsDefaultPoolMissingText}" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="settings.dns.defaultPool.missing" />
+                    </Border>
+                    <StackPanel Spacing="6" IsVisible="{Binding HasDnsPools}">
+                        <TextBlock Classes="h4" Text="{Binding DnsPoolsTitle}" />
+                        <ItemsControl ItemsSource="{Binding DnsPools}" AutomationProperties.AutomationId="settings.dns.pools"
+                                      AutomationProperties.Name="{Binding DnsPoolsTitle}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:DnsPoolRowViewModel">
+                                    <Border Classes="subcard" Padding="12" Margin="0,0,0,6">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                            <StackPanel Grid.Column="0" Spacing="3">
+                                                <TextBlock Classes="h4" Text="{Binding Id}" TextWrapping="Wrap" />
+                                                <TextBlock Classes="small" Text="{Binding UpstreamsText}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <Border Grid.Column="1" Classes="badgeNeutral" VerticalAlignment="Top"
+                                                    IsVisible="{Binding IsDefault}">
+                                                <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding DefaultText}" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                    <Border Classes="subcard" Padding="14" AutomationProperties.AutomationId="settings.dns.fakeIp">
+                        <StackPanel Spacing="10">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <StackPanel Grid.Column="0" Spacing="2">
+                                    <TextBlock Classes="h4" Text="{Binding DnsFakeIpLabel}" TextWrapping="Wrap" />
+                                    <TextBlock Classes="small" Text="{Binding DnsFakeIpHelp}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding DnsFakeIpEnabled, Mode=TwoWay}"
+                                              IsEnabled="{Binding IsDnsFakeIpEditable}"
+                                              VerticalAlignment="Top"
+                                              OnContent="{Binding TunOnText}" OffContent="{Binding TunOffText}"
+                                              AutomationProperties.Name="{Binding DnsFakeIpLabel}"
+                                              AutomationProperties.HelpText="{Binding DnsFakeIpHelp}"
+                                              AutomationProperties.AutomationId="settings.dns.fakeIp.enabled" />
+                            </Grid>
+                            <StackPanel Spacing="4">
+                                <TextBlock x:Name="DnsFakeIpPrefixesLabel" Classes="h4" Text="{Binding DnsFakeIpPrefixesLabel}" />
+                                <TextBox Classes="field" Text="{Binding DnsFakeIpPrefixesText, Mode=TwoWay}"
+                                         IsEnabled="{Binding IsDnsFakeIpPrefixesEnabled}"
+                                         AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56"
+                                         AutomationProperties.Name="{Binding DnsFakeIpPrefixesLabel}"
+                                         AutomationProperties.HelpText="{Binding DnsFakeIpPrefixesHelp}"
+                                         AutomationProperties.LabeledBy="{Binding #DnsFakeIpPrefixesLabel}"
+                                         AutomationProperties.AutomationId="settings.dns.fakeIp.prefixes" />
+                                <TextBlock Classes="small" Text="{Binding DnsFakeIpPrefixesHelp}" TextWrapping="Wrap" />
+                                <Button Classes="app subtle action" Command="{Binding ApplyDnsFakeIpPrefixesCommand}" HorizontalAlignment="Left"
+                                        IsEnabled="{Binding IsDnsFakeIpPrefixesEnabled}"
+                                        AutomationProperties.AutomationId="settings.dns.fakeIp.prefixes.apply">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Path Classes="icon iconMuted" Data="{StaticResource IconCheckCircle}" />
+                                        <TextBlock Text="{Binding DnsApplyFakeIpPrefixesText}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                            <Border Classes="noticeWarn" IsVisible="{Binding ShowDnsFakeIpPrefixesError}">
+                                <TextBlock Classes="small" Text="{Binding DnsFakeIpPrefixesErrorText}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="settings.dns.fakeIp.prefixes.error" />
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                    <Border Classes="subcard" Padding="14" AutomationProperties.AutomationId="settings.dns.status">
+                        <StackPanel Spacing="6">
+                            <TextBlock Classes="h4" Text="{Binding DnsStatusTitle}" />
+                            <TextBlock Classes="body" Text="{Binding DnsPlanSummaryText}" TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="settings.dns.plan" />
+                            <TextBlock Classes="body" Text="{Binding DnsStatusText}" TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="settings.dns.status.text" />
+                            <TextBlock Classes="small" Text="{Binding DnsTakeoverStatusText}" TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="settings.dns.takeover.status" />
+                            <Border Classes="noticeWarn" IsVisible="{Binding HasDnsTakeoverDetail}">
+                                <TextBlock Classes="small" Text="{Binding DnsTakeoverDetailText}" TextWrapping="Wrap" />
+                            </Border>
+                            <Border Classes="noticeSuccess" IsVisible="{Binding IsDnsPostureProtected}">
+                                <TextBlock Classes="small" Text="{Binding DnsPostureText}" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="settings.dns.posture.safe" />
+                            </Border>
+                            <Border Classes="noticeWarn" IsVisible="{Binding IsDnsPostureWarning}">
+                                <TextBlock Classes="small" Text="{Binding DnsPostureText}" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="settings.dns.posture.warn" />
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </StackPanel>
         </Border>
 
