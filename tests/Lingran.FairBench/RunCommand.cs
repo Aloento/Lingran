@@ -497,7 +497,7 @@ public static partial class RunCommand
     private static async Task<int> RunAsync(string[] args)
     {
         var bag = new OptionBag(args, 0, "--steady-state");
-        bag.AllowOnly("--arm", "--bytes-mib", "--warmup-mib", "--chunk-kib", "--seed", "--rtt-ms", "--loss-pct", "--reverse-loss-pct",
+        bag.AllowOnly("--arm", "--bytes-mib", "--warmup-mib", "--chunk-kib", "--seed", "--rtt-ms", "--loss-pct", "--reverse-loss-pct", "--loss-ge-burst-mean",
             "--mbps", "--queue-kib", "--label", "--out", "--run-dir", "--runner", "--upstream-dir", "--initial-rate-mbps", "--floor-mbps", "--timeout-seconds", "--io-mode",
             "--transport-shape", "--netem-address", "--streamcore-rate-control", "--streamcore-rate-mbps",
             "--steady-state", "--steady-state-skip-percent");
@@ -521,6 +521,7 @@ public static partial class RunCommand
         double rttMs = bag.Double("--rtt-ms", 20);
         double lossPct = bag.Double("--loss-pct", 0);
         double reverseLossPct = bag.Double("--reverse-loss-pct", 0);
+        double? lossGeBurstMean = bag.Has("--loss-ge-burst-mean") ? bag.Double("--loss-ge-burst-mean", 0) : null;
         double mbps = bag.Double("--mbps", 100);
         int queueKiB = bag.Int("--queue-kib", 1024);
         string label = bag.String("--label", arm);
@@ -540,6 +541,14 @@ public static partial class RunCommand
         if (arm == "proxy" && string.IsNullOrWhiteSpace(runnerPath)) throw new ArgumentException("--arm proxy requires --runner PATH");
         if (rttMs < 0 || rttMs > 10000) throw new ArgumentException("--rtt-ms out of range");
         if (lossPct is < 0 or > 100 || reverseLossPct is < 0 or > 100) throw new ArgumentException("loss percentage out of range");
+        if (lossGeBurstMean is { } burstMean)
+        {
+            if (!(burstMean > 0) || burstMean > 1_000_000) throw new ArgumentException("--loss-ge-burst-mean must be positive and at most 1000000");
+            if (lossPct == 0 && reverseLossPct == 0) throw new ArgumentException("--loss-ge-burst-mean requires a positive forward or reverse loss percentage");
+            if (lossPct >= 100 || reverseLossPct >= 100) throw new ArgumentException("--loss-ge-burst-mean requires every enabled loss percentage to be below 100");
+            if (arm == "direct" || transportShape != "udp")
+                throw new ArgumentException("--loss-ge-burst-mean is implemented only by the FairBench UDP shaper (--arm streamcore, or --arm proxy with --transport-shape udp); tc-netem and runner-owned shaping reject it instead of silently falling back to iid loss");
+        }
         if (!(mbps > 0)) throw new ArgumentException("--mbps must be positive");
         string? streamCoreRateControl = bag.Get("--streamcore-rate-control")?.ToLowerInvariant();
         if (streamCoreRateControl is not (null or "fate" or "brutal" or "bbr"))
@@ -648,6 +657,7 @@ public static partial class RunCommand
                 placeholders.Set("halfRttMs", F(rttMs / 2.0));
                 placeholders.Set("lossPct", F(lossPct));
                 placeholders.Set("reverseLossPct", F(reverseLossPct));
+                placeholders.Set("lossGeBurstMean", lossGeBurstMean is { } placeholderBurst ? F(placeholderBurst) : "");
                 placeholders.Set("queueKiB", queueKiB.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("netemQueuePackets", NetemShaping.QueuePackets(queueKiB).ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("netns", Environment.GetEnvironmentVariable(NetemShaping.NetnsEnvironment) ?? "");
@@ -777,6 +787,7 @@ public static partial class RunCommand
                         "--rtt-ms", F(rttMs), "--loss-pct", F(lossPct), "--reverse-loss-pct", F(reverseLossPct), "--mbps", F(mbps),
                         "--seed", seedLong.ToString(CultureInfo.InvariantCulture), "--queue-kib", queueKiB.ToString(CultureInfo.InvariantCulture),
                         "--stats", shaperStatsPath };
+                    if (lossGeBurstMean is { } proxyBurst) { shaperArgs.Add("--loss-ge-burst-mean"); shaperArgs.Add(F(proxyBurst)); }
                     if (spec.MultiEndpoint) shaperArgs.Add("--multi-endpoint");
                     shaper = StartTool("shaper", shaperArgs, runDir, "shaper.log");
                     children.Add(shaper);
@@ -827,12 +838,14 @@ public static partial class RunCommand
             }
             else if (arm == "streamcore")
             {
-                shaper = StartTool("shaper", new[] { "shaper", "--listen", "127.0.0.1:" + shaperClientPort.ToString(CultureInfo.InvariantCulture),
+                var streamCoreShaperArgs = new List<string> { "shaper", "--listen", "127.0.0.1:" + shaperClientPort.ToString(CultureInfo.InvariantCulture),
                     "--bind", "127.0.0.1:" + shaperServerPort.ToString(CultureInfo.InvariantCulture),
                     "--server", "127.0.0.1:" + serverPort.ToString(CultureInfo.InvariantCulture),
                     "--rtt-ms", F(rttMs), "--loss-pct", F(lossPct), "--reverse-loss-pct", F(reverseLossPct), "--mbps", F(mbps),
                     "--seed", seedLong.ToString(CultureInfo.InvariantCulture), "--queue-kib", queueKiB.ToString(CultureInfo.InvariantCulture),
-                    "--stats", shaperStatsPath }, runDir, "shaper.log");
+                    "--stats", shaperStatsPath };
+                if (lossGeBurstMean is { } streamCoreBurst) { streamCoreShaperArgs.Add("--loss-ge-burst-mean"); streamCoreShaperArgs.Add(F(streamCoreBurst)); }
+                shaper = StartTool("shaper", streamCoreShaperArgs, runDir, "shaper.log");
                 children.Add(shaper);
                 shaper.WaitForLog("SHAPER_READY", TimeSpan.FromSeconds(15));
 
@@ -1183,6 +1196,8 @@ public static partial class RunCommand
             ["delayEachWayMs"] = rttMs / 2.0,
             ["lossPctForward"] = lossPct,
             ["lossPctReverse"] = reverseLossPct,
+            ["lossModel"] = lossGeBurstMean is null ? "iid" : "gilbert-elliott",
+            ["lossGeBurstMeanPackets"] = lossGeBurstMean,
             ["mbpsBidirectional"] = mbps,
             ["queueKiB"] = queueKiB,
             ["timeoutSeconds"] = timeoutSeconds,
@@ -1200,7 +1215,9 @@ public static partial class RunCommand
             ["goodputDefinition"] = "measured application bytes (total minus warmup bytes, SHA-256 verified at receiver) * 8 / seconds from the QPC timestamp at application WriteAsync call start of the first measured chunk to receiver completion of the final chunk; excludes handshake, warmup bytes and teardown; any warmup backlog ahead of the first measured chunk stays inside the window, so steady-state queue occupancy is not double-counted as throughput",
             ["lossDefinition"] = tcpNetem
                 ? "tc netem random loss applied to IPv4 packets selected by port to/from the proxy server port inside the netns (forward = dport band, reverse = sport band); the kernel netem PRNG is not seed-controlled. TCP retransmits lost packets; a UDP-based proxy transport using the same port is shaped too and relies on its own recovery. Payload --seed controls only the deterministic application byte stream."
-                : "forward loss is random per UDP datagram seen by the shaper from client to server; reverse loss applies independently only if reverse-loss-pct is set; queue overflow drops are counted separately by the shaper",
+                : lossGeBurstMean is null
+                    ? "forward loss is iid Bernoulli per UDP datagram seen by the shaper from client to server; reverse loss applies independently only if reverse-loss-pct is set; queue overflow drops are counted separately by the shaper"
+                    : "two-state Gilbert-Elliott loss per UDP datagram in the FairBench shaper: Good never loses, Bad always loses, starts Good, transitions before every datagram; P(Good->Bad) = (loss/100)/(meanBurst*(1-loss/100)), P(Bad->Good) = 1/meanBurst, so stationary average loss = lossPct and mean consecutive dropped datagrams = loss-ge-burst-mean; the shaper PRNG is seeded and deterministic; queue overflow drops are counted separately. GE burst loss is not supported by tc-netem in this runner",
         };
         if (steadyState)
         {
@@ -1214,6 +1231,7 @@ public static partial class RunCommand
             };
         }
 
+        Dictionary<string, object?>? transportMetrics = BuildTransportMetrics(shaperStats, streamCoreInfo, totalBytes, measuredBytes);
         List<object> triggerSnapshot;
         List<string> triggerErrorsSnapshot;
         lock (triggerSync)
@@ -1246,6 +1264,7 @@ public static partial class RunCommand
             ["result"] = resultDict,
             ["cpu"] = cpuDict,
             ["shaperStats"] = shaperStats,
+            ["transportMetrics"] = transportMetrics,
             ["netem"] = netemInfo,
             ["streamCore"] = streamCoreInfo,
             ["upstream"] = upstreamInfo,
@@ -1299,6 +1318,95 @@ public static partial class RunCommand
         }
         Console.Out.Flush();
         return valid ? 0 : 1;
+    }
+
+    private static Dictionary<string, object?>? BuildTransportMetrics(JsonElement? shaperStats, object? streamCoreInfo, long totalBytes, double measuredBytes)
+    {
+        var metrics = new Dictionary<string, object?>();
+        if (shaperStats is { } shaperNullable && shaperNullable.ValueKind == JsonValueKind.Object)
+        {
+            JsonElement shaper = shaperNullable;
+            if (shaper.TryGetProperty("forward", out JsonElement forward) && forward.ValueKind == JsonValueKind.Object
+                && shaper.TryGetProperty("reverse", out JsonElement reverse) && reverse.ValueKind == JsonValueKind.Object)
+            {
+                static long ReadLong(JsonElement element, string name)
+                {
+                    if (!element.TryGetProperty(name, out JsonElement value) || value.ValueKind != JsonValueKind.Number) return 0;
+                    if (value.TryGetInt64(out long integer)) return integer;
+                    return value.TryGetDouble(out double number) && double.IsFinite(number) ? (long)number : 0;
+                }
+                long forwardBytesIn = ReadLong(forward, "BytesIn"), forwardBytesOut = ReadLong(forward, "BytesOut");
+                long forwardPacketsIn = ReadLong(forward, "PacketsIn"), forwardPacketsOut = ReadLong(forward, "PacketsOut");
+                long reverseBytesIn = ReadLong(reverse, "BytesIn"), reverseBytesOut = ReadLong(reverse, "BytesOut");
+                long reversePacketsIn = ReadLong(reverse, "PacketsIn"), reversePacketsOut = ReadLong(reverse, "PacketsOut");
+                long randomLossPackets = ReadLong(forward, "RandomLossPackets") + ReadLong(reverse, "RandomLossPackets");
+                long queueDropPackets = ReadLong(forward, "QueueDropPackets") + ReadLong(reverse, "QueueDropPackets");
+                long sendErrors = ReadLong(forward, "SendErrors") + ReadLong(reverse, "SendErrors");
+                double elapsedSeconds = shaper.TryGetProperty("elapsedSeconds", out JsonElement elapsedElement) && elapsedElement.TryGetDouble(out double elapsed) ? elapsed : 0;
+                long totalWireBytes = forwardBytesIn + reverseBytesIn;
+                long totalPacketsIn = forwardPacketsIn + reversePacketsIn;
+                metrics["scope"] = "Whole shaper process lifetime, including handshake, warmup, reverse-direction traffic and recovery retransmissions; not limited to the measured goodput window. Byte counters are UDP payload bytes and exclude IP/UDP headers.";
+                metrics["shaper"] = new Dictionary<string, object?>
+                {
+                    ["forwardWireBytesIn"] = forwardBytesIn,
+                    ["forwardDeliveredBytesOut"] = forwardBytesOut,
+                    ["forwardPacketsIn"] = forwardPacketsIn,
+                    ["forwardPacketsOut"] = forwardPacketsOut,
+                    ["reverseBytesIn"] = reverseBytesIn,
+                    ["reverseDeliveredBytesOut"] = reverseBytesOut,
+                    ["reversePacketsIn"] = reversePacketsIn,
+                    ["reversePacketsOut"] = reversePacketsOut,
+                    ["wireBytesInTotal"] = totalWireBytes,
+                    ["applicationTotalBytes"] = totalBytes,
+                    ["applicationMeasuredBytes"] = measuredBytes,
+                    ["wireToAppTotal"] = totalBytes > 0 ? totalWireBytes / (double)totalBytes : (double?)null,
+                    ["forwardWireToAppTotal"] = totalBytes > 0 ? forwardBytesIn / (double)totalBytes : (double?)null,
+                    ["forwardWireToAppMeasured"] = measuredBytes > 0 ? forwardBytesIn / measuredBytes : (double?)null,
+                    ["forwardDeliveredToAppTotal"] = totalBytes > 0 ? forwardBytesOut / (double)totalBytes : (double?)null,
+                    ["packetsInTotal"] = totalPacketsIn,
+                    ["shaperElapsedSeconds"] = elapsedSeconds,
+                    ["forwardPacketsPerSecondIn"] = elapsedSeconds > 0 ? forwardPacketsIn / elapsedSeconds : (double?)null,
+                    ["totalPacketsPerSecondIn"] = elapsedSeconds > 0 ? totalPacketsIn / elapsedSeconds : (double?)null,
+                    ["randomLossPackets"] = randomLossPackets,
+                    ["queueDropPackets"] = queueDropPackets,
+                    ["sendErrors"] = sendErrors,
+                };
+            }
+        }
+        if (streamCoreInfo is Dictionary<string, object?> info)
+        {
+            var roles = new Dictionary<string, object?>();
+            foreach ((string role, string key) in new[] { ("server", "serverStats"), ("client", "clientStats") })
+            {
+                if (!info.TryGetValue(key, out object? raw) || raw is not JsonElement { ValueKind: JsonValueKind.Object } report)
+                    continue;
+                if (!report.TryGetProperty("session", out JsonElement session) || session.ValueKind != JsonValueKind.Object)
+                    continue;
+                var picked = new Dictionary<string, object?>();
+                foreach (string name in new[]
+                {
+                    "BlocksSent", "BlocksReceived", "BlocksRecoveredWithFec", "BlocksCompletedDirect", "DecodeFailures",
+                    "HarqRedundantRepairs", "ExtraRepairRowsSent", "HarqRepairPacketsSent", "ExtraRepairPacketsReceived",
+                    "HarqRepairPacketsReceived", "DuplicatePackets", "RepairQueueDropped", "BlocksSealedWithZeroParity",
+                    "CurrentBaseParityRows", "ControlCongestionEvents", "ControlProbes", "ControlLossEwma", "ControlLossFactor", "PacingRateMbps",
+                })
+                {
+                    if (!session.TryGetProperty(name, out JsonElement value) || value.ValueKind != JsonValueKind.Number) continue;
+                    if (value.TryGetInt64(out long integer)) picked[name] = integer;
+                    else if (value.TryGetDouble(out double number)) picked[name] = number;
+                }
+                if (picked.Count > 0) roles[role] = picked;
+            }
+            if (roles.Count > 0)
+            {
+                metrics["streamCoreRecovery"] = new Dictionary<string, object?>
+                {
+                    ["source"] = "Raw StreamCore peer --arm streamcore session stats JSON only; final snapshot at transfer end, not window-scoped. Complete product proxy rows do not expose these fields unless the runner maps equivalent stats/observations.",
+                    ["roles"] = roles,
+                };
+            }
+        }
+        return metrics.Count == 0 ? null : metrics;
     }
 
     private static Dictionary<string, object?> BuildSteadyStateReport(RunState state, double skipPercent)

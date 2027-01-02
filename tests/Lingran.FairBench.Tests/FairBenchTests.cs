@@ -137,6 +137,64 @@ public sealed class FairBenchTests
     }
 
     [Fact]
+    public async Task Shaper_GilbertElliottBurstLoss_IsDeterministicAndBursty()
+    {
+        string benchDll = LocateBenchDll();
+        string host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        string tmp = Path.Combine(Path.GetTempPath(), "lingran-fairbench-ge-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        int[] ports = AllocatePorts(5);
+        int echoPort = ports[0], listenA = ports[1], bindA = ports[2], listenB = ports[3], bindB = ports[4];
+        Child? echo = null;
+        try
+        {
+            echo = new Child(host, benchDll, "udp-echo", "--listen", "127.0.0.1:" + echoPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await echo.WaitForStdoutAsync("UDP_ECHO_READY");
+            async Task<string> RunOneAsync(string name, int listen, int bind, string statsPath, string probePath)
+            {
+                Child shaper = new(host, benchDll, "shaper", "--listen", "127.0.0.1:" + listen.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "--bind", "127.0.0.1:" + bind.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "--server", "127.0.0.1:" + echoPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "--rtt-ms", "20", "--loss-pct", "5", "--loss-ge-burst-mean", "4", "--mbps", "100", "--seed", "7",
+                    "--queue-kib", "1024", "--stats", statsPath);
+                try
+                {
+                    await shaper.WaitForStdoutAsync("SHAPER_READY");
+                    await RunToolAsync(host, benchDll, "probe", "--target", "127.0.0.1:" + listen.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        "--count", "400", "--interval-ms", "0", "--timeout-ms", "10", "--out", probePath);
+                    shaper.StdinLine("stop");
+                    Assert.True(shaper.WaitForExit(5000));
+                    return File.ReadAllText(statsPath);
+                }
+                finally { shaper.Dispose(); }
+            }
+            string statsAText = await RunOneAsync("a", listenA, bindA, Path.Combine(tmp, "shaper-a.json"), Path.Combine(tmp, "probe-a.json"));
+            string statsBText = await RunOneAsync("b", listenB, bindB, Path.Combine(tmp, "shaper-b.json"), Path.Combine(tmp, "probe-b.json"));
+            using JsonDocument statsA = JsonDocument.Parse(statsAText);
+            using JsonDocument statsB = JsonDocument.Parse(statsBText);
+            JsonElement root = statsA.RootElement;
+            Assert.Equal(4.0, root.GetProperty("config").GetProperty("lossGeBurstMeanPackets").GetDouble());
+            Assert.Contains("Gilbert-Elliott", root.GetProperty("config").GetProperty("model").GetString());
+            Assert.True(root.GetProperty("elapsedSeconds").GetDouble() > 0);
+            JsonElement forwardA = root.GetProperty("forward");
+            Assert.Equal("gilbert-elliott", forwardA.GetProperty("lossModel").GetString());
+            Assert.Equal(400, forwardA.GetProperty("PacketsIn").GetInt64());
+            Assert.InRange(forwardA.GetProperty("RandomLossPackets").GetInt64(), 1, 80);
+            Assert.True(forwardA.GetProperty("lossBursts").GetInt64() > 0);
+            Assert.True(forwardA.GetProperty("maxLossBurstPackets").GetInt64() >= 2);
+            JsonElement forwardB = statsB.RootElement.GetProperty("forward");
+            Assert.Equal(forwardA.GetProperty("RandomLossPackets").GetInt64(), forwardB.GetProperty("RandomLossPackets").GetInt64());
+            Assert.Equal(forwardA.GetProperty("lossBursts").GetInt64(), forwardB.GetProperty("lossBursts").GetInt64());
+            Assert.Equal(forwardA.GetProperty("maxLossBurstPackets").GetInt64(), forwardB.GetProperty("maxLossBurstPackets").GetInt64());
+        }
+        finally
+        {
+            echo?.Dispose();
+            try { Directory.Delete(tmp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
     public async Task Shaper_MultiEndpoint_RelaysDistinctClientSocketsThroughDistinctServerFacingPorts()
     {
         string benchDll = LocateBenchDll();
