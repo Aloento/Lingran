@@ -117,6 +117,34 @@ public sealed class SystemIcmpExitConnectorTests
         }
     }
 
+    [Fact]
+    public async Task Raw_ipv6_fallback_works_when_ping_sockets_are_unavailable()
+    {
+        if (!OperatingSystem.IsLinux() || !Socket.OSSupportsIPv6) return;
+        try
+        {
+            using Socket probe = new(AddressFamily.InterNetworkV6, SocketType.Raw, ProtocolType.IcmpV6);
+        }
+        catch (SocketException)
+        {
+            return; // Raw ICMPv6 sockets are not permitted for this test process.
+        }
+        bool pingSocketsDenied;
+        try
+        {
+            using Socket ping = new(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.IcmpV6);
+            pingSocketsDenied = false;
+        }
+        catch (SocketException)
+        {
+            pingSocketsDenied = true;
+        }
+        if (!pingSocketsDenied) return; // This environment does not force the raw fallback.
+
+        var connector = new SystemIcmpExitConnector(TimeSpan.FromSeconds(2));
+        await ExerciseAsync(connector, IPAddress.IPv6Loopback, "raw-ipv6-fallback");
+    }
+
     private static async Task ExerciseAsync(SystemIcmpExitConnector connector, IPAddress destination, string payload)
     {
         IIcmpExitConnection connection;

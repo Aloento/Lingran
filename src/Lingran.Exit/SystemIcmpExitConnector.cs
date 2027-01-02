@@ -262,7 +262,9 @@ public sealed class SystemIcmpExitConnector : IIcmpExitConnector
                 catch (SocketException)
                 {
                 }
-                if (family == AddressFamily.InterNetworkV6) socket.DualMode = false;
+                // Linux rejects IPV6_V6ONLY toggling on raw ICMPv6 sockets with EINVAL; raw ICMPv6
+                // sockets are inherently IPv6-only and must not have DualMode configured.
+                if (family == AddressFamily.InterNetworkV6 && socketType != SocketType.Raw) socket.DualMode = false;
                 socket.Bind(new IPEndPoint(family == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
                 socket.Connect(new IPEndPoint(destination, 0));
                 localAddress = (socket.LocalEndPoint as IPEndPoint)?.Address
