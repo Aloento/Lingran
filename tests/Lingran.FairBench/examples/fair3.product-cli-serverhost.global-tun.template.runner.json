@@ -1,0 +1,66 @@
+{
+  "name": "lingran-fair3-product-cli-serverhost-global-tun-template",
+  "targetHost": "{exitHost}",
+  "server": {
+    "exe": "product/server/Lingran.ServerHost",
+    "args": [
+      "serve",
+      "--config",
+      "{runDir}/server.json",
+      "--allow-external-certificate-files"
+    ],
+    "readyLogs": [
+      "serve: listening"
+    ]
+  },
+  "client": {
+    "exe": "product/cli/lingran",
+    "args": [
+      "run",
+      "--config",
+      "{runDir}/client.json",
+      "--trust-root",
+      "{runDir}/fixtures/root.pem"
+    ],
+    "env": {
+      "LINGRAN_FAIR_EDGE_TOKEN": "{credential}"
+    },
+    "readyLogs": [
+      "run: listening on 127.0.0.1:"
+    ]
+  },
+  "socks5": {
+    "host": "127.0.0.1",
+    "port": "{socksPort}"
+  },
+  "fair3": {
+    "entry": "product-cli-serverhost-global-tun",
+    "scope": "Blocked descriptive template for measuring the new three-carrier contract (StreamCoreV1, FastTCP raw and TLS-TCP) across UDP echo, bidirectional UDP datagrams and IPv4/IPv6 ICMP through one product CLI/ServerHost global TUN entry. The template is not launchable for fair-3traffic on base f45ee3dd.",
+    "baseCommit": "f45ee3ddb03806dd71dbd68e8ca6edd38de86145",
+    "description": "The base product CLI/ServerHost exposes TCP proxy entries and a separate explicit QUIC-L3/1 raw-IP opt-in (--l3 / l3 config). On f45ee3dd the three-carrier quicStream contract is not wired to a unified global TUN entry and its StreamCoreV1/TLS-TCP profiles are TCP-only. The QUIC-L3/1 entry is a different carrier and must not be counted as this contract.",
+    "capabilities": {
+      "udp-echo": {
+        "status": "blocked",
+        "reason": "Base f45ee3dd has no product global TUN entry for the three-carrier contract, and StreamCoreV1/TLS-TCP quicStream profiles are TCP-only (no UDP exit/DATAGRAM or UDP echo relay). The explicit --l3/QUIC-L3/1 raw-IP opt-in is a separate carrier, not accepted as this entry; no product CLI/ServerHost command is invented here."
+      },
+      "udp-stream": {
+        "status": "blocked",
+        "reason": "Base f45ee3dd has no three-carrier UDP DATAGRAM/continuous datagram path through a unified global TUN entry. StreamCoreV1/TLS-TCP quicStream are TCP-only and the --l3/QUIC-L3/1 opt-in is a separate carrier. Local socket-mode udp-bench is only a benchmark self-test, not product UDP support."
+      },
+      "icmp4": {
+        "status": "blocked",
+        "reason": "Base f45ee3dd does not wire ICMPv4 through the three-carrier product CLI/ServerHost entry. Only the separate explicit QUIC-L3/1 raw-IP opt-in carries raw IP and is not the new three-carrier contract. System ICMP tests here are local socket-entry self-tests only."
+      },
+      "icmp6": {
+        "status": "blocked",
+        "reason": "Base f45ee3dd does not wire ICMPv6 through the three-carrier product CLI/ServerHost entry. Only the separate explicit QUIC-L3/1 raw-IP opt-in carries raw IP and is not the new three-carrier contract. System ICMP tests here are local socket-entry self-tests only."
+      }
+    },
+    "notes": [
+      "Do not launch this template as evidence: fair3 status blocked makes udp-bench/icmp-echo return exit code 3 without starting server or client.",
+      "Server/client args shown are conventional product invocations for a future wired entry; they are not validated for this blocked capability.",
+      "Existing TCP FairBench rows for the product remain valid under run/proxy; they do not satisfy UDP echo, UDP stream or ICMP traffic for this new contract.",
+      "After a product base wires the three-carrier global TUN entry, replace this declaration only with verified runner commands, target/peer, ready markers, stats and shaping evidence."
+    ]
+  }
+}

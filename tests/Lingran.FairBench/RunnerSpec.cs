@@ -31,6 +31,8 @@ public sealed class RunnerSpec
     public List<string> EvidenceFiles { get; set; } = new();
     /// <summary>Runner-declared external shaping/topology metadata (for example isolated netns/veth/TUN + tc-netem). Use with --transport-shape none; never combined with FairBench's own shaper/netem.</summary>
     public RunnerShaping Shaping { get; set; } = new();
+    /// <summary>Optional fair-3traffic capability declaration. Absent means legacy FairBench runner (TCP SOCKS5 or UDP relay); new traffic commands require an explicit ready capability.</summary>
+    public RunnerFair3? Fair3 { get; set; }
 
     public static RunnerSpec Load(string path)
     {
@@ -68,6 +70,21 @@ public sealed class RunnerSpec
         spec.Shaping ??= new();
         spec.Shaping.Commands ??= new();
         spec.Shaping.Limitations ??= new();
+        if (spec.Fair3 is not null)
+        {
+            spec.Fair3.Capabilities ??= new(StringComparer.Ordinal);
+            spec.Fair3.Notes ??= new();
+            var normalized = new Dictionary<string, RunnerTrafficCapability>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, RunnerTrafficCapability> pair in spec.Fair3.Capabilities)
+            {
+                if (pair.Value is null) throw new ArgumentException("fair3.capabilities entries must not be null: " + pair.Key);
+                pair.Value.Status = (pair.Value.Status ?? "not_run").Trim().ToLowerInvariant();
+                if (pair.Value.Status is not ("ready" or "blocked" or "not_run"))
+                    throw new ArgumentException("fair3.capabilities." + pair.Key + ".status must be ready, blocked or not_run");
+                normalized[pair.Key] = pair.Value;
+            }
+            spec.Fair3.Capabilities = normalized;
+        }
         NormalizeProcess(spec.Server);
         NormalizeProcess(spec.Client);
     }
@@ -78,6 +95,44 @@ public sealed class RunnerSpec
         process.ReadyLogs ??= new();
         process.ReadyRegexes ??= new();
         process.Env ??= new(StringComparer.Ordinal);
+    }
+}
+
+/// <summary>Traffic capability declaration for fair-3traffic. Only an explicit ready capability allows a benchmark run; blocked and not_run are reported without launching runner processes.</summary>
+public sealed class RunnerFair3
+{
+    /// <summary>Entry name, for example product-cli-serverhost-global-tun or tls-tcp.</summary>
+    public string Entry { get; set; } = "";
+    /// <summary>What this runner covers and, importantly, what it does not cover.</summary>
+    public string Scope { get; set; } = "";
+    /// <summary>Base product commit whose capability matrix this declaration describes.</summary>
+    public string BaseCommit { get; set; } = "";
+    public string Description { get; set; } = "";
+    /// <summary>Mode keys udp-echo, udp-stream, icmp4, icmp6 each map to status ready/blocked/not_run with a reason.</summary>
+    public Dictionary<string, RunnerTrafficCapability> Capabilities { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> Notes { get; set; } = new();
+}
+
+public sealed class RunnerTrafficCapability
+{
+    /// <summary>ready: runnable entry; blocked: product/base lacks the capability; not_run: capability exists but this host/window did not execute it.</summary>
+    public string Status { get; set; } = "not_run";
+    public string Reason { get; set; } = "";
+}
+
+public static class RunnerFair3Validation
+{
+    public static (string Status, string Reason, RunnerTrafficCapability? Capability) Evaluate(RunnerSpec spec, string mode)
+    {
+        if (spec.Fair3 is null) return ("blocked", "runner does not declare fair3 capability metadata; legacy FairBench runners are not accepted as fair-3traffic entries", null);
+        if (!spec.Fair3.Capabilities.TryGetValue(mode, out RunnerTrafficCapability? capability))
+            return ("blocked", "fair3.capabilities does not declare mode '" + mode + "'", null);
+        string status = (capability.Status ?? "not_run").Trim().ToLowerInvariant();
+        if (status is not ("ready" or "blocked" or "not_run")) status = "blocked";
+        string reason = string.IsNullOrWhiteSpace(capability.Reason)
+            ? (status == "blocked" ? "runner declares mode blocked without detail" : "")
+            : capability.Reason;
+        return (status, reason, capability);
     }
 }
 

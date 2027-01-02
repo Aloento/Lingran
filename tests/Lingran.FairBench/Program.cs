@@ -33,6 +33,9 @@ internal static class Program
             {
                 "shaper" => Shaper.Run(rest),
                 "udp-echo" => Probe.RunEcho(rest),
+                "udp-bench" => UdpBenchCommand.Run(rest),
+                "udp-peer" => UdpPeerCommand.Run(rest),
+                "icmp-echo" => IcmpEchoCommand.Run(rest),
                 "probe" => Probe.RunProbe(rest),
                 "streamcore-server" => StreamCorePeer.RunServer(rest).GetAwaiter().GetResult(),
                 "streamcore-client" => StreamCorePeer.RunClient(rest).GetAwaiter().GetResult(),
@@ -75,6 +78,9 @@ internal static class Program
         writer.WriteLine("                    byte-paced bidirectional bandwidth cap, bounded in-system buffer.");
         writer.WriteLine("  udp-echo          Loopback UDP echo endpoint used only to validate the shaper.");
         writer.WriteLine("  probe             Sequential RTT/loss ping probe and optional flood goodput probe.");
+        writer.WriteLine("  udp-bench         fair-3traffic UDP echo or continuous stream/bidirectional datagram benchmark with exact payload/SHA metrics.");
+        writer.WriteLine("  udp-peer          Standalone UDP echo/sink target for local socket and runner traffic tests (not a proxy).");
+        writer.WriteLine("  icmp-echo         fair-3traffic ICMP echo (IPv4/IPv6) via System.Net.NetworkInformation.Ping with loss/RTT/payload verification.");
         writer.WriteLine("  streamcore-server Raw StreamCore engine receiver process (no TLS 1.3/TS1Q layer).");
         writer.WriteLine("  streamcore-client Raw StreamCore engine generator/sender process.");
         writer.WriteLine("  fasttcp-weaknet   Run/normalize the FastTCP synthetic-shim weaknet arm into explicit FairBench-shaped fields");

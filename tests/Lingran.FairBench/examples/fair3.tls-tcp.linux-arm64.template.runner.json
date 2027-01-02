@@ -1,0 +1,93 @@
+{
+  "name": "lingran-fair3-tls-tcp-linux-arm64-template",
+  "targetHost": "{exitHost}",
+  "fixtures": {
+    "pki": {
+      "root": "{runDir}/fixtures/root.pem",
+      "certificate": "{runDir}/fixtures/server-chain.pem",
+      "privateKey": "{runDir}/fixtures/server-key.pem",
+      "commonName": "localhost",
+      "subjectAlternativeNames": [
+        "localhost",
+        "127.0.0.1"
+      ]
+    },
+    "bearerTokenStore": "{runDir}/fixtures/token-store"
+  },
+  "server": {
+    "exe": "server/Lingran.ServerHost",
+    "args": [
+      "serve",
+      "--config",
+      "{runDir}/server.json",
+      "--allow-external-certificate-files"
+    ],
+    "readyLogs": [
+      "serve: listening",
+      "carrier: T1/TLS-TCP",
+      "profile: tlsTcpV1",
+      "tls-tcp:"
+    ]
+  },
+  "client": {
+    "exe": "cli/lingran",
+    "args": [
+      "run",
+      "--config",
+      "{runDir}/client.json",
+      "--trust-root",
+      "{runDir}/fixtures/root.pem"
+    ],
+    "env": {
+      "LINGRAN_FAIR_EDGE_TOKEN": "{credential}"
+    },
+    "readyLogs": [
+      "run: listening on 127.0.0.1:",
+      "carrier: T1/TLS-TCP"
+    ],
+    "readyTcp": "127.0.0.1:{socksPort}"
+  },
+  "socks5": {
+    "host": "127.0.0.1",
+    "port": "{socksPort}"
+  },
+  "files": [
+    {
+      "path": "{runDir}/server.json",
+      "content": "{\n  \"version\": 1,\n  \"domains\": [\n    \"localhost\"\n  ],\n  \"listeners\": [\n    {\n      \"id\": \"primary\",\n      \"bind\": \"127.0.0.1\",\n      \"port\": {listenerPort}\n    }\n  ],\n  \"certificate\": {\n    \"kind\": \"manualPem\",\n    \"certificate\": {\n      \"path\": \"{runDir}/fixtures/server-chain.pem\"\n    },\n    \"privateKey\": {\n      \"path\": \"{runDir}/fixtures/server-key.pem\"\n    }\n  },\n  \"cover\": {\n    \"mode\": \"welcome\",\n    \"welcome\": {\n      \"brandName\": \"Lingran FairBench\"\n    }\n  },\n  \"quicStream\": {\n    \"profile\": \"tlsTcpV1\",\n    \"bind\": \"127.0.0.1\",\n    \"port\": {serverPort},\n    \"tokenStoreDirectory\": \"{runDir}/fixtures/token-store\",\n    \"allow\": [\n      {\n        \"cidr\": \"{exitHost}/32\",\n        \"ports\": [\n          {targetPort}\n        ]\n      }\n    ]\n  }\n}"
+    },
+    {
+      "path": "{runDir}/client.json",
+      "content": "{\n  \"version\": 1,\n  \"localProxy\": {\n    \"bind\": \"127.0.0.1\",\n    \"port\": {socksPort}\n  },\n  \"nodes\": [\n    {\n      \"id\": \"edge-a\",\n      \"name\": \"Edge A\",\n      \"endpoint\": \"https://127.0.0.1:{proxyPort}/\",\n      \"serverName\": \"localhost\",\n      \"credential\": {\n        \"kind\": \"environment\",\n        \"name\": \"LINGRAN_FAIR_EDGE_TOKEN\"\n      }\n    }\n  ],\n  \"pools\": [\n    {\n      \"id\": \"primary\",\n      \"members\": [\n        \"edge-a\"\n      ],\n      \"selector\": \"failover\"\n    }\n  ],\n  \"policy\": {\n    \"defaultPool\": \"primary\",\n    \"rulesVersion\": 1,\n    \"rules\": [\n      {\n        \"id\": \"fairbench-exit-route\",\n        \"match\": {\n          \"destinationCidr\": [\n            \"{exitHost}/32\"\n          ],\n          \"destinationPorts\": [\n            {targetPort}\n          ],\n          \"transport\": \"tcp\"\n        },\n        \"action\": \"route\",\n        \"pool\": \"primary\"\n      }\n    ]\n  },\n  \"quicStream\": {\n    \"profile\": \"tlsTcpV1\"\n  }\n}"
+    }
+  ],
+  "fair3": {
+    "entry": "tls-tcp",
+    "scope": "Fair-3traffic capability declaration for the existing Lingran T1/TLS-TCP product runner (TCP SOCKS5 proxy only). This template is descriptive: UDP and ICMP capabilities are blocked on base f45ee3dd and no traffic command may launch it as a ready three-carrier entry.",
+    "baseCommit": "f45ee3ddb03806dd71dbd68e8ca6edd38de86145",
+    "description": "Blocked template derived from t1.product.linux-arm64.runner.json with the same server/client args and fixtures for TCP FairBench runs. The T1/TLS-TCP profile carries only TCP; there is no UDP DATAGRAM or ICMP echo path in this unified entry.",
+    "capabilities": {
+      "udp-echo": {
+        "status": "blocked",
+        "reason": "TLS-TCP (profile tlsTcpV1, T1) on base f45ee3dd is TCP-only. The product UDP ASSOCIATE path fails closed because this exit is not an IClientHostDirectUdpExit, and no UDP echo relay is configured through T1. Do not present the bench's local UDP sockets or relay-only UdpRelayCommand as T1 UDP support."
+      },
+      "udp-stream": {
+        "status": "blocked",
+        "reason": "TLS-TCP (profile tlsTcpV1, T1) on base f45ee3dd is TCP-only and exposes no bidirectional UDP datagram stream or DATAGRAM path. Local udp-bench stream mode is a socket-level measurement only and is not a T1 carrier measurement."
+      },
+      "icmp4": {
+        "status": "blocked",
+        "reason": "TLS-TCP/T1 on base f45ee3dd terminates TCP on a SOCKS5 proxy and does not carry ICMPv4. The QUIC-L3/1 raw-IP opt-in is a separate carrier and is not part of this three-carrier TLS-TCP entry."
+      },
+      "icmp6": {
+        "status": "blocked",
+        "reason": "TLS-TCP/T1 on base f45ee3dd terminates TCP on a SOCKS5 proxy and does not carry ICMPv6. The QUIC-L3/1 raw-IP opt-in is a separate carrier and is not part of this three-carrier TLS-TCP entry."
+      }
+    },
+    "notes": [
+      "TCP FairBench (existing run/proxy commands) remains the only measured traffic for this template; do not change its legacy behavior.",
+      "The local icmp-echo and udp-bench commands measure the host socket entry only; they are not product TLS-TCP support.",
+      "After a future base wires UDP/ICMP through this entry, change only verified capabilities to ready and supply the real target/peer and runner evidence."
+    ]
+  }
+}

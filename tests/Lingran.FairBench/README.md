@@ -1583,3 +1583,42 @@ dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --a
   is made here. Existing r4fec2 A1 data is Fate-default, 0%/1% only; old 72.26-style numbers are Brutal100.
 - All raw A1 evidence and the new recipe manifest stay in ignored tmp or documentation/templates only; no upstream
   binaries or generated run JSON are committed. This branch changes only README/manifest/test, no product logic.
+
+## 24. fair-3traffic: UDP and ICMP traffic measurement (local socket entry; product entry blocked)
+
+Added pure-C# traffic commands alongside the unchanged TCP FairBench:
+
+- `udp-bench` (`TrafficMetrics.cs`, `UdpBenchCommand.cs`): deterministic 32-byte bench header + `PayloadGenerator(seed)` app payload, local loopback UDP echo, local continuous one-way or bidirectional datagram streams, external `udp-peer` echo target, exact payload/SHA-256, loss/duplicate/corrupt/unknown/reorder counts, nearest-rank p50/p95/p99, goodput, delivery rate, app bytes and CPU-s/GiB; optional generic runner adapter path.
+- `udp-peer`: standalone echo/sink UDP target used by external-target and synthetic ready-runner tests; supports ephemeral `:0` listen ports and optional JSON stats.
+- `icmp-echo` (`IcmpEchoCommand.cs`): IPv4/IPv6 echo through `System.Net.NetworkInformation.Ping` with deterministic payload, per-payload SHA-256, matched/mismatch/timeout/error counts, RTT percentiles, CPU and explicit blocked classification for permission/protocol limitations (no raw-socket bypass).
+- `RunnerSpec.Fair3` (`RunnerSpec.cs`, `TrafficRunnerSession.cs`): explicit `ready`/`blocked`/`not_run` capability metadata with reasons and base commit; blocked/not_run writes a report and exits 3 without starting children; ready uses existing runner shaping validation, fixture generation, ready logs, observations, mapped/raw stats, evidence file hashes and cleanup reporting. Ready echo adapter is exercised by a synthetic test; stream runner needs a peer report channel before it can be marked ready.
+
+Committed templates (both descriptive and blocked on base `f45ee3ddb03806dd71dbd68e8ca6edd38de86145`):
+
+- `examples/fair3.product-cli-serverhost.global-tun.template.runner.json`: product CLI/ServerHost three-carrier global TUN entry not wired for UDP/ICMP; StreamCoreV1/TLS-TCP `quicStream` are TCP-only; explicit `--l3` QUIC-L3/1 is a separate carrier and not counted.
+- `examples/fair3.tls-tcp.linux-arm64.template.runner.json`: derived from the existing T1/TLS-TCP Linux arm64 runner; TCP-only, all four UDP/ICMP capabilities blocked.
+
+Commands and tests (Windows 10 local host, .NET 11.0.1):
+
+```powershell
+dotnet build tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj -c Release
+dotnet test tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj -c Release --no-build
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll udp-bench --mode echo --local-loopback --datagrams 2000 --warmup-datagrams 200 --datagram-bytes 1200 --seed 101 --send-rate-mbps 100 --drain-ms 1000 --timeout-seconds 30 --out local-udp-echo.json
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll udp-bench --mode stream --bidirectional --local-loopback --datagrams 3000 --warmup-datagrams 300 --datagram-bytes 1200 --seed 251 --send-rate-mbps 50 --drain-ms 2000 --timeout-seconds 30 --out local-udp-bidir.json
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll icmp-echo --family ipv6 --target ::1 --count 50 --size 64 --interval-ms 10 --timeout-ms 1000 --seed 401 --out local-icmp6.json
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll udp-bench --mode echo --runner tests/Lingran.FairBench/examples/fair3.product-cli-serverhost.global-tun.template.runner.json --upstream-dir tmp/missing --transport-shape none --out blocked-product.json
+```
+
+Test status: 39/39 FairBench tests pass (25 pre-existing TCP/FairBench tests unchanged + 14 new `Fair3TrafficTests`), build 0 warnings/0 errors. New tests cover packet layout/echo rewrite, deterministic payload/zero boundary, exact/loss/duplicate/corrupt/unknown/reorder tracking, runner capability validation, committed templates, blocked-template exit 3 and no report, paced local echo/stream/bidir, external `udp-peer` echo, local ICMPv4/IPv6 exact or explicit blocked, ICMP classifier, synthetic ready-runner evidence collection, and rejection of `--transport-shape udp` when no shaper is attached.
+
+Local socket-entry results (3 replicates per row, median [min..max]; **not product, not shaped, not WAN**; raw JSON/logs in ignored `C:/Codes/Lingran/tmp/fair-3traffic-local/` and `matrix/`):
+
+| Case | Delivered / expected app bytes | Goodput Mbps median [min..max] | p95 ms median [min..max] | CPU-s/delivered GiB median [min..max] | exact SHA |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| UDP echo local, 2000×1200 B / warmup 200 / 100 Mbps pacing / seeds 101-103 | 2,400,000 / 2,400,000 each | 97.54 [97.536..98.453] | 0.3998 [0.2398..0.8825] | 116.51 [116.51..132.04] | 3/3 |
+| UDP stream one-way local, 3000×1200 B / warmup 300 / 100 Mbps pacing / seeds 301-303 | 3,600,000 / 3,600,000 each | 97.508 [97.504..97.512] | 0.0882 [0.0479..0.1340] | 108.74 [103.56..119.10] | 3/3 |
+| UDP stream bidirectional local, 3000×1200 B per dir / warmup 300 / 50 Mbps pacing / seeds 251-253 | 7,200,000 / 7,200,000 each | fwd 48.74 [48.739..48.751], rev 48.73 [48.721..48.737] | fwd 0.0905 [0.0543..0.1011], rev 0.1533 [0.0653..0.2243] | 196.77 [194.18..214.89] | 3/3 |
+| ICMPv4 127.0.0.1, 50×64 B / interval 10 ms / seeds 401-403 | 3,200 B matched / 3,200 B sent each | 0.03332 [0.03322..0.03349] | 1.0364 [0.7795..1.2110] | 31,457 [15,729..36,700] | 3/3 |
+| ICMPv6 ::1, 50×64 B / interval 10 ms / seeds 401-403 | 3,200 B matched / 3,200 B sent each | 0.03331 [0.03245..0.03333] | 0.9984 [0.9589..1.2189] | 41,943 [31,457..89,129] | 3/3 |
+
+Observed variance: an exploratory 100 Mbps paced bidir run (seed 202) lost 2 of 7200 datagrams (delivered 7,197,600 / 7,200,000; `exactPayloadSha256=false`, received hash null, zero corrupt). Unpaced local 3000-packet bursts dropped 4-24% in kernel socket buffers and correctly reported `exact=false`. Local numbers are loopback socket-entry self-tests only; no upstream binaries, no product carrier, no shaped WAN run and no wire/app ratio are claimed. `--transport-shape udp` is rejected because no FairBench UDP shaper is attached to `udp-bench`/`icmp-echo`; future shaped matrices need runner-owned netns/veth/TUN + tc-netem or an integrated shaper with explicit kernel softirq CPU accounting.
