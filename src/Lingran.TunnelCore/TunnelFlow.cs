@@ -37,6 +37,12 @@ public sealed class TunnelFlow : IEntryTcpFlow
     private int _effectiveMaxObserved;
     private bool _recoveryActive;
     private bool _recoveryJustOpened;
+    private int _recoveryHeadroomBytes;
+    private int _recoveryHeadroomPeak;
+    private long _recoveryDecayCount;
+    private readonly int _headroomPercent;
+    private readonly int _minHeadroomBytes;
+    private readonly int _deadbandPercent;
     private long _inFlightBytes;
     private bool _initialCreditSeen;
     private readonly Queue<SendStamp> _sendStamps = new();
@@ -99,6 +105,9 @@ public sealed class TunnelFlow : IEntryTcpFlow
         {
             _effectiveWindowEnabled = true;
             _adaptiveWindow = false;
+            _headroomPercent = 0;
+            _minHeadroomBytes = 0;
+            _deadbandPercent = 0;
             _effectiveWindowFloor = _effectiveWindowCap;
             _effectiveBaseWindow = Math.Clamp(settings.FixedBytes, 1, _effectiveWindowCap);
             _effectiveWindow = _effectiveBaseWindow;
@@ -107,6 +116,9 @@ public sealed class TunnelFlow : IEntryTcpFlow
         {
             _effectiveWindowEnabled = true;
             _adaptiveWindow = true;
+            _headroomPercent = settings.HeadroomPercent;
+            _minHeadroomBytes = settings.MinHeadroomBytes;
+            _deadbandPercent = settings.DeadbandPercent;
             _effectiveWindowFloor = Math.Max(1, Math.Min(settings.FloorBytes, _effectiveWindowCap));
             _effectiveBaseWindow = Math.Clamp(settings.StartBytes, _effectiveWindowFloor, _effectiveWindowCap);
             _effectiveWindow = _effectiveBaseWindow;
@@ -115,6 +127,9 @@ public sealed class TunnelFlow : IEntryTcpFlow
         {
             _effectiveWindowEnabled = false;
             _adaptiveWindow = false;
+            _headroomPercent = 0;
+            _minHeadroomBytes = 0;
+            _deadbandPercent = 0;
             _effectiveWindowFloor = 0;
             _effectiveBaseWindow = windowBytes;
             _effectiveWindow = windowBytes;
@@ -359,7 +374,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
     private void AccountReturnedCreditLocked(uint credit)
     {
         long now = Stopwatch.GetTimestamp();
-        bool starved = _effectiveWaitStartTicks != 0
+        bool starved = _srttSeconds > 0 && _effectiveWaitStartTicks != 0
             && Stopwatch.GetElapsedTime(_effectiveWaitStartTicks, now).TotalSeconds >= StarvationThresholdSeconds();
         if (_sendStamps.Count > 0)
         {
@@ -393,35 +408,34 @@ public sealed class TunnelFlow : IEntryTcpFlow
         }
         _effectiveWaitStartTicks = 0;
         _lastCreditReturnTicks = now;
-        if (!_recoveryActive && starved && _effectiveBaseWindow < _effectiveWindowCap)
+        if (starved && OpenRecoveryHeadroomLocked(true))
         {
-            OpenRecoveryHeadroomLocked(true);
             _recoveryJustOpened = true;
         }
     }
 
-    private double StarvationThresholdSeconds() => Math.Max(0.05, _srttSeconds > 0 ? _srttSeconds * 1.5 : 0.1);
+    private double StarvationThresholdSeconds() => _srttSeconds > 0 ? Math.Max(0.05, _srttSeconds * 1.5) : 0.25;
 
     private void UpdateAdaptiveWindowLocked()
     {
         long observed = _owner.ReorderStallCount;
         bool reorderNew = observed > _lastObservedReorderStalls;
         if (reorderNew) _lastObservedReorderStalls = observed;
+        bool opened = false;
         if (reorderNew)
         {
             _reorderRecoveryCount++;
-            if (_effectiveBaseWindow < _effectiveWindowCap)
+            // Reorder stalls only justify recovery headroom when the sender was actually
+            // effective-window limited (or is still inside an open recovery episode).
+            if (_effectiveLimitedSinceCredit || _recoveryActive)
             {
-                if (!_recoveryActive) _recoveryTriggerCount++;
-                _recoveryActive = true;
-                SetEffectiveWindowLocked(_effectiveWindowCap);
+                opened = OpenRecoveryHeadroomLocked(false);
+                if (opened) _recoveryJustOpened = true;
             }
         }
-        else if (_recoveryActive && !_recoveryJustOpened)
+        if (_recoveryActive && !_recoveryJustOpened)
         {
-            _recoveryActive = false;
-            _recoveryWithdrawCount++;
-            SetEffectiveWindowLocked(_effectiveBaseWindow);
+            DecayRecoveryHeadroomLocked();
         }
         _recoveryJustOpened = false;
         if (_minRttSeconds > 0 && _rateEstimate > 0)
@@ -429,31 +443,64 @@ public sealed class TunnelFlow : IEntryTcpFlow
             double bdpBytes = _rateEstimate * _minRttSeconds;
             long target = (long)Math.Round(bdpBytes * AdaptiveBdpMultiplier);
             target = Math.Clamp(target, _effectiveWindowFloor, _effectiveWindowCap);
-            if (_effectiveLimitedSinceCredit && !_recoveryActive && target > _effectiveBaseWindow)
+            long deadband = (long)_effectiveBaseWindow * _deadbandPercent / 100;
+            if (_effectiveLimitedSinceCredit && !_recoveryActive && target > _effectiveBaseWindow + deadband)
             {
                 long step = Math.Max(32L * 1024L, _effectiveBaseWindow / 2L);
                 _effectiveBaseWindow = (int)Math.Min(target, _effectiveBaseWindow + step);
                 _effectiveGrowCount++;
             }
-            if (target < _effectiveBaseWindow)
+            if (target + deadband < _effectiveBaseWindow)
             {
-                long step = Math.Max(16L * 1024L, _effectiveBaseWindow / 8L);
+                long step = Math.Max(16L * 1024L, _effectiveBaseWindow / 16L);
                 _effectiveBaseWindow = (int)Math.Max(target, _effectiveBaseWindow - step);
                 _effectiveShrinkCount++;
             }
         }
         _effectiveBaseWindow = Math.Clamp(_effectiveBaseWindow, _effectiveWindowFloor, _effectiveWindowCap);
-        if (!_recoveryActive) SetEffectiveWindowLocked(_effectiveBaseWindow);
+        SetEffectiveWindowLocked(_recoveryActive
+            ? Math.Min(_effectiveWindowCap, _effectiveBaseWindow + _recoveryHeadroomBytes)
+            : _effectiveBaseWindow);
         _effectiveLimitedSinceCredit = false;
     }
 
-    private void OpenRecoveryHeadroomLocked(bool starvation)
+    private bool OpenRecoveryHeadroomLocked(bool starvation)
     {
-        if (_recoveryActive || _effectiveBaseWindow >= _effectiveWindowCap) return;
+        if (_effectiveBaseWindow >= _effectiveWindowCap) return false;
+        long percentBytes = (long)_effectiveBaseWindow * _headroomPercent / 100;
+        long desired = Math.Max(_minHeadroomBytes, percentBytes);
+        int capRoom = _effectiveWindowCap - _effectiveBaseWindow;
+        if (desired > capRoom) desired = capRoom;
+        if (desired <= 0) return false;
+        int desiredBytes = (int)desired;
+        if (_recoveryActive && desiredBytes <= _recoveryHeadroomBytes) return false;
+        bool wasActive = _recoveryActive;
         _recoveryActive = true;
-        _recoveryTriggerCount++;
+        _recoveryHeadroomBytes = Math.Max(_recoveryHeadroomBytes, desiredBytes);
+        if (_recoveryHeadroomBytes > _recoveryHeadroomPeak) _recoveryHeadroomPeak = _recoveryHeadroomBytes;
+        if (!wasActive) _recoveryTriggerCount++;
         if (starvation) _creditStarvationCount++;
-        SetEffectiveWindowLocked(_effectiveWindowCap);
+        SetEffectiveWindowLocked(Math.Min(_effectiveWindowCap, _effectiveBaseWindow + _recoveryHeadroomBytes));
+        return true;
+    }
+
+    private void DecayRecoveryHeadroomLocked()
+    {
+        int next = _recoveryHeadroomBytes / 2;
+        int floor = Math.Max(64 * 1024, _effectiveBaseWindow / 32);
+        if (next < floor) next = 0;
+        _recoveryHeadroomBytes = next;
+        _recoveryDecayCount++;
+        if (next == 0)
+        {
+            _recoveryActive = false;
+            _recoveryWithdrawCount++;
+            SetEffectiveWindowLocked(_effectiveBaseWindow);
+        }
+        else
+        {
+            SetEffectiveWindowLocked(Math.Min(_effectiveWindowCap, _effectiveBaseWindow + next));
+        }
     }
 
     private void SetEffectiveWindowLocked(int bytes)
@@ -480,6 +527,8 @@ public sealed class TunnelFlow : IEntryTcpFlow
                 + " shrinks=" + _effectiveShrinkCount.ToString(CultureInfo.InvariantCulture)
                 + " recoveryTriggers=" + _recoveryTriggerCount.ToString(CultureInfo.InvariantCulture)
                 + " withdraws=" + _recoveryWithdrawCount.ToString(CultureInfo.InvariantCulture)
+                + " decays=" + _recoveryDecayCount.ToString(CultureInfo.InvariantCulture)
+                + " headroomPeak=" + _recoveryHeadroomPeak.ToString(CultureInfo.InvariantCulture)
                 + " creditStarvations=" + _creditStarvationCount.ToString(CultureInfo.InvariantCulture)
                 + " reorderRecoveries=" + _reorderRecoveryCount.ToString(CultureInfo.InvariantCulture)
                 + " rateMbps=" + (_rateEstimate * 8.0 / 1_000_000.0).ToString("F1", CultureInfo.InvariantCulture)
@@ -647,10 +696,9 @@ public sealed class TunnelFlow : IEntryTcpFlow
                                 _lastObservedReorderStalls = observed;
                                 _reorderRecoveryCount++;
                             }
-                            bool starvation = Stopwatch.GetElapsedTime(_effectiveWaitStartTicks, now).TotalSeconds >= StarvationThresholdSeconds();
-                            if (!_recoveryActive && (reorderNew || starvation) && _effectiveBaseWindow < _effectiveWindowCap)
+                            bool starvation = _srttSeconds > 0 && Stopwatch.GetElapsedTime(_effectiveWaitStartTicks, now).TotalSeconds >= StarvationThresholdSeconds();
+                            if ((reorderNew || starvation) && OpenRecoveryHeadroomLocked(starvation))
                             {
-                                OpenRecoveryHeadroomLocked(starvation);
                                 _effectiveWaitStartTicks = 0;
                                 retryNow = true;
                             }

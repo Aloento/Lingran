@@ -38,6 +38,17 @@ public sealed class AdaptiveEffectiveWindowTests
         Assert.Equal(TunnelEffectiveWindowMode.Adaptive, adaptive.Mode);
         Assert.Equal(2097152, adaptive.FloorBytes);
         Assert.Equal(1048576, adaptive.StartBytes);
+        Assert.Equal(TunnelEffectiveWindowTuning.DefaultHeadroomPercent, adaptive.HeadroomPercent);
+        Assert.Equal(TunnelEffectiveWindowTuning.DefaultMinHeadroomBytes, adaptive.MinHeadroomBytes);
+        Assert.Equal(TunnelEffectiveWindowTuning.DefaultDeadbandPercent, adaptive.DeadbandPercent);
+
+        env[TunnelEffectiveWindowTuning.HeadroomPercentVariable] = "250";
+        env[TunnelEffectiveWindowTuning.MinHeadroomVariable] = "0";
+        env[TunnelEffectiveWindowTuning.DeadbandVariable] = "5";
+        TunnelEffectiveWindowSettings tuned = TunnelEffectiveWindowTuning.FromEnvironment(k => env.GetValueOrDefault(k));
+        Assert.Equal(250, tuned.HeadroomPercent);
+        Assert.Equal(0, tuned.MinHeadroomBytes);
+        Assert.Equal(5, tuned.DeadbandPercent);
 
         env[TunnelEffectiveWindowTuning.FixedVariable] = "8388608";
         TunnelEffectiveWindowSettings fixedWindow = TunnelEffectiveWindowTuning.FromEnvironment(k => env.GetValueOrDefault(k));
@@ -53,10 +64,16 @@ public sealed class AdaptiveEffectiveWindowTests
         env[TunnelEffectiveWindowTuning.AdaptiveVariable] = "1";
         env.Remove(TunnelEffectiveWindowTuning.FloorVariable);
         env.Remove(TunnelEffectiveWindowTuning.StartVariable);
+        env.Remove(TunnelEffectiveWindowTuning.HeadroomPercentVariable);
+        env.Remove(TunnelEffectiveWindowTuning.MinHeadroomVariable);
+        env.Remove(TunnelEffectiveWindowTuning.DeadbandVariable);
         TunnelEffectiveWindowSettings adaptiveDefault = TunnelEffectiveWindowTuning.FromEnvironment(k => env.GetValueOrDefault(k));
         Assert.Equal(TunnelEffectiveWindowMode.Adaptive, adaptiveDefault.Mode);
         Assert.Equal(TunnelEffectiveWindowTuning.DefaultFloorBytes, adaptiveDefault.FloorBytes);
         Assert.Equal(TunnelEffectiveWindowTuning.DefaultStartBytes, adaptiveDefault.StartBytes);
+        Assert.Equal(TunnelEffectiveWindowTuning.DefaultHeadroomPercent, adaptiveDefault.HeadroomPercent);
+        Assert.Equal(TunnelEffectiveWindowTuning.DefaultMinHeadroomBytes, adaptiveDefault.MinHeadroomBytes);
+        Assert.Equal(TunnelEffectiveWindowTuning.DefaultDeadbandPercent, adaptiveDefault.DeadbandPercent);
         env[TunnelEffectiveWindowTuning.FixedVariable] = "16777217";
         env[TunnelEffectiveWindowTuning.AdaptiveVariable] = "0";
         Assert.Equal(TunnelEffectiveWindowMode.Off, TunnelEffectiveWindowTuning.FromEnvironment(k => env.GetValueOrDefault(k)).Mode);
@@ -111,26 +128,17 @@ public sealed class AdaptiveEffectiveWindowTests
         await Task.Delay(100, timeout.Token);
         Assert.Equal(4096, flow.EffectiveSendWindowBytes);
 
-        // First flight establishes a large pre-update SRTT (so the starvation threshold is wide)
-        // and exercises the temporary headroom open/withdraw path.
-        Task warm = flow.WriteAsync(new byte[8192], timeout.Token).AsTask();
+        // The first credit return establishes RTT/rate without opening recovery headroom; the BDP
+        // target grows the baseline window so the blocked second half can proceed.
+        Task write = flow.WriteAsync(new byte[8192], timeout.Token).AsTask();
         await Task.Delay(140, timeout.Token);
         flow.OnWindowUpdate(4096);
-        await warm.WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
-        await Task.Delay(100, timeout.Token);
-        flow.OnWindowUpdate(4096);
-        Assert.True(flow.EffectiveWindowWithdrawCount >= 1);
-        Assert.Equal(4096, flow.EffectiveSendWindowBytes);
-        int growthBefore = (int)flow.EffectiveWindowGrowthCount;
-
-        // A 70ms credit return is below the starvation threshold but above the 50ms rate window,
-        // so the BDP target grows the baseline window without opening recovery headroom.
-        Task write = flow.WriteAsync(new byte[8192], timeout.Token).AsTask();
-        await Task.Delay(70, timeout.Token);
-        flow.OnWindowUpdate(4096);
         await write.WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
-        Assert.True(flow.EffectiveWindowGrowthCount > growthBefore);
+        Assert.Equal(0, flow.EffectiveWindowRecoveryCount);
+        Assert.Equal(0, flow.EffectiveWindowWithdrawCount);
+        Assert.True(flow.EffectiveWindowGrowthCount >= 1);
         Assert.True(flow.EffectiveBaseWindowBytes > 4096);
+        Assert.Equal(flow.EffectiveBaseWindowBytes, flow.EffectiveSendWindowBytes);
         await flow.DisposeAsync();
     }
 
@@ -142,7 +150,7 @@ public sealed class AdaptiveEffectiveWindowTests
             FlowReceiveWindowBytes = 1024 * 1024,
             WindowUpdateThresholdBytes = 4096,
             MaxConcurrentFlows = 8,
-            EffectiveSendWindow = TunnelEffectiveWindowSettings.Adaptive(4096, 4096),
+            EffectiveSendWindow = TunnelEffectiveWindowSettings.Adaptive(4096, 4096, headroomPercent: 100, minHeadroomBytes: 0, deadbandPercent: 15),
         };
         (Stream left, Stream right) = DuplexStream.CreatePair();
         var health = new HealthSignalStream(left);
@@ -160,12 +168,12 @@ public sealed class AdaptiveEffectiveWindowTests
         flow.OnWindowUpdate(4096);
         await write.WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
         Assert.True(flow.EffectiveWindowRecoveryCount >= 1);
-        Assert.Equal(options.FlowReceiveWindowBytes, flow.EffectiveSendWindowBytes);
+        Assert.True(flow.EffectiveSendWindowBytes > flow.EffectiveBaseWindowBytes);
         Assert.Equal(0, flow.EffectiveWindowWithdrawCount);
 
         flow.OnWindowUpdate(4096);
         Assert.True(flow.EffectiveWindowWithdrawCount >= 1);
-        Assert.True(flow.EffectiveSendWindowBytes < options.FlowReceiveWindowBytes);
+        Assert.Equal(flow.EffectiveBaseWindowBytes, flow.EffectiveSendWindowBytes);
         await flow.DisposeAsync();
     }
 
@@ -177,7 +185,7 @@ public sealed class AdaptiveEffectiveWindowTests
             FlowReceiveWindowBytes = 1024 * 1024,
             WindowUpdateThresholdBytes = 4096,
             MaxConcurrentFlows = 8,
-            EffectiveSendWindow = TunnelEffectiveWindowSettings.Adaptive(4096, 4096),
+            EffectiveSendWindow = TunnelEffectiveWindowSettings.Adaptive(4096, 4096, headroomPercent: 100, minHeadroomBytes: 0, deadbandPercent: 15),
         };
         (Stream left, Stream right) = DuplexStream.CreatePair();
         await using var server = new TunnelFlowMuxConnection(right, isClient: false, options, OpenHeldAsync);
@@ -188,6 +196,13 @@ public sealed class AdaptiveEffectiveWindowTests
         TunnelFlow flow = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
         await Task.Delay(100, timeout.Token);
 
+        // Establish a first RTT sample (~80ms) before testing starvation detection.
+        Task first = flow.WriteAsync(new byte[4096], timeout.Token).AsTask();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
+        await Task.Delay(80, timeout.Token);
+        flow.OnWindowUpdate(4096);
+        Assert.Equal(4096, flow.EffectiveSendWindowBytes);
+
         Task write = flow.WriteAsync(new byte[8192], timeout.Token).AsTask();
         await Task.Delay(180, timeout.Token);
         Assert.False(write.IsCompleted);
@@ -195,11 +210,42 @@ public sealed class AdaptiveEffectiveWindowTests
         flow.OnWindowUpdate(4096);
         await write.WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
         Assert.True(flow.EffectiveWindowRecoveryCount >= 1);
-        Assert.Equal(options.FlowReceiveWindowBytes, flow.EffectiveSendWindowBytes);
+        Assert.True(flow.EffectiveSendWindowBytes > flow.EffectiveBaseWindowBytes);
 
         flow.OnWindowUpdate(4096);
         Assert.True(flow.EffectiveWindowWithdrawCount >= 1);
-        Assert.True(flow.EffectiveSendWindowBytes < options.FlowReceiveWindowBytes);
+        Assert.Equal(flow.EffectiveBaseWindowBytes, flow.EffectiveSendWindowBytes);
+        await flow.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Initial_rtt_sample_does_not_open_recovery_headroom()
+    {
+        var options = new TunnelFlowMuxOptions
+        {
+            FlowReceiveWindowBytes = 1024 * 1024,
+            WindowUpdateThresholdBytes = 4096,
+            MaxConcurrentFlows = 8,
+            EffectiveSendWindow = TunnelEffectiveWindowSettings.Adaptive(4096, 4096, headroomPercent: 100, minHeadroomBytes: 0, deadbandPercent: 15),
+        };
+        (Stream left, Stream right) = DuplexStream.CreatePair();
+        await using var server = new TunnelFlowMuxConnection(right, isClient: false, options, OpenHeldAsync);
+        await using var client = new TunnelFlowMuxConnection(left, isClient: true, options);
+        server.Start();
+        client.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        TunnelFlow flow = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
+        await Task.Delay(100, timeout.Token);
+
+        // 180ms exceeds the old 100ms no-sample starvation threshold, but is below the
+        // new 250ms initial threshold and must only calibrate RTT/rate and grow the base.
+        Task write = flow.WriteAsync(new byte[8192], timeout.Token).AsTask();
+        await Task.Delay(180, timeout.Token);
+        flow.OnWindowUpdate(4096);
+        await write.WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
+        Assert.Equal(0, flow.EffectiveWindowRecoveryCount);
+        Assert.True(flow.EffectiveWindowGrowthCount >= 1);
+        Assert.Equal(flow.EffectiveBaseWindowBytes, flow.EffectiveSendWindowBytes);
         await flow.DisposeAsync();
     }
 

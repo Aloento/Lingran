@@ -11,20 +11,36 @@ public interface ITunnelCarrierHealth
 
 internal enum TunnelEffectiveWindowMode { Off, Fixed, Adaptive }
 
-internal sealed record TunnelEffectiveWindowSettings(TunnelEffectiveWindowMode Mode, int FixedBytes, int FloorBytes, int StartBytes)
+internal sealed record TunnelEffectiveWindowSettings(
+    TunnelEffectiveWindowMode Mode,
+    int FixedBytes,
+    int FloorBytes,
+    int StartBytes,
+    int HeadroomPercent,
+    int MinHeadroomBytes,
+    int DeadbandPercent)
 {
-    internal static readonly TunnelEffectiveWindowSettings Off = new(TunnelEffectiveWindowMode.Off, 0, 0, 0);
+    internal static readonly TunnelEffectiveWindowSettings Off = new(TunnelEffectiveWindowMode.Off, 0, 0, 0, 100, 1048576, 15);
 
-    internal static TunnelEffectiveWindowSettings Fixed(int bytes) => new(TunnelEffectiveWindowMode.Fixed, bytes, 0, 0);
+    internal static TunnelEffectiveWindowSettings Fixed(int bytes) => new(TunnelEffectiveWindowMode.Fixed, bytes, 0, 0, 100, 1048576, 15);
 
-    internal static TunnelEffectiveWindowSettings Adaptive(int floorBytes, int startBytes) => new(TunnelEffectiveWindowMode.Adaptive, 0, floorBytes, startBytes);
+    internal static TunnelEffectiveWindowSettings Adaptive(
+        int floorBytes,
+        int startBytes,
+        int headroomPercent = TunnelEffectiveWindowTuning.DefaultHeadroomPercent,
+        int minHeadroomBytes = TunnelEffectiveWindowTuning.DefaultMinHeadroomBytes,
+        int deadbandPercent = TunnelEffectiveWindowTuning.DefaultDeadbandPercent)
+        => new(TunnelEffectiveWindowMode.Adaptive, 0, floorBytes, startBytes, headroomPercent, minHeadroomBytes, deadbandPercent);
 }
 
 /// <summary>
 /// Opt-in sender-side effective flow-window tuning. Defaults are unchanged (Off). Environment variables:
 /// LINGRAN_T1_EFFECTIVE_WINDOW_BYTES forces a fixed effective send window (1/2/4/8/16 MiB are the intended ablation values);
 /// LINGRAN_T1_ADAPTIVE_WINDOW=1 enables BDP-based adaptive effective window (Fixed takes precedence);
-/// LINGRAN_T1_ADAPTIVE_WINDOW_FLOOR_BYTES and LINGRAN_T1_ADAPTIVE_WINDOW_START_BYTES tune adaptive bounds (default 512 KiB).
+/// LINGRAN_T1_ADAPTIVE_WINDOW_FLOOR_BYTES and LINGRAN_T1_ADAPTIVE_WINDOW_START_BYTES tune adaptive bounds (default 512 KiB);
+/// LINGRAN_T1_ADAPTIVE_WINDOW_HEADROOM_PERCENT (default 100, bounded 0..1600) and
+/// LINGRAN_T1_ADAPTIVE_WINDOW_MIN_HEADROOM_BYTES (default 1 MiB, 0 disables the floor) bound temporary recovery headroom;
+/// LINGRAN_T1_ADAPTIVE_WINDOW_DEADBAND_PERCENT (default 15, bounded 0..50) suppresses baseline grow/shrink churn.
 /// </summary>
 internal static class TunnelEffectiveWindowTuning
 {
@@ -32,8 +48,14 @@ internal static class TunnelEffectiveWindowTuning
     internal const string AdaptiveVariable = "LINGRAN_T1_ADAPTIVE_WINDOW";
     internal const string FloorVariable = "LINGRAN_T1_ADAPTIVE_WINDOW_FLOOR_BYTES";
     internal const string StartVariable = "LINGRAN_T1_ADAPTIVE_WINDOW_START_BYTES";
+    internal const string HeadroomPercentVariable = "LINGRAN_T1_ADAPTIVE_WINDOW_HEADROOM_PERCENT";
+    internal const string MinHeadroomVariable = "LINGRAN_T1_ADAPTIVE_WINDOW_MIN_HEADROOM_BYTES";
+    internal const string DeadbandVariable = "LINGRAN_T1_ADAPTIVE_WINDOW_DEADBAND_PERCENT";
     internal const int DefaultFloorBytes = 512 * 1024;
     internal const int DefaultStartBytes = 512 * 1024;
+    internal const int DefaultHeadroomPercent = 100;
+    internal const int DefaultMinHeadroomBytes = 1024 * 1024;
+    internal const int DefaultDeadbandPercent = 15;
 
     private static readonly Lazy<TunnelEffectiveWindowSettings> LazyCurrent = new(
         static () => FromEnvironment(Environment.GetEnvironmentVariable, log: true),
@@ -59,10 +81,16 @@ internal static class TunnelEffectiveWindowTuning
         {
             if (floor <= 0) floor = DefaultFloorBytes;
             if (start <= 0) start = DefaultStartBytes;
+            int headroomPercent = ParseRange(environment(HeadroomPercentVariable), 0, 1600, DefaultHeadroomPercent);
+            int minHeadroom = ParseBytesAllowZero(environment(MinHeadroomVariable), DefaultMinHeadroomBytes);
+            int deadband = ParseRange(environment(DeadbandVariable), 0, 50, DefaultDeadbandPercent);
             if (log)
                 Console.Error.WriteLine("t1-effective-window: mode=adaptive floor=" + floor.ToString(CultureInfo.InvariantCulture)
-                    + " start=" + start.ToString(CultureInfo.InvariantCulture) + " bdpMultiplier=2");
-            return TunnelEffectiveWindowSettings.Adaptive(floor, start);
+                    + " start=" + start.ToString(CultureInfo.InvariantCulture) + " bdpMultiplier=2"
+                    + " headroomPercent=" + headroomPercent.ToString(CultureInfo.InvariantCulture)
+                    + " minHeadroom=" + minHeadroom.ToString(CultureInfo.InvariantCulture)
+                    + " deadbandPercent=" + deadband.ToString(CultureInfo.InvariantCulture));
+            return TunnelEffectiveWindowSettings.Adaptive(floor, start, headroomPercent, minHeadroom, deadband);
         }
         return TunnelEffectiveWindowSettings.Off;
     }
@@ -73,5 +101,20 @@ internal static class TunnelEffectiveWindowTuning
         if (!int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int value)) return 0;
         if (value < 4096 || value > TunnelProtocol.MaxFlowWindowBytes) return 0;
         return value;
+    }
+
+    private static int ParseBytesAllowZero(string? text, int fallback)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return fallback;
+        if (!int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int value)) return fallback;
+        if (value < 0 || value > TunnelProtocol.MaxFlowWindowBytes) return fallback;
+        return value;
+    }
+
+    private static int ParseRange(string? text, int minimum, int maximum, int fallback)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return fallback;
+        if (!int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int value)) return fallback;
+        return value < minimum || value > maximum ? fallback : value;
     }
 }
