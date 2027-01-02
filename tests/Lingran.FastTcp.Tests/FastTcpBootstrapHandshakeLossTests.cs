@@ -251,7 +251,7 @@ public sealed class FastTcpBootstrapHandshakeLossTests
 
     [Theory]
     [MemberData(nameof(SeededLossMatrix))]
-    public async Task SeededTenToTwentyPercentBidirectionalLoss_EstablishesTls13Ts1qAndEchoes(int lossPercent, int seed)
+    public async Task SeededTenToTwentyPercentBidirectionalLoss_EstablishesTls13StreamCoreAndEchoes(int lossPercent, int seed)
     {
         var toServer = new DeterministicPercentDrop((ulong)seed * 7919UL + (ulong)lossPercent, lossPercent);
         var toClient = new DeterministicPercentDrop((ulong)seed * 104729UL + 17UL + (ulong)lossPercent, lossPercent);

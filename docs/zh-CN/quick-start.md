@@ -21,7 +21,7 @@
 - Linux 归档需要系统包 `libssl3t64` 与 `libnuma1`（Ubuntu 24.04 名称）。匹配的本地 MsQuic 文件已随每个归档提供，不要替换。
 - 在 `/etc/lingran/pki/`（Linux/macOS）或 `C:\ProgramData\Lingran\pki\`（Windows）准备 TLS 文件：`ca.pem`（客户端信任的 CA 包）、`server.pem`（覆盖 `edge.example.com` 的叶证书，带 `subjectAltName=DNS:edge.example.com` 与 `extendedKeyUsage=serverAuth`）以及 `server-key.pem`（匹配私钥）。私有 CA 也可以，只要 `ca.pem` 包含其根证书。本教程使用 `manualPem`，不需要 ACME。
 - 如果客户端从其他机器连接，请在服务器防火墙放行 TCP 443、UDP 8443、TCP 8443 与 TCP 8444。UDP 8443 是 StreamCore 主路径，TCP 8443 是默认 TLS-TCP 回退，TCP 8444 是模板的 FastTCP raw 端口。仅当 raw 监听器实际启用时才需要 TCP 8444；缺少密钥或设备时 raw 会被警告跳过，服务仍使用 443/8443。
-- FastTCP raw 是默认中间层，但需要两端具备前置条件：两端在 `LINGRAN_FASTTCP_ADMISSION_KEY` 中设置相同准入密钥（至少 16 字节，例如用 `openssl rand -base64 32` 生成），并具备已有 Linux TUN 接口加 CAP_NET_ADMIN/root，或 Windows 上操作者提供的 WinDivert 2.2.2 DLL（不随归档打包；放在应用旁或通过 `fastTcpRaw.winDivertDllPath` 配置）及提升权限。缺少密钥、设备或权限时会产生警告并自动回退到 StreamCore/TLS-TCP；证书、主机名与令牌校验绝不放松。
+- FastTCP raw 是默认中间层，但需要两端具备前置条件：两端在 `LINGRAN_FASTTCP_ADMISSION_KEY` 中设置相同准入密钥（至少 16 字节，例如用 `openssl rand -base64 32` 生成），并在两端具备已有 Linux TUN 接口加 CAP_NET_ADMIN/root，或 Windows 上随包的 WinDivert 2.2.2 x64 DLL 与驱动及提升权限（可通过 `fastTcpRaw.winDivertDllPath` 覆盖位置）。缺少密钥、设备或权限时会产生警告并自动回退到 StreamCore/TLS-TCP；证书、主机名与令牌校验绝不放松。
 
 ## 保护 TLS 文件
 

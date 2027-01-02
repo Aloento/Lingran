@@ -678,7 +678,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         set => SetRawOptionalString("linuxTunInterface", value, static s => s.LinuxTunInterface);
     }
 
-    /// <summary>Operator-supplied WinDivert DLL path or directory.</summary>
+    /// <summary>Optional WinDivert DLL path or directory; Windows otherwise uses the bundled supply.</summary>
     public string CarrierWinDivertDllPath
     {
         get => RawText(static s => s.WinDivertDllPath);

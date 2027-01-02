@@ -414,7 +414,7 @@ public sealed class FastTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
         }
         Interlocked.Increment(ref _rejectedQueueFull);
         ThrowIfUnavailable();
-        throw new InvalidOperationException("The fake-TCP appearance send queue is closed or full; the datagram was not accepted.");
+        throw new InvalidOperationException("The FastTCP appearance send queue is closed or full; the datagram was not accepted.");
     }
 
     /// <summary>Re-emits the retained wire packet with its original sequence range, or returns false when closed/full.</summary>

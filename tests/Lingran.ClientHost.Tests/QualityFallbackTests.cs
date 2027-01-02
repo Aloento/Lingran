@@ -368,15 +368,15 @@ public sealed class ClientHostQualityFallbackCompositeTests
         var events = new ConcurrentQueue<ClientHostCompositeEvent>();
         var primary = new QualityTelemetryExit(ClientHostTestData.NodeId, ClientCarrierKind.StreamCore);
         var raw = new QualityTelemetryExit(ClientHostTestData.NodeId, ClientCarrierKind.FastTcpRaw);
-        var t1 = new QualityTelemetryExit(ClientHostTestData.NodeId, ClientCarrierKind.TlsTcp);
+        var tlsTcpTier = new QualityTelemetryExit(ClientHostTestData.NodeId, ClientCarrierKind.TlsTcp);
         // A long cooldown keeps the demoted primary out of the picture for the duration of this test.
         ClientHostQualityPolicy quality = Quality(degraded: 2, healthy: 3, windowMs: 80, initialCooldownMs: 3000, maxCooldownMs: 10000);
-        await using var composite = new ClientHostCompositeExit(ClientHostTestData.NodeId, [() => primary, () => raw, () => t1],
+        await using var composite = new ClientHostCompositeExit(ClientHostTestData.NodeId, [() => primary, () => raw, () => tlsTcpTier],
             Options(quality, events.Enqueue));
         await composite.StartAsync();
         Assert.Equal(ClientRuntimeState.Connected, composite.State);
         Assert.Equal(ClientCarrierKind.StreamCore, composite.CarrierKind);
-        Assert.Equal(0, raw.StartCount); Assert.Equal(0, t1.StartCount);
+        Assert.Equal(0, raw.StartCount); Assert.Equal(0, tlsTcpTier.StartCount);
         Assert.True(composite.GetSnapshot().QualityMonitoringEnabled);
 
         // No telemetry: the primary stays active forever, no matter how long it runs.
@@ -401,13 +401,13 @@ public sealed class ClientHostQualityFallbackCompositeTests
         Assert.Equal("primary_quality_degraded", afterPrimary.QualityLastReason);
         // The monitor resets on tier activation, so current-tier metrics are absent until the new tier is measured.
         Assert.Null(afterPrimary.QualityLossEwma);
-        Assert.Equal(1, primary.StartCount); Assert.Equal(1, raw.StartCount); Assert.Equal(0, t1.StartCount);
+        Assert.Equal(1, primary.StartCount); Assert.Equal(1, raw.StartCount); Assert.Equal(0, tlsTcpTier.StartCount);
         Assert.False(primary.Flows[0].IsDisposed);
         Assert.Equal(0, primary.DisposeCount);
         Assert.Contains(events, e => e.Kind == "quality_failover" && e.ReasonCode == "primary_quality_degraded" && e.CarrierKind == ClientCarrierKind.StreamCore);
         Assert.Contains(events, e => e.Kind == "switch_to_secondary" && e.ReasonCode == "secondary_recovered" && e.CarrierKind == ClientCarrierKind.FastTcpRaw);
         IEntryTcpFlow rawFlow = await composite.OpenTcpExitAsync(EntryRequest());
-        Assert.Equal(1, primary.OpenCount); Assert.Equal(1, raw.OpenCount); Assert.Equal(0, t1.OpenCount);
+        Assert.Equal(1, primary.OpenCount); Assert.Equal(1, raw.OpenCount); Assert.Equal(0, tlsTcpTier.OpenCount);
 
         // Raw FastTCP becomes unhealthy: new flows move to TLS-TCP, and all earlier flows stay with their carriers.
         raw.Degraded = true;
@@ -416,19 +416,19 @@ public sealed class ClientHostQualityFallbackCompositeTests
         Assert.Equal(ClientCarrierKind.TlsTcp, composite.CarrierKind);
         Assert.Equal(2, afterRaw.QualityFailoverCount);
         Assert.Equal("secondary_quality_degraded", afterRaw.QualityLastReason);
-        Assert.Equal(1, primary.StartCount); Assert.Equal(1, raw.StartCount); Assert.Equal(1, t1.StartCount);
+        Assert.Equal(1, primary.StartCount); Assert.Equal(1, raw.StartCount); Assert.Equal(1, tlsTcpTier.StartCount);
         Assert.False(primary.Flows[0].IsDisposed);
         Assert.False(raw.Flows[0].IsDisposed);
         Assert.Equal(0, primary.DisposeCount); Assert.Equal(0, raw.DisposeCount);
         Assert.Contains(events, e => e.Kind == "quality_failover" && e.ReasonCode == "secondary_quality_degraded" && e.CarrierKind == ClientCarrierKind.FastTcpRaw);
-        IEntryTcpFlow t1Flow = await composite.OpenTcpExitAsync(EntryRequest());
-        Assert.Equal(1, t1.OpenCount);
-        Assert.False(t1.Flows[0].IsDisposed);
+        IEntryTcpFlow tlsTcpFlow = await composite.OpenTcpExitAsync(EntryRequest());
+        Assert.Equal(1, tlsTcpTier.OpenCount);
+        Assert.False(tlsTcpTier.Flows[0].IsDisposed);
         // Existing flows were not migrated or replayed: they still belong to their original carriers.
         await oldFlow.WriteAsync(new byte[] { 1, 2, 3 });
         await rawFlow.WriteAsync(new byte[] { 4 });
-        Assert.Equal(1, primary.OpenCount); Assert.Equal(1, raw.OpenCount); Assert.Equal(1, t1.OpenCount);
-        await t1Flow.DisposeAsync(); await rawFlow.DisposeAsync(); await oldFlow.DisposeAsync();
+        Assert.Equal(1, primary.OpenCount); Assert.Equal(1, raw.OpenCount); Assert.Equal(1, tlsTcpTier.OpenCount);
+        await tlsTcpFlow.DisposeAsync(); await rawFlow.DisposeAsync(); await oldFlow.DisposeAsync();
     }
 
     [Fact]
@@ -437,9 +437,9 @@ public sealed class ClientHostQualityFallbackCompositeTests
         var events = new ConcurrentQueue<ClientHostCompositeEvent>();
         var primary = new QualityTelemetryExit(ClientHostTestData.NodeId, ClientCarrierKind.StreamCore);
         var raw = new QualityTelemetryExit(ClientHostTestData.NodeId, ClientCarrierKind.FastTcpRaw, startConnected: false);
-        var t1 = new QualityTelemetryExit(ClientHostTestData.NodeId, ClientCarrierKind.TlsTcp, startConnected: false);
+        var tlsTcpTier = new QualityTelemetryExit(ClientHostTestData.NodeId, ClientCarrierKind.TlsTcp, startConnected: false);
         ClientHostQualityPolicy quality = Quality(degraded: 2, windowMs: 80, initialCooldownMs: 5000, maxCooldownMs: 10000);
-        await using var composite = new ClientHostCompositeExit(ClientHostTestData.NodeId, [() => primary, () => raw, () => t1],
+        await using var composite = new ClientHostCompositeExit(ClientHostTestData.NodeId, [() => primary, () => raw, () => tlsTcpTier],
             Options(quality, events.Enqueue, initialProbeDelayMs: 5000));
         await composite.StartAsync();
         Assert.Equal(0, composite.GetSnapshot().ActiveTier);
@@ -455,8 +455,8 @@ public sealed class ClientHostQualityFallbackCompositeTests
         Assert.Equal("fail_closed", snapshot.QualityState);
         Assert.Equal(1, snapshot.QualityFailoverCount);
         Assert.Equal("primary_quality_degraded", snapshot.QualityLastReason);
-        Assert.Equal(1, raw.StartCount); Assert.Equal(1, t1.StartCount);
-        Assert.Empty(raw.Flows); Assert.Empty(t1.Flows);
+        Assert.Equal(1, raw.StartCount); Assert.Equal(1, tlsTcpTier.StartCount);
+        Assert.Empty(raw.Flows); Assert.Empty(tlsTcpTier.Flows);
         // The degraded primary is retired, not disposed: its established flow is left untouched.
         Assert.False(primary.Flows[0].IsDisposed);
         Assert.Equal(0, primary.DisposeCount);

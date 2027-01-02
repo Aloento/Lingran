@@ -27,7 +27,7 @@ EXPECTED_LEGAL_DOCS = frozenset({
     "THIRD-PARTY-NOTICES.md", "MsQuic-THIRD-PARTY-NOTICES.md", "MsQuic-Hosting-THIRD-PARTY-NOTICES.md",
     "msquic-PROVENANCE.md", "native-PROVENANCE.md",
 })
-SKIP_DIRECTORIES = {".git", "tmp", "t2-opt", "node_modules", "bin", "obj", "artifacts", ".vs", ".idea", ".venv"}
+SKIP_DIRECTORIES = {".git", "tmp", "node_modules", "bin", "obj", "artifacts", ".vs", ".idea", ".venv"}
 
 
 def expected_pages() -> frozenset[str] | None:

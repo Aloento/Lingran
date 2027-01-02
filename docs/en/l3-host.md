@@ -5,7 +5,7 @@
 
 **English** | [简体中文](../zh-CN/l3-host.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-QUIC-L3/1 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is separate from the Windows `tun` mode and does not replace or change the default StreamCore/FastTCP raw/TLS-TCP proxy paths. Configuring `l3` requires `--l3 --l3-state-dir <absolute-directory>` on the client; server and client must both be configured for L3. Full flags are in the [CLI reference](cli.md).
+QUIC-L3 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is separate from the Windows `tun` mode and does not replace or change the default StreamCore/FastTCP raw/TLS-TCP proxy paths. Configuring `l3` requires `--l3 --l3-state-dir <absolute-directory>` on the client; server and client must both be configured for L3. Full flags are in the [CLI reference](cli.md).
 
 ## Scope
 

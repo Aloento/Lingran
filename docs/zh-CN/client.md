@@ -23,7 +23,7 @@
 
 ## 默认客户端配置
 
-省略 `quicStream` 会选择 `streamCore`、`tcpFallback: true`，并启用 `lossyWan` 的 FastTCP raw 中间层。单节点时，端点主机与数值端口用于 StreamCore UDP 与同端口 TLS-TCP 回退；FastTCP raw 自动推导比端点端口大 1 的 raw 端口、由端点 authority 得到 bootstrap URI、由端点主机/IP 得到 raw 服务器地址，并通过到 raw 端口的路径探测选择本地源地址。它从 `LINGRAN_FASTTCP_ADMISSION_KEY` 读取准入密钥，Linux 自动检测已有 TUN 接口，Windows 自动发现操作者提供的 WinDivert DLL。缺少密钥或设备/权限时，客户端会警告并继续使用 StreamCore → TLS-TCP。请把路径与端点调整为你的服务器，并传入显式 PEM 信任根。
+省略 `quicStream` 会选择 `streamCore`、`tcpFallback: true`，并启用 `lossyWan` 的 FastTCP raw 中间层。单节点时，端点主机与数值端口用于 StreamCore UDP 与同端口 TLS-TCP 回退；FastTCP raw 自动推导比端点端口大 1 的 raw 端口、由端点 authority 得到 bootstrap URI、由端点主机/IP 得到 raw 服务器地址，并通过到 raw 端口的路径探测选择本地源地址。它从 `LINGRAN_FASTTCP_ADMISSION_KEY` 读取准入密钥，Linux 自动检测已有 TUN 接口，Windows 自动发现随包的 WinDivert 2.2.2 x64 DLL 与驱动（或使用显式 `winDivertDllPath`）。缺少密钥或设备/权限时，客户端会警告并继续使用 StreamCore → TLS-TCP。请把路径与端点调整为你的服务器，并传入显式 PEM 信任根。
 
 ```json
 {
@@ -58,7 +58,7 @@
 | `systemProxy` | 否 | 显式操作系统代理集成开关。见 [CLI 参考](cli.md)。 |
 | `lanShare` | 否 | 仅存在于 schema。启用会被拒绝且不受支持。 |
 | `quicStream` | 否 | StreamCore（默认，含 FastTCP raw 中间层与 TLS-TCP 回退）、直接 TLS-TCP 或显式 HTTP/3 cover 的载体设置。 |
-| `l3` | 否 | 原始 IP QUIC-L3/1 设置。需要显式 `--l3` 参数；见 [QUIC-L3/1 宿主](l3-host.md)。 |
+| `l3` | 否 | 原始 IP QUIC-L3 设置。需要显式 `--l3` 参数；见 [QUIC-L3 宿主](l3-host.md)。 |
 
 ## 本地代理
 
@@ -216,7 +216,7 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 
 在默认三级链中，如果准入密钥、raw 设备或权限不可用，客户端会报告 `cli.fasttcp_raw_skipped`（Desktop 为 `desktop_runtime.fasttcp_raw_skipped`）并改用 StreamCore → TLS-TCP；信任根、证书主机名校验与 bearer 准入不变。`fastTcpFallback: false` 跳过 raw 层但保留 StreamCore/TLS-TCP。要使用遗留 raw-only 模式，需配置 `fastTcpRaw` 块、`tcpFallback: false` 并省略 `fastTcpFallback`；raw 不可用时失败关闭。显式 `fastTcpFallback: true` 保持三级语义并要求 `tcpFallback` 启用。服务端默认在 `quicStream.port + 1` 启用匹配的 raw 监听器；修改端口时请同时设置客户端 `serverPort` 与服务端 `fastTcpRaw.port`。
 
-**质量触发回退 opt-in。** 省略 `quicStream.qualityFallback` 保持默认的仅按状态切换。显式添加该块才启用（仅限启用了 `tcpFallback` 的 `profile: streamCore`），同时适用于默认两级 StreamCore → TLS-TCP 和显式三级 StreamCore → FastTCP → TLS-TCP；它本身绝不会启用 raw FastTCP，也不改变默认配置。每个测量窗口使用活动流的真实 StreamCore 运行期遥测：丢包 EWMA、接收端报告的线上交付速率，以及由已交付字节增量计算的应用 goodput。仅当平滑丢包达到或超过 `lossThreshold`，且已报告的平滑交付速率不超过 `minDeliveryMbps` 或平滑 goodput 不超过 `minGoodputMbps` 时，该窗口才判定为劣化。空闲窗口、缺失或无效遥测与计数器重置不计入劣化。连续 `degradedWindows` 个劣化活动窗口后，只有新流会切换到下一个健康的下级载体（配置三级时为 FastTCP raw，否则为 TLS-TCP）；若没有健康的下级载体，则显式失败关闭（Unavailable/Faulted，无 DIRECT 路径），不会继续向已劣化载体分发。已建流保留在原载体上，质量切换绝不迁移或释放它们。被降级的载体在 `initialCooldownSeconds` 后重试，每次试探仍劣化则翻倍，直至 `maxCooldownSeconds`；重启后的载体处于试探期，只有连续 `healthyWindows` 个健康活动窗口后才完成恢复并重新接收新流。每个载体仍执行各自的策略、认证、allowlist 与 SSRF 校验。字段与默认值：`windowMs` 1000（100–60000）、`lossThreshold` 0.10（0–1）、`minGoodputMbps` 2.0、`minDeliveryMbps` 1.0（0 表示未报告）、`ewmaAlpha` 0.35（(0,1]）、`degradedWindows` 3 与 `healthyWindows` 3（1–100）、`initialCooldownSeconds` 30（1–86400）、`cooldownBackoffMultiplier` 2.0（1–10）、`maxCooldownSeconds` 300（不小于 `initialCooldownSeconds`）。复合快照暴露质量状态、最近原因与平滑指标，质量切换事件可发送给可选观察者；桌面载体编辑器会原样保留该配置块。
+**质量触发回退 opt-in。** 省略 `quicStream.qualityFallback` 保持默认的仅按状态切换。显式添加该块才启用（仅限启用了 `tcpFallback` 的 `profile: streamCore`），同时适用于默认三级 StreamCore → FastTCP → TLS-TCP，以及禁用 raw 后的两级 StreamCore → TLS-TCP；它绝不会为两级配置添加 raw FastTCP，也不改变默认配置。每个测量窗口使用活动流的真实 StreamCore 运行期遥测：丢包 EWMA、接收端报告的线上交付速率，以及由已交付字节增量计算的应用 goodput。仅当平滑丢包达到或超过 `lossThreshold`，且已报告的平滑交付速率不超过 `minDeliveryMbps` 或平滑 goodput 不超过 `minGoodputMbps` 时，该窗口才判定为劣化。空闲窗口、缺失或无效遥测与计数器重置不计入劣化。连续 `degradedWindows` 个劣化活动窗口后，只有新流会切换到下一个健康的下级载体（配置三级时为 FastTCP raw，否则为 TLS-TCP）；若没有健康的下级载体，则显式失败关闭（Unavailable/Faulted，无 DIRECT 路径），不会继续向已劣化载体分发。已建流保留在原载体上，质量切换绝不迁移或释放它们。被降级的载体在 `initialCooldownSeconds` 后重试，每次试探仍劣化则翻倍，直至 `maxCooldownSeconds`；重启后的载体处于试探期，只有连续 `healthyWindows` 个健康活动窗口后才完成恢复并重新接收新流。每个载体仍执行各自的策略、认证、allowlist 与 SSRF 校验。字段与默认值：`windowMs` 1000（100–60000）、`lossThreshold` 0.10（0–1）、`minGoodputMbps` 2.0、`minDeliveryMbps` 1.0（0 表示未报告）、`ewmaAlpha` 0.35（(0,1]）、`degradedWindows` 3 与 `healthyWindows` 3（1–100）、`initialCooldownSeconds` 30（1–86400）、`cooldownBackoffMultiplier` 2.0（1–10）、`maxCooldownSeconds` 300（不小于 `initialCooldownSeconds`）。复合快照暴露质量状态、最近原因与平滑指标，质量切换事件可发送给可选观察者；桌面载体编辑器会原样保留该配置块。
 
 ## QUIC-L3 原始 IP opt-in
 

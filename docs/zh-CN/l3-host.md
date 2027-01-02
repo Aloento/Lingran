@@ -5,7 +5,7 @@
 
 **简体中文** | [English](../en/l3-host.md) · [文档索引](index.md) · [快速开始](quick-start.md)
 
-QUIC-L3/1 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它独立于 Windows `tun` 模式，也不替代或改变默认的 StreamCore/FastTCP raw/TLS-TCP 代理路径。配置 `l3` 时，客户端需要 `--l3 --l3-state-dir <绝对目录>`；服务端与客户端都必须配置为 L3。完整参数见 [CLI 参考](cli.md)。
+QUIC-L3 是**显式 opt-in、默认关闭**的原始 IP TUN 宿主路径。它独立于 Windows `tun` 模式，也不替代或改变默认的 StreamCore/FastTCP raw/TLS-TCP 代理路径。配置 `l3` 时，客户端需要 `--l3 --l3-state-dir <绝对目录>`；服务端与客户端都必须配置为 L3。完整参数见 [CLI 参考](cli.md)。
 
 ## 范围
 

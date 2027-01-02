@@ -174,6 +174,7 @@ public static class FastTcpRawClientHostComposer
             AdmissionKey = admissionKey.ToArray(),
             MtuBytes = raw.MtuBytes,
             EnableTcpTimestamps = raw.EnableTcpTimestamps,
+            TrustRoots = trustRoots.ToArray(),
         };
         var rawOptions = new FastTcpRawExitOptions
         {

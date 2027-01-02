@@ -275,7 +275,7 @@ public sealed class CarrierPresentationTests
             text.Format("carrier.plan.profile", text["enum.carrier.profile.streamCore"], text["enum.carrier.tlsBackend.auto"]),
             text.Format("carrier.plan.tcpFallback", text["carrier.fallback.defaultEnabled"]),
             text.Format("carrier.plan.window", ConfigDefaults.TlsTcpFlowWindowBytes.ToString(CultureInfo.InvariantCulture)),
-            text.Format("carrier.plan.fastTcpConfigured", text["enum.fastTcp.protocolProfile.lossyWan"], text["carrier.plan.serverPortDefault"], "LINGRAN_FASTTCP_ADMISSION_KEY"),
+            text.Format("carrier.plan.fastTcpConfigured", text["enum.fastTcp.protocolProfile.lossyWan"], text["carrier.plan.serverPortDefaultThreeTier"], "LINGRAN_FASTTCP_ADMISSION_KEY"),
             text["carrier.plan.admissionKeyNote"],
         ];
 

@@ -110,7 +110,7 @@ public static class CarrierPresentation
         {
             string port = plan.FastTcpRawServerPort is { } value
                 ? value.ToString(CultureInfo.InvariantCulture)
-                : text["carrier.plan.serverPortDefault"];
+                : text[plan.FastTcpFallbackEnabled ? "carrier.plan.serverPortDefaultThreeTier" : "carrier.plan.serverPortDefault"];
             lines.Add(text.Format("carrier.plan.fastTcpConfigured",
                 EnumText.ForFastTcpProtocolProfile(text, plan.FastTcpRawProtocolProfile ?? FastTcpRawProtocolProfile.Default),
                 port, plan.AdmissionKeyEnvironment ?? "—"));

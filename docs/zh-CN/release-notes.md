@@ -5,7 +5,7 @@
 ## 要点
 
 - **默认数据面：** 单节点默认使用基于 UDP 与 TLS 1.3 的 StreamCore → FastTCP raw（`quicStream.port + 1` 上的弱网配置）→ 为新流准备的 TLS-TCP 回退（`quicStream.tcpFallback` 默认 `true`）。FastTCP raw 使用共享的 `LINGRAN_FASTTCP_ADMISSION_KEY` 与可用的 raw 设备；缺少任一项时两端会警告并继续使用 StreamCore → TLS-TCP。已有流不迁移、不重放。
-- **原始 IP L3 隧道：** QUIC-L3/1 已在 CLI 与 ServerHost 中提供，支持 IPv4/IPv6 TUN 捕获，Linux 与 macOS 14+ 内核网关，以及 Windows 的 WinDivert 网关。客户端支持 Linux、Windows 与 macOS。
+- **原始 IP L3 隧道：** QUIC-L3 已在 CLI 与 ServerHost 中提供，支持 IPv4/IPv6 TUN 捕获，Linux 与 macOS 14+ 内核网关，以及 Windows 的 WinDivert 网关。客户端支持 Linux、Windows 与 macOS。
 - **高级传输：** `tlsTcp` 直接选择 TLS-TCP；`http3Exit` 启用 HTTP/3 cover 配置，并可选用仅客户端的 `u2Look`；FastTCP raw 默认作为中间层启用，`fastTcpFallback: false` 或服务端 `fastTcpRaw.enabled: false` 可关闭。Linux 上 TLS-TCP 可用时优先原生 OpenSSL 3 与 kTLS；多载体自动调优默认开启，但只在存在有效的 `LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS` 探测值时生效。
 - **捕获与宿主选项：** Windows TUN 是数值 IPv4 TCP 的前台 opt-in；Linux GSO/GRO 是 StreamCore UDP 的可选路径；系统代理与 Linux TCP 内存调优需要显式同意参数。
 - **客户端与服务器：** 回环 HTTP/SOCKS5 代理、带 16 个内嵌规则集的有序策略、基于 UDP/TCP/DoH/DoT 的进程内 DNS、Fluent 2 桌面应用、Android 与 iOS L3 客户端，以及带 bearer 令牌生命周期管理的 HTTPS cover。
