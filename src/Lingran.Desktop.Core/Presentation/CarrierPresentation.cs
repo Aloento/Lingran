@@ -40,30 +40,27 @@ public static class CarrierPresentation
     /// <summary>Localized name of an effective carrier mode.</summary>
     public static string ModeName(AppLocalizer text, DesktopRuntimeCarrierMode mode) => text[mode switch
     {
-        DesktopRuntimeCarrierMode.StreamCoreOnly => "carrier.mode.streamCoreOnly",
         DesktopRuntimeCarrierMode.TlsTcpOnly => "carrier.mode.tlsTcp",
         DesktopRuntimeCarrierMode.ThreeTier => "carrier.mode.threeTier",
-        DesktopRuntimeCarrierMode.FastTcpRawOnly => "carrier.mode.fastTcpRawOnly",
         _ => "carrier.mode.streamCoreTlsTcp",
     }];
 
-    /// <summary>Whether the configured plan applies a TLS-TCP flow window.</summary>
-    public static bool UsesTlsTcpFlowWindow(DesktopRuntimeCarrierPlan plan) =>
-        plan.Profile == QuicStreamProfile.TlsTcp || plan.TcpFallbackEnabled;
+    /// <summary>Both current profiles transport flows over TLS-TCP, so the flow window applies to every valid plan.</summary>
+    public static bool UsesTlsTcpFlowWindow(DesktopRuntimeCarrierPlan plan) => true;
 
-    /// <summary>Localized state of the configured tcpFallback value.</summary>
-    public static string TcpFallbackState(AppLocalizer text, DesktopRuntimeCarrierPlan plan)
+    /// <summary>Localized state of the current fastTcpFallback switch.</summary>
+    public static string FastTcpFallbackState(AppLocalizer text, DesktopRuntimeCarrierPlan plan)
     {
         if (plan.Profile != QuicStreamProfile.StreamCore)
         {
-            return text["carrier.fallback.notApplicable"];
+            return text["carrier.fastTcp.notApplicable"];
         }
 
-        return plan.TcpFallback switch
+        return plan.FastTcpFallback switch
         {
-            null => text["carrier.fallback.defaultEnabled"],
-            true => text["carrier.fallback.enabled"],
-            false => text["carrier.fallback.disabled"],
+            null => text["carrier.fastTcp.default"],
+            true => text["carrier.fastTcp.enabled"],
+            false => text["carrier.fastTcp.killSwitch"],
         };
     }
 
@@ -79,19 +76,16 @@ public static class CarrierPresentation
         return mode;
     }
 
-    /// <summary>All non-secret plan lines for cards: mode, profile, TCP fallback, window and raw FastTCP status.</summary>
+    /// <summary>All non-secret plan lines for cards: mode, profile, FastTCP kill switch, window and raw FastTCP status.</summary>
     public static IReadOnlyList<string> PlanLines(AppLocalizer text, DesktopRuntimeCarrierPlan plan)
     {
         var lines = new List<string>
         {
             text.Format("carrier.plan.mode", ModeName(text, plan.Mode)),
             text.Format("carrier.plan.profile", EnumText.ForCarrierProfile(text, plan.Profile), EnumText.ForTlsBackend(text, plan.TlsBackend)),
+            text.Format("carrier.plan.fastTcpFallback", FastTcpFallbackState(text, plan)),
+            text.Format("carrier.plan.window", plan.TlsTcpFlowWindowBytes.ToString(CultureInfo.InvariantCulture)),
         };
-        lines.Add(text.Format("carrier.plan.tcpFallback", TcpFallbackState(text, plan)));
-        if (UsesTlsTcpFlowWindow(plan))
-        {
-            lines.Add(text.Format("carrier.plan.window", plan.TlsTcpFlowWindowBytes.ToString(CultureInfo.InvariantCulture)));
-        }
 
         if (!plan.FastTcpRawConfigured)
         {
@@ -101,14 +95,14 @@ public static class CarrierPresentation
         {
             string port = plan.FastTcpRawServerPort is { } value
                 ? value.ToString(CultureInfo.InvariantCulture)
-                : text[plan.FastTcpFallbackEnabled ? "carrier.plan.serverPortDefaultThreeTier" : "carrier.plan.serverPortDefault"];
+                : text["carrier.plan.serverPortDefaultThreeTier"];
             lines.Add(text.Format("carrier.plan.fastTcpConfigured",
                 EnumText.ForFastTcpProtocolProfile(text, plan.FastTcpRawProtocolProfile ?? FastTcpRawProtocolProfile.Default),
                 port, plan.AdmissionKeyEnvironment ?? "—"));
             lines.Add(text["carrier.plan.admissionKeyNote"]);
             if (plan.FastTcpRawKillSwitch)
             {
-                lines.Add(text.Format("carrier.plan.killSwitch", ModeName(text, plan.Mode)));
+                lines.Add(text["carrier.plan.killSwitch"]);
             }
         }
 
@@ -142,9 +136,7 @@ public static class CarrierPresentation
                 CarrierKind.TlsTcp => false,
                 _ => null,
             },
-            DesktopRuntimeCarrierMode.StreamCoreOnly => kind == CarrierKind.StreamCore ? true : null,
             DesktopRuntimeCarrierMode.TlsTcpOnly => kind == CarrierKind.TlsTcp ? true : null,
-            DesktopRuntimeCarrierMode.FastTcpRawOnly => kind == CarrierKind.FastTcpRaw ? true : null,
             DesktopRuntimeCarrierMode.ThreeTier => kind switch
             {
                 CarrierKind.StreamCore => true,

@@ -230,34 +230,16 @@
                 <Border Classes="divider" />
                 <StackPanel Spacing="8">
                     <TextBlock Classes="h3" Text="{Binding CarrierFallbackTitle}" />
-                    <Grid ColumnDefinitions="*,*" ColumnSpacing="16" RowSpacing="14">
-                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
-                            <TextBlock x:Name="CarrierTcpFallbackLabel" Classes="h4" Text="{Binding CarrierTcpFallbackLabel}" />
-                            <ComboBox ItemsSource="{Binding CarrierTcpFallbackOptions}"
-                                      SelectedItem="{Binding SelectedCarrierTcpFallback, Mode=TwoWay}" IsEnabled="{Binding IsCarrierTcpFallbackEnabled}"
-                                      AutomationProperties.Name="{Binding CarrierTcpFallbackLabel}"
-                                      AutomationProperties.HelpText="{Binding CarrierTcpFallbackHelp}"
-                                      AutomationProperties.LabeledBy="{Binding #CarrierTcpFallbackLabel}"
-                                      AutomationProperties.AutomationId="settings.carrier.CarrierTcpFallbackLabel">
-                                <ComboBox.ItemTemplate>
-                                    <DataTemplate x:DataType="pres:CarrierOption">
-                                        <TextBlock Text="{Binding Label}" />
-                                    </DataTemplate>
-                                </ComboBox.ItemTemplate>
-                            </ComboBox>
-                            <TextBlock Classes="small" Text="{Binding CarrierTcpFallbackHelp}" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
-                            <TextBlock x:Name="CarrierRawEnableLabel" Classes="h4" Text="{Binding CarrierRawEnableLabel}" />
-                            <ToggleSwitch IsChecked="{Binding IsFastTcpRawConfigured, Mode=TwoWay}"
-                                          OnContent="{Binding CarrierRawOnText}" OffContent="{Binding CarrierRawOffText}"
-                                          AutomationProperties.AutomationId="settings.carrier.rawEnable"
-                                          AutomationProperties.Name="{Binding CarrierRawEnableLabel}"
-                                          AutomationProperties.HelpText="{Binding CarrierRawEnableHelp}"
-                                          AutomationProperties.LabeledBy="{Binding #CarrierRawEnableLabel}" />
-                            <TextBlock Classes="small" Text="{Binding CarrierRawEnableHelp}" TextWrapping="Wrap" />
-                        </StackPanel>
-                    </Grid>
+                    <StackPanel Spacing="4">
+                        <TextBlock x:Name="CarrierRawEnableLabel" Classes="h4" Text="{Binding CarrierRawEnableLabel}" />
+                        <ToggleSwitch IsChecked="{Binding IsFastTcpRawConfigured, Mode=TwoWay}"
+                                      OnContent="{Binding CarrierRawOnText}" OffContent="{Binding CarrierRawOffText}"
+                                      AutomationProperties.AutomationId="settings.carrier.rawEnable"
+                                      AutomationProperties.Name="{Binding CarrierRawEnableLabel}"
+                                      AutomationProperties.HelpText="{Binding CarrierRawEnableHelp}"
+                                      AutomationProperties.LabeledBy="{Binding #CarrierRawEnableLabel}" />
+                        <TextBlock Classes="small" Text="{Binding CarrierRawEnableHelp}" TextWrapping="Wrap" />
+                    </StackPanel>
                     <Border Classes="noticeWarn" IsVisible="{Binding HasCarrierValidationHint}" Padding="12,9">
                         <TextBlock Classes="body" Text="{Binding CarrierValidationHint}" TextWrapping="Wrap"
                                    AutomationProperties.LiveSetting="Polite" />

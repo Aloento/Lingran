@@ -23,7 +23,7 @@ public static class ConfigDiagnosticTextCatalog
         ["config.invalid_enum"] = new("The value is not one of the allowed options.", "该值不在允许的选项中。"),
         ["config.missing_version"] = new("The required schema version field is missing.", "缺少必需的架构版本字段。"),
         ["config.invalid_version"] = new("The schema version must be the integer 1.", "架构版本必须是整数 1。"),
-        ["config.legacy_version"] = new("Legacy configuration versions cannot be imported and are not migrated.", "旧版配置无法导入，也不会自动迁移。"),
+        ["config.legacy_version"] = new("This configuration version is not accepted; only schema version 1 is supported.", "不接受此配置版本；仅支持架构版本 1。"),
         ["config.unsupported_version"] = new("This schema version is not supported; only version 1 is accepted.", "不支持此架构版本；仅接受版本 1。"),
         ["config.empty_string"] = new("The value must not be empty or whitespace.", "该值不能为空或仅含空白。"),
         ["config.string_too_long"] = new("The value exceeds its maximum length.", "该值超过最大长度。"),

@@ -144,7 +144,7 @@ public sealed class PrivilegeElevationTests
         runtime.Requirement = new DesktopRuntimePrivilegeRequirement
         {
             Required = true,
-            Reasons = ["fast-tcp-raw-only"],
+            Reasons = ["fast-tcp-raw"],
             SatisfiedByCurrentProcess = false,
         };
         var privilege = new FakePrivilegeService
@@ -161,7 +161,7 @@ public sealed class PrivilegeElevationTests
         Assert.Equal(1, privilege.Calls);
         Assert.Equal(0, runtime.ConnectCalls);
         Assert.True(session.HasError);
-        Assert.Contains("FastTCP raw-only mode", session.ErrorDetail, StringComparison.Ordinal);
+        Assert.Contains(text["runtime.privilege.reason.fastTcpRaw"], session.ErrorDetail, StringComparison.Ordinal);
         Assert.Contains(text["runtime.privilege.uacCancelled"], session.ErrorDetail, StringComparison.Ordinal);
     }
 

@@ -64,7 +64,6 @@ public sealed class SettingsPageViewModel : PageViewModel
     private CarrierDocumentError _carrierError = CarrierDocumentError.Empty;
     private IReadOnlyList<CarrierOption> _carrierProfileOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierTlsBackendOptions = Array.Empty<CarrierOption>();
-    private IReadOnlyList<CarrierOption> _carrierTcpFallbackOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierFastTcpModeOptions = Array.Empty<CarrierOption>();
     private IReadOnlyList<CarrierOption> _carrierRawProtocolOptions = Array.Empty<CarrierOption>();
     private TunDocumentState? _tunState;
@@ -261,6 +260,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     {
         CarrierDocumentError.Empty => Text["settings.carrier.unavailable.empty"],
         CarrierDocumentError.InvalidJson => Text["settings.carrier.unavailable.json"],
+        CarrierDocumentError.RemovedField => Text["settings.carrier.unavailable.removed"],
         CarrierDocumentError.NotObject or CarrierDocumentError.InvalidShape => Text["settings.carrier.unavailable.shape"],
         _ => string.Empty,
     };
@@ -300,12 +300,6 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Help text of the TLS-TCP flow window field.</summary>
     public string CarrierWindowHelp => Text["settings.carrier.window.help"];
-
-    /// <summary>Label of the tcpFallback selector.</summary>
-    public string CarrierTcpFallbackLabel => Text["settings.carrier.tcpFallback.label"];
-
-    /// <summary>Help text of the tcpFallback selector.</summary>
-    public string CarrierTcpFallbackHelp => Text["settings.carrier.tcpFallback.help"];
 
     /// <summary>Label of the raw FastTCP enable switch.</summary>
     public string CarrierRawEnableLabel => Text["settings.carrier.rawEnable.label"];
@@ -437,37 +431,24 @@ public sealed class SettingsPageViewModel : PageViewModel
                 return string.Empty;
             }
 
-            if (state.FastTcpRawConfigured && state.Profile != QuicStreamProfile.StreamCore)
-            {
-                return Text["settings.carrier.hint.rawProfile"];
-            }
-
-            if (!state.FastTcpRawConfigured && state.HasFastTcpFallbackField)
-            {
-                return Text["settings.carrier.hint.strayFastTcpFallback"];
-            }
-
             if (state.Profile == QuicStreamProfile.StreamCore)
             {
-                if (state.FastTcpRawConfigured && state.FastTcpFallback == true && !state.TcpFallbackEnabled)
+                if (state.FastTcpFallback == true && state.NodeCount != 1)
                 {
-                    return Text["settings.carrier.hint.threeTierFallback"];
+                    return Text["settings.carrier.hint.fastTcpSingleNode"];
                 }
 
-                if (state.FastTcpRawConfigured && state.FastTcpFallback is null && state.TcpFallback != false)
-                {
-                    return Text["settings.carrier.hint.rawOnlyFallback"];
-                }
+                return string.Empty;
             }
-            else if (state.TlsBackend != QuicStreamTlsBackend.Auto)
+
+            if (state.FastTcpRawConfigured || state.HasFastTcpFallbackField)
+            {
+                return Text["settings.carrier.hint.tlsTcpFastTcp"];
+            }
+
+            if (state.TlsBackend != QuicStreamTlsBackend.Auto)
             {
                 return Text["settings.carrier.hint.tlsBackendProfile"];
-            }
-
-            if (state.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes
-                && state.Profile == QuicStreamProfile.StreamCore && !state.TcpFallbackEnabled)
-            {
-                return Text["settings.carrier.hint.windowProfile"];
             }
 
             return string.Empty;
@@ -483,9 +464,6 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Localized options for the StreamCore TLS backend selector.</summary>
     public IReadOnlyList<CarrierOption> CarrierTlsBackendOptions => _carrierTlsBackendOptions;
 
-
-    /// <summary>Localized options for the tcpFallback selector.</summary>
-    public IReadOnlyList<CarrierOption> CarrierTcpFallbackOptions => _carrierTcpFallbackOptions;
 
     /// <summary>Localized options for the FastTCP mode selector.</summary>
     public IReadOnlyList<CarrierOption> CarrierFastTcpModeOptions => _carrierFastTcpModeOptions;
@@ -517,19 +495,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         }
     }
 
-    /// <summary>Currently selected tcpFallback option.</summary>
-    public CarrierOption? SelectedCarrierTcpFallback
-    {
-        get => FindOption(_carrierTcpFallbackOptions, _carrierState is { } s ? TcpFallbackKey(s.TcpFallback) : null);
-        set
-        {
-            if (_carrierState is not { } state || value is null || TcpFallbackKey(state.TcpFallback) == value.Key)
-                return;
-            ChangeTcpFallback(value.Key);
-        }
-    }
-
-    /// <summary>Currently selected FastTCP raw mode option; null for absent or inconsistent raw blocks.</summary>
+    /// <summary>Currently selected FastTCP mode option; null when no raw block is configured or the combination is invalid.</summary>
     public CarrierOption? SelectedCarrierFastTcpMode
     {
         get => FindOption(_carrierFastTcpModeOptions, _carrierState is { } s ? FastTcpModeKey(s.FastTcpMode) : null);
@@ -560,12 +526,8 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Whether the TLS backend selector accepts edits for the current profile.</summary>
     public bool IsCarrierTlsBackendEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCore };
 
-    /// <summary>Whether the tcpFallback selector accepts edits for the current profile.</summary>
-    public bool IsCarrierTcpFallbackEnabled => _carrierState is { Profile: QuicStreamProfile.StreamCore };
-
-    /// <summary>Whether the TLS-TCP flow window applies to the current profile and fallback selection.</summary>
-    public bool IsCarrierWindowEnabled => _carrierState is { } state
-        && (state.Profile == QuicStreamProfile.TlsTcp || state.TcpFallbackEnabled);
+    /// <summary>Both current profiles use TLS-TCP, so the flow window applies whenever the structured editor is available.</summary>
+    public bool IsCarrierWindowEnabled => _carrierState is not null;
 
     /// <summary>Whether the FastTCP mode selector accepts edits (raw block present on streamCore).</summary>
     public bool IsCarrierFastTcpModeEnabled => _carrierState is
@@ -585,8 +547,6 @@ public sealed class SettingsPageViewModel : PageViewModel
                 {
                     if (quic["fastTcpRaw"] is not JsonObject)
                         quic["fastTcpRaw"] = new JsonObject();
-                    quic["tcpFallback"] = false;
-                    quic.Remove("fastTcpFallback");
                 });
             }
             else
@@ -2468,15 +2428,8 @@ public sealed class SettingsPageViewModel : PageViewModel
             new("platform", Text["enum.carrier.tlsBackend.platform"]),
             new("portable", Text["enum.carrier.tlsBackend.portable"]),
         ];
-        _carrierTcpFallbackOptions =
-        [
-            new("default", Text["enum.tcpFallback.default"]),
-            new("enabled", Text["enum.tcpFallback.enabled"]),
-            new("disabled", Text["enum.tcpFallback.disabled"]),
-        ];
         _carrierFastTcpModeOptions =
         [
-            new("rawOnly", Text["enum.fastTcp.mode.rawOnly"]),
             new("threeTier", Text["enum.fastTcp.mode.threeTier"]),
             new("killSwitch", Text["enum.fastTcp.mode.killSwitch"]),
         ];
@@ -2503,16 +2456,8 @@ public sealed class SettingsPageViewModel : PageViewModel
         _ => "auto",
     };
 
-    private static string TcpFallbackKey(bool? value) => value switch
-    {
-        true => "enabled",
-        false => "disabled",
-        _ => "default",
-    };
-
     private static string FastTcpModeKey(FastTcpMode mode) => mode switch
     {
-        FastTcpMode.RawOnly => "rawOnly",
         FastTcpMode.ThreeTier => "threeTier",
         FastTcpMode.KillSwitch => "killSwitch",
         _ => string.Empty,
@@ -2566,6 +2511,7 @@ public sealed class SettingsPageViewModel : PageViewModel
             quic.Remove("tlsBackend");
             quic.Remove("tcpFallback");
             quic.Remove("fastTcpFallback");
+            quic.Remove("fastTcpRaw");
         });
     }
 
@@ -2589,31 +2535,6 @@ public sealed class SettingsPageViewModel : PageViewModel
         });
     }
 
-    private void ChangeTcpFallback(string key)
-    {
-        if (_carrierState is not { Profile: QuicStreamProfile.StreamCore })
-        {
-            return;
-        }
-
-        ApplyCarrierEdit(quic =>
-        {
-            switch (key)
-            {
-                case "default":
-                    quic.Remove("tcpFallback");
-                    break;
-                case "enabled":
-                    quic["tcpFallback"] = true;
-                    break;
-                case "disabled":
-                    quic["tcpFallback"] = false;
-                    quic.Remove("tlsTcpFlowWindowBytes");
-                    break;
-            }
-        });
-    }
-
     private void ChangeFastTcpMode(string key)
     {
         if (_carrierState is not { FastTcpRawConfigured: true, Profile: QuicStreamProfile.StreamCore })
@@ -2630,13 +2551,9 @@ public sealed class SettingsPageViewModel : PageViewModel
 
             switch (key)
             {
-                case "rawOnly":
-                    quic.Remove("fastTcpFallback");
-                    quic["tcpFallback"] = false;
-                    break;
                 case "threeTier":
-                    quic["fastTcpFallback"] = true;
-                    quic["tcpFallback"] = true;
+                    // Omitted follows the current default three-tier chain and works for any node count.
+                    quic.Remove("fastTcpFallback");
                     break;
                 case "killSwitch":
                     quic["fastTcpFallback"] = false;

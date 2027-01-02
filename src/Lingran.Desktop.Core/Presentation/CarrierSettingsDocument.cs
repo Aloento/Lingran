@@ -5,22 +5,13 @@ using Lingran.Config;
 
 namespace Lingran.Desktop.Core.Presentation;
 
-/// <summary>Document-level tcpFallback selection in the structured editor.</summary>
-public enum TcpFallbackChoice
-{
-    Default,
-    Enabled,
-    Disabled,
-}
-
 /// <summary>Effective FastTCP raw mode derived from fastTcpRaw and fastTcpFallback.</summary>
 public enum FastTcpMode
 {
     NotConfigured,
-    RawOnly,
     ThreeTier,
     KillSwitch,
-    /// <summary>A raw block without fastTcpFallback while tcpFallback is not false; validation rejects it.</summary>
+    /// <summary>fastTcpRaw under tlsTcp, or explicit fastTcpFallback: true without exactly one node; validation rejects it.</summary>
     Invalid,
 }
 
@@ -31,6 +22,8 @@ public enum CarrierDocumentError
     Empty,
     InvalidJson,
     NotObject,
+    /// <summary>The document still contains the removed tcpFallback field; the structured editor refuses it.</summary>
+    RemovedField,
     InvalidShape,
 }
 
@@ -38,8 +31,8 @@ public enum CarrierDocumentError
 public sealed record CarrierDocumentState(
     QuicStreamProfile Profile,
     QuicStreamTlsBackend TlsBackend,
-    bool? TcpFallback,
     int TlsTcpFlowWindowBytes,
+    int NodeCount,
     bool FastTcpRawConfigured,
     bool? FastTcpFallback,
     bool HasFastTcpFallbackField,
@@ -60,22 +53,19 @@ public sealed record CarrierDocumentState(
     bool EnableTcpTimestamps,
     FastTcpRawProtocolProfile ProtocolProfile)
 {
-    /// <summary>Mirrors Config: tcpFallback omitted means enabled for streamCore only.</summary>
-    public bool TcpFallbackEnabled => Profile == QuicStreamProfile.StreamCore && (TcpFallback ?? true);
-
-    /// <summary>Mirrors the Config tri-state FastTCP semantics for documentation and preview.</summary>
+    /// <summary>Current schema only: streamCore uses the three-tier chain unless the kill switch is set; tlsTcp never carries FastTCP raw fields.</summary>
     public FastTcpMode FastTcpMode
     {
         get
         {
+            if (Profile != QuicStreamProfile.StreamCore)
+            {
+                return FastTcpRawConfigured ? FastTcpMode.Invalid : FastTcpMode.NotConfigured;
+            }
+
             if (!FastTcpRawConfigured)
             {
                 return FastTcpMode.NotConfigured;
-            }
-
-            if (FastTcpFallback == true)
-            {
-                return FastTcpMode.ThreeTier;
             }
 
             if (FastTcpFallback == false)
@@ -83,17 +73,10 @@ public sealed record CarrierDocumentState(
                 return FastTcpMode.KillSwitch;
             }
 
-            return TcpFallback == false ? FastTcpMode.RawOnly : FastTcpMode.Invalid;
+            // fastTcpFallback: true promises the raw middle tier, which requires exactly one node.
+            return FastTcpFallback == true && NodeCount != 1 ? FastTcpMode.Invalid : FastTcpMode.ThreeTier;
         }
     }
-
-    /// <summary>Document-level selection for tcpFallback.</summary>
-    public TcpFallbackChoice TcpFallbackChoice => TcpFallback switch
-    {
-        true => TcpFallbackChoice.Enabled,
-        false => TcpFallbackChoice.Disabled,
-        _ => TcpFallbackChoice.Default,
-    };
 }
 
 /// <summary>Reads and edits quicStream inside the existing JSON document without touching unrelated sections.</summary>
@@ -145,7 +128,17 @@ public static class CarrierSettingsDocument
             quic = new JsonObject();
         }
 
-        if (!TryReadQuic(quic, out state))
+        if (quic.ContainsKey("tcpFallback"))
+        {
+            // The field was removed from the v1 schema; the structured editor never reads or edits it.
+            error = CarrierDocumentError.RemovedField;
+            return false;
+        }
+
+        int nodeCount = root.TryGetPropertyValue("nodes", out JsonNode? nodesNode) && nodesNode is JsonArray nodes
+            ? nodes.Count
+            : 0;
+        if (!TryReadQuic(quic, nodeCount, out state))
         {
             error = CarrierDocumentError.InvalidShape;
             return false;
@@ -192,7 +185,7 @@ public static class CarrierSettingsDocument
         }
     }
 
-    private static bool TryReadQuic(JsonObject quic, out CarrierDocumentState? state)
+    private static bool TryReadQuic(JsonObject quic, int nodeCount, out CarrierDocumentState? state)
     {
         state = null;
         QuicStreamProfile profile = QuicStreamProfile.StreamCore;
@@ -226,9 +219,6 @@ public static class CarrierSettingsDocument
                 return false;
         }
 
-
-        if (!TryBool(quic, "tcpFallback", out bool? tcpFallback))
-            return false;
         if (!TryInt(quic, "tlsTcpFlowWindowBytes", out int? windowBytes))
             return false;
         if (!TryBool(quic, "fastTcpFallback", out bool? fastTcpFallback))
@@ -325,8 +315,8 @@ public static class CarrierSettingsDocument
         state = new CarrierDocumentState(
             profile,
             tlsBackend,
-            tcpFallback,
             windowBytes ?? ConfigDefaults.TlsTcpFlowWindowBytes,
+            nodeCount,
             raw is not null,
             fastTcpFallback,
             fastTcpFallback.HasValue,

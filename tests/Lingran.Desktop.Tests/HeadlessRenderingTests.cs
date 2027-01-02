@@ -32,7 +32,6 @@ public sealed class HeadlessRenderingTests
           "nodes": [],
           "quicStream": {
             "profile": "streamCore",
-            "tcpFallback": false,
             "fastTcpRaw": {
               "coverBaseUri": "https://cover.example.com",
               "localAddress": "127.0.0.1",
