@@ -255,6 +255,12 @@ public sealed class FastTcpDatagramClientSession : IAsyncDisposable
     private readonly FastTcpDatagramKeys _keys;
     private readonly FastTcpDatagramSessionOptions _options;
     private readonly byte[] _receiveBuffer;
+    private readonly byte[] _sendFrameBuffer;
+    private readonly byte[] _receivePlaintext;
+    private readonly AesGcm _sendControlCipher;
+    private readonly AesGcm _sendDataCipher;
+    private readonly AesGcm _receiveControlCipher;
+    private readonly AesGcm _receiveDataCipher;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Task _receiveTask;
     private readonly object _sendGate = new();
@@ -285,6 +291,12 @@ public sealed class FastTcpDatagramClientSession : IAsyncDisposable
         MaxFrameBytes = FastTcpDatagramProtocol.GetMaxFrameBytes(transport.MtuBytes, isIpv6, transport.RecordLookEnabled, transport.EnableTimestamps);
         MaxPayloadBytes = FastTcpDatagramProtocol.GetMaxPayloadBytes(transport.MtuBytes, isIpv6, transport.RecordLookEnabled, transport.EnableTimestamps);
         _receiveBuffer = new byte[Math.Max(MaxFrameBytes, 256)];
+        _sendFrameBuffer = new byte[MaxFrameBytes];
+        _receivePlaintext = new byte[MaxPayloadBytes];
+        _sendControlCipher = new AesGcm(_keys.ClientToServerControl.Span, FastTcpDatagramProtocol.AuthenticationTagBytes);
+        _sendDataCipher = new AesGcm(_keys.ClientToServerData.Span, FastTcpDatagramProtocol.AuthenticationTagBytes);
+        _receiveControlCipher = new AesGcm(_keys.ServerToClientControl.Span, FastTcpDatagramProtocol.AuthenticationTagBytes);
+        _receiveDataCipher = new AesGcm(_keys.ServerToClientData.Span, FastTcpDatagramProtocol.AuthenticationTagBytes);
         _receiveTask = Task.Run(ReceiveLoopAsync);
     }
 
@@ -322,11 +334,12 @@ public sealed class FastTcpDatagramClientSession : IAsyncDisposable
                 if (_dataCounter == ulong.MaxValue) { fatal = true; return false; }
                 next = ++_dataCounter;
             }
-            ReadOnlySpan<byte> key = (control ? _keys.ClientToServerControl : _keys.ClientToServerData).Span;
-            byte[] frame = FastTcpDatagramProtocol.Encode(FastTcpDatagramDirection.ClientToServer, type, flags, associationId, next, payload, key);
+            AesGcm cipher = control ? _sendControlCipher : _sendDataCipher;
+            int wireLength = FastTcpDatagramProtocol.EncodeInto(_sendFrameBuffer, cipher,
+                FastTcpDatagramDirection.ClientToServer, type, flags, associationId, next, payload);
             try
             {
-                _transport.Send(frame);
+                _transport.Send(_sendFrameBuffer.AsSpan(0, wireLength));
                 Interlocked.Increment(ref _framesSent);
                 sent = true;
             }
@@ -429,32 +442,32 @@ public sealed class FastTcpDatagramClientSession : IAsyncDisposable
         if (removed && sendClose) SendFrame(FastTcpDatagramFrameType.Close, 0, associationId, ReadOnlySpan<byte>.Empty);
     }
 
-    private void HandleOpenStatus(FastTcpDatagramFrame frame)
+    private void HandleOpenStatus(ReadOnlySpan<byte> payload, ulong counter, ulong associationId)
     {
-        if (!_controlReplay.TryAccept(frame.Counter)) { Interlocked.Increment(ref _droppedReplay); return; }
-        if (frame.Payload.Length < FastTcpDatagramProtocol.NonceBytes + 1) { Interlocked.Increment(ref _rejectedFrames); return; }
-        var status = (FastTcpDatagramStatus)frame.Payload[FastTcpDatagramProtocol.NonceBytes];
+        if (!_controlReplay.TryAccept(counter)) { Interlocked.Increment(ref _droppedReplay); return; }
+        if (payload.Length < FastTcpDatagramProtocol.NonceBytes + 1) { Interlocked.Increment(ref _rejectedFrames); return; }
+        var status = (FastTcpDatagramStatus)payload[FastTcpDatagramProtocol.NonceBytes];
         if (!Enum.IsDefined(status)) { Interlocked.Increment(ref _rejectedFrames); return; }
-        Guid key = new(frame.Payload.AsSpan(0, FastTcpDatagramProtocol.NonceBytes));
+        Guid key = new(payload[..FastTcpDatagramProtocol.NonceBytes]);
         PendingOpen? pending;
         lock (_gate) _pendingOpens.TryGetValue(key, out pending);
         if (pending is null) return;
-        if (status != FastTcpDatagramStatus.Success || frame.AssociationId == 0)
+        if (status != FastTcpDatagramStatus.Success || associationId == 0)
         {
             lock (_gate) if (_pendingOpens.TryGetValue(key, out PendingOpen? current) && ReferenceEquals(current, pending)) _pendingOpens.Remove(key);
             pending.Completion.TrySetResult(new OpenOutcome(status, null));
             return;
         }
         IFastTcpDatagramClientAssociation association = pending.IsUdp
-            ? new FastTcpDatagramUdpFlow(this, frame.AssociationId, MaxPayloadBytes, _options.ReceiveQueueCapacity, _options.ReceiveQueueBytes)
-            : new FastTcpDatagramIcmpFlow(this, frame.AssociationId, MaxPayloadBytes - FastTcpDatagramProtocol.CorrelationBytes, _options.MaxPendingEchoes, _options.EchoReplyTimeout);
+            ? new FastTcpDatagramUdpFlow(this, associationId, MaxPayloadBytes, _options.ReceiveQueueCapacity, _options.ReceiveQueueBytes)
+            : new FastTcpDatagramIcmpFlow(this, associationId, MaxPayloadBytes - FastTcpDatagramProtocol.CorrelationBytes, _options.MaxPendingEchoes, _options.EchoReplyTimeout);
         bool added = false;
         lock (_gate)
         {
             if (_pendingOpens.TryGetValue(key, out PendingOpen? current) && ReferenceEquals(current, pending) && _pendingOpens.Remove(key)
-                && Volatile.Read(ref _closed) == 0 && !_associations.ContainsKey(frame.AssociationId))
+                && Volatile.Read(ref _closed) == 0 && !_associations.ContainsKey(associationId))
             {
-                _associations[frame.AssociationId] = association;
+                _associations[associationId] = association;
                 added = true;
             }
         }
@@ -478,18 +491,21 @@ public sealed class FastTcpDatagramClientSession : IAsyncDisposable
                 int length = await _transport.ReceiveAsync(buffer, cancellationToken).ConfigureAwait(false);
                 if (length < FastTcpDatagramProtocol.HeaderLength) { Interlocked.Increment(ref _rejectedFrames); continue; }
                 bool isData = buffer[5] == (byte)FastTcpDatagramFrameType.Data;
-                ReadOnlySpan<byte> key = (isData ? _keys.ServerToClientData : _keys.ServerToClientControl).Span;
-                if (!FastTcpDatagramProtocol.TryOpen(buffer.AsSpan(0, length), key, FastTcpDatagramDirection.ServerToClient, out FastTcpDatagramFrame frame, out FastTcpDatagramProtocolError error))
+                AesGcm cipher = isData ? _receiveDataCipher : _receiveControlCipher;
+                if (!FastTcpDatagramProtocol.TryOpen(buffer.AsSpan(0, length), cipher, FastTcpDatagramDirection.ServerToClient,
+                        _receivePlaintext, out FastTcpDatagramFrameType type, out byte flags, out ulong associationId, out ulong counter,
+                        out int payloadLength, out FastTcpDatagramProtocolError error))
                 {
                     Interlocked.Increment(ref (error == FastTcpDatagramProtocolError.AuthenticationFailed ? ref _authenticationFailures : ref _rejectedFrames));
                     continue;
                 }
                 Interlocked.Increment(ref _framesReceived);
-                switch (frame.Type)
+                ReadOnlySpan<byte> payload = _receivePlaintext.AsSpan(0, payloadLength);
+                switch (type)
                 {
-                    case FastTcpDatagramFrameType.OpenStatus: HandleOpenStatus(frame); break;
-                    case FastTcpDatagramFrameType.Data: HandleData(frame); break;
-                    case FastTcpDatagramFrameType.Close: HandleClose(frame); break;
+                    case FastTcpDatagramFrameType.OpenStatus: HandleOpenStatus(payload, counter, associationId); break;
+                    case FastTcpDatagramFrameType.Data: HandleData(associationId, counter, flags, payloadLength == 0 ? [] : payload.ToArray()); break;
+                    case FastTcpDatagramFrameType.Close: HandleClose(associationId, counter); break;
                     default: Interlocked.Increment(ref _rejectedFrames); break;
                 }
             }
@@ -499,23 +515,23 @@ public sealed class FastTcpDatagramClientSession : IAsyncDisposable
         finally { MarkClosed(); }
     }
 
-    private void HandleData(FastTcpDatagramFrame frame)
+    private void HandleData(ulong associationId, ulong counter, byte flags, byte[] payload)
     {
         IFastTcpDatagramClientAssociation? association;
-        lock (_gate) _associations.TryGetValue(frame.AssociationId, out association);
+        lock (_gate) _associations.TryGetValue(associationId, out association);
         if (association is null) { Interlocked.Increment(ref _unknownAssociations); return; }
-        if (!association.Replay.TryAccept(frame.Counter)) { Interlocked.Increment(ref _droppedReplay); return; }
-        association.OnData(frame.Flags, frame.Payload);
+        if (!association.Replay.TryAccept(counter)) { Interlocked.Increment(ref _droppedReplay); return; }
+        association.OnData(flags, payload);
     }
 
-    private void HandleClose(FastTcpDatagramFrame frame)
+    private void HandleClose(ulong associationId, ulong counter)
     {
-        if (!_controlReplay.TryAccept(frame.Counter)) { Interlocked.Increment(ref _droppedReplay); return; }
+        if (!_controlReplay.TryAccept(counter)) { Interlocked.Increment(ref _droppedReplay); return; }
         IFastTcpDatagramClientAssociation? association;
         lock (_gate)
         {
-            _associations.TryGetValue(frame.AssociationId, out association);
-            if (association is not null) _associations.Remove(frame.AssociationId);
+            _associations.TryGetValue(associationId, out association);
+            if (association is not null) _associations.Remove(associationId);
         }
         association?.Complete();
     }
@@ -547,6 +563,13 @@ public sealed class FastTcpDatagramClientSession : IAsyncDisposable
         MarkClosed();
         try { await _transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         try { await _receiveTask.ConfigureAwait(false); } catch (Exception) { }
+        lock (_sendGate)
+        {
+            _sendControlCipher.Dispose();
+            _sendDataCipher.Dispose();
+        }
+        _receiveControlCipher.Dispose();
+        _receiveDataCipher.Dispose();
         try { _lifetime.Dispose(); } catch (Exception) { }
     }
 }

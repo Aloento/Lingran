@@ -223,11 +223,34 @@ public static class FastTcpDatagramProtocol
     public static byte[] Encode(FastTcpDatagramDirection direction, FastTcpDatagramFrameType type, byte flags,
         ulong associationId, ulong counter, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> key)
     {
+        ValidateEncodeArguments(direction, type, associationId, counter, payload);
+        if (key.Length != KeyBytes) throw new ArgumentException("A datagram key must be exactly 32 bytes.", nameof(key));
+        byte[] frame = new byte[HeaderLength + payload.Length + AuthenticationTagBytes];
+        using var aes = new AesGcm(key, AuthenticationTagBytes);
+        WriteEncodedFrame(frame, aes, direction, type, flags, associationId, counter, payload);
+        return frame;
+    }
+
+    /// <summary>Encodes and authenticates one frame into a caller-owned buffer using a reusable directional cipher.</summary>
+    internal static int EncodeInto(Span<byte> frame, AesGcm cipher, FastTcpDatagramDirection direction, FastTcpDatagramFrameType type,
+        byte flags, ulong associationId, ulong counter, ReadOnlySpan<byte> payload)
+    {
+        ArgumentNullException.ThrowIfNull(cipher);
+        ValidateEncodeArguments(direction, type, associationId, counter, payload);
+        int length = HeaderLength + payload.Length + AuthenticationTagBytes;
+        if (frame.Length < length)
+            throw new ArgumentException("The destination buffer is smaller than the encoded frame.", nameof(frame));
+        WriteEncodedFrame(frame, cipher, direction, type, flags, associationId, counter, payload);
+        return length;
+    }
+
+    private static void ValidateEncodeArguments(FastTcpDatagramDirection direction, FastTcpDatagramFrameType type,
+        ulong associationId, ulong counter, ReadOnlySpan<byte> payload)
+    {
         if (direction is not (FastTcpDatagramDirection.ClientToServer or FastTcpDatagramDirection.ServerToClient))
             throw new ArgumentOutOfRangeException(nameof(direction));
-        if (!Enum.IsDefined(type)) throw new ArgumentOutOfRangeException(nameof(type));
+        if (!IsDefinedKind(type)) throw new ArgumentOutOfRangeException(nameof(type));
         if (counter == 0) throw new ArgumentOutOfRangeException(nameof(counter));
-        if (key.Length != KeyBytes) throw new ArgumentException("A datagram key must be exactly 32 bytes.", nameof(key));
         if (type is FastTcpDatagramFrameType.OpenUdp or FastTcpDatagramFrameType.OpenIcmp && direction != FastTcpDatagramDirection.ClientToServer)
             throw new ArgumentException("Open frames are only valid from client to server.", nameof(type));
         if (type is FastTcpDatagramFrameType.OpenUdp or FastTcpDatagramFrameType.OpenIcmp && associationId != 0)
@@ -237,21 +260,26 @@ public static class FastTcpDatagramProtocol
         if (type is FastTcpDatagramFrameType.Data or FastTcpDatagramFrameType.Close && associationId == 0)
             throw new ArgumentException("Data and close frames require a non-zero association id.", nameof(associationId));
         if (payload.Length > ushort.MaxValue) throw new ArgumentOutOfRangeException(nameof(payload));
-        byte[] frame = new byte[HeaderLength + payload.Length + AuthenticationTagBytes];
+    }
+
+    private static bool IsDefinedKind(FastTcpDatagramFrameType type)
+        => (uint)type - (uint)FastTcpDatagramFrameType.OpenUdp <= (uint)(FastTcpDatagramFrameType.OpenStatus - FastTcpDatagramFrameType.OpenUdp);
+
+    private static void WriteEncodedFrame(Span<byte> frame, AesGcm cipher, FastTcpDatagramDirection direction,
+        FastTcpDatagramFrameType type, byte flags, ulong associationId, ulong counter, ReadOnlySpan<byte> payload)
+    {
         Magic.CopyTo(frame);
         frame[4] = Version;
         frame[5] = (byte)type;
         frame[6] = (byte)direction;
         frame[7] = flags;
-        BinaryPrimitives.WriteUInt64BigEndian(frame.AsSpan(8, 8), associationId);
-        BinaryPrimitives.WriteUInt64BigEndian(frame.AsSpan(16, 8), counter);
-        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(24, 2), (ushort)payload.Length);
+        BinaryPrimitives.WriteUInt64BigEndian(frame.Slice(8, 8), associationId);
+        BinaryPrimitives.WriteUInt64BigEndian(frame.Slice(16, 8), counter);
+        BinaryPrimitives.WriteUInt16BigEndian(frame.Slice(24, 2), (ushort)payload.Length);
         Span<byte> nonce = stackalloc byte[12];
         BinaryPrimitives.WriteUInt64BigEndian(nonce.Slice(4, 8), counter);
-        using var aes = new AesGcm(key, AuthenticationTagBytes);
-        aes.Encrypt(nonce, payload, frame.AsSpan(HeaderLength, payload.Length),
-            frame.AsSpan(HeaderLength + payload.Length, AuthenticationTagBytes), frame.AsSpan(0, HeaderLength));
-        return frame;
+        cipher.Encrypt(nonce, payload, frame.Slice(HeaderLength, payload.Length),
+            frame.Slice(HeaderLength + payload.Length, AuthenticationTagBytes), frame.Slice(0, HeaderLength));
     }
 
     /// <summary>Validates header invariants and authenticates/decrypts one frame using the expected direction key.</summary>
@@ -260,13 +288,55 @@ public static class FastTcpDatagramProtocol
     {
         decoded = default;
         if (key.Length != KeyBytes) throw new ArgumentException("A datagram key must be exactly 32 bytes.", nameof(key));
+        if (!TryParseHeader(frame, expectedDirection, out FastTcpDatagramFrameType type, out FastTcpDatagramDirection direction,
+                out byte flags, out ulong associationId, out ulong counter, out int declared, out error))
+            return false;
+        byte[] payload = new byte[declared];
+        using var aes = new AesGcm(key, AuthenticationTagBytes);
+        if (!TryDecryptPayload(frame, aes, counter, declared, payload, out error)) return false;
+        decoded = new FastTcpDatagramFrame(type, direction, flags, associationId, counter, payload);
+        error = FastTcpDatagramProtocolError.None;
+        return true;
+    }
+
+    /// <summary>Validates header invariants and authenticates/decrypts one frame into a reusable plaintext buffer.</summary>
+    internal static bool TryOpen(ReadOnlySpan<byte> frame, AesGcm cipher, FastTcpDatagramDirection expectedDirection,
+        Span<byte> plaintext, out FastTcpDatagramFrameType type, out byte flags, out ulong associationId, out ulong counter,
+        out int payloadLength, out FastTcpDatagramProtocolError error)
+    {
+        ArgumentNullException.ThrowIfNull(cipher);
+        type = default;
+        flags = 0;
+        associationId = 0;
+        counter = 0;
+        payloadLength = 0;
+        if (!TryParseHeader(frame, expectedDirection, out type, out _, out flags, out associationId, out counter,
+                out int declared, out error))
+            return false;
+        if (declared > plaintext.Length) { error = FastTcpDatagramProtocolError.Oversized; return false; }
+        if (!TryDecryptPayload(frame, cipher, counter, declared, plaintext[..declared], out error)) return false;
+        payloadLength = declared;
+        error = FastTcpDatagramProtocolError.None;
+        return true;
+    }
+
+    private static bool TryParseHeader(ReadOnlySpan<byte> frame, FastTcpDatagramDirection expectedDirection,
+        out FastTcpDatagramFrameType type, out FastTcpDatagramDirection direction, out byte flags,
+        out ulong associationId, out ulong counter, out int declared, out FastTcpDatagramProtocolError error)
+    {
+        type = default;
+        direction = default;
+        flags = 0;
+        associationId = 0;
+        counter = 0;
+        declared = 0;
         if (frame.Length < HeaderLength + AuthenticationTagBytes) { error = FastTcpDatagramProtocolError.Truncated; return false; }
         if (frame.Length > ushort.MaxValue + HeaderLength + AuthenticationTagBytes) { error = FastTcpDatagramProtocolError.Oversized; return false; }
         if (!frame.StartsWith(Magic)) { error = FastTcpDatagramProtocolError.BadMagic; return false; }
         if (frame[4] != Version) { error = FastTcpDatagramProtocolError.UnsupportedVersion; return false; }
-        FastTcpDatagramFrameType type = (FastTcpDatagramFrameType)frame[5];
-        if (!Enum.IsDefined(type)) { error = FastTcpDatagramProtocolError.InvalidKind; return false; }
-        FastTcpDatagramDirection direction = (FastTcpDatagramDirection)frame[6];
+        type = (FastTcpDatagramFrameType)frame[5];
+        if (!IsDefinedKind(type)) { error = FastTcpDatagramProtocolError.InvalidKind; return false; }
+        direction = (FastTcpDatagramDirection)frame[6];
         if (direction != expectedDirection) { error = FastTcpDatagramProtocolError.InvalidDirection; return false; }
         if (type is FastTcpDatagramFrameType.OpenUdp or FastTcpDatagramFrameType.OpenIcmp && direction != FastTcpDatagramDirection.ClientToServer)
         {
@@ -278,8 +348,9 @@ public static class FastTcpDatagramProtocol
             error = FastTcpDatagramProtocolError.InvalidKind;
             return false;
         }
-        ulong associationId = BinaryPrimitives.ReadUInt64BigEndian(frame.Slice(8, 8));
-        ulong counter = BinaryPrimitives.ReadUInt64BigEndian(frame.Slice(16, 8));
+        flags = frame[7];
+        associationId = BinaryPrimitives.ReadUInt64BigEndian(frame.Slice(8, 8));
+        counter = BinaryPrimitives.ReadUInt64BigEndian(frame.Slice(16, 8));
         if (counter == 0) { error = FastTcpDatagramProtocolError.InvalidLength; return false; }
         if (type is FastTcpDatagramFrameType.OpenUdp or FastTcpDatagramFrameType.OpenIcmp && associationId != 0)
         {
@@ -291,28 +362,32 @@ public static class FastTcpDatagramProtocol
             error = FastTcpDatagramProtocolError.InvalidLength;
             return false;
         }
-        int declared = BinaryPrimitives.ReadUInt16BigEndian(frame.Slice(24, 2));
+        declared = BinaryPrimitives.ReadUInt16BigEndian(frame.Slice(24, 2));
         if (declared != frame.Length - HeaderLength - AuthenticationTagBytes)
         {
             error = FastTcpDatagramProtocolError.InvalidLength;
             return false;
         }
-        byte[] payload = new byte[declared];
+        error = FastTcpDatagramProtocolError.None;
+        return true;
+    }
+
+    private static bool TryDecryptPayload(ReadOnlySpan<byte> frame, AesGcm cipher, ulong counter, int declared,
+        Span<byte> plaintext, out FastTcpDatagramProtocolError error)
+    {
         Span<byte> nonce = stackalloc byte[12];
         BinaryPrimitives.WriteUInt64BigEndian(nonce.Slice(4, 8), counter);
         try
         {
-            using var aes = new AesGcm(key, AuthenticationTagBytes);
-            aes.Decrypt(nonce, frame.Slice(HeaderLength, declared),
-                frame.Slice(HeaderLength + declared, AuthenticationTagBytes), payload, frame.Slice(0, HeaderLength));
+            cipher.Decrypt(nonce, frame.Slice(HeaderLength, declared),
+                frame.Slice(HeaderLength + declared, AuthenticationTagBytes), plaintext[..declared], frame.Slice(0, HeaderLength));
         }
         catch (CryptographicException)
         {
-            CryptographicOperations.ZeroMemory(payload);
+            CryptographicOperations.ZeroMemory(plaintext[..declared]);
             error = FastTcpDatagramProtocolError.AuthenticationFailed;
             return false;
         }
-        decoded = new FastTcpDatagramFrame(type, direction, frame[7], associationId, counter, payload);
         error = FastTcpDatagramProtocolError.None;
         return true;
     }

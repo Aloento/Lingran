@@ -1,7 +1,10 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
@@ -846,6 +849,256 @@ public sealed class FastTcpDatagramTests
         Assert.True(bulkDelivered > 0);
         Assert.Equal(bulkDelivered, bulkStats.DatagramsFromClient);
         await bulk.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task NativeDatagramSyntheticMatrixBenchmark_ReportsThroughputLatencyCpuAndQueue()
+    {
+        bool full = Environment.GetEnvironmentVariable("LINGRAN_UDP_BENCH") == "1";
+        int count = full
+            ? (int.TryParse(Environment.GetEnvironmentVariable("LINGRAN_UDP_BENCH_COUNT"), out int configured) && configured > 0 ? configured : 12000)
+            : 2000;
+        int[] sizes = [64, 512, 1200, 1400];
+        const string Transport = "inmemory-fasttcp-packet-network";
+        string? outputPath = Environment.GetEnvironmentVariable("LINGRAN_BENCH_OUTPUT");
+        void Emit(string line)
+        {
+            _output.WriteLine(line);
+            Console.WriteLine(line);
+            if (!string.IsNullOrEmpty(outputPath))
+            {
+                string? directory = Path.GetDirectoryName(outputPath);
+                if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                File.AppendAllText(outputPath, line + Environment.NewLine);
+            }
+        }
+        double Percentile(double[] sorted, double percentile)
+        {
+            if (sorted.Length == 0) return 0;
+            int index = (int)Math.Ceiling(percentile * sorted.Length) - 1;
+            return sorted[Math.Clamp(index, 0, sorted.Length - 1)];
+        }
+        Emit("META|protocol=fasttcp-datagram|transport=" + Transport + "|mode=" + (full ? "matrix" : "quick") + "|count=" + count
+            + "|sizes=64,512,1200,1400|runtime=" + Environment.Version + "|cores=" + Environment.ProcessorCount
+            + "|arch=" + RuntimeInformation.ProcessArchitecture + "|os=" + RuntimeInformation.OSDescription.Trim());
+        Process process = Process.GetCurrentProcess();
+
+        var sinkConnector = new FakeUdpExitConnector { Echo = false };
+        await using Harness sinkHarness = await StartAsync(new FastTcpDatagramServerOptions
+        {
+            UdpAuthorizer = new AllowAllUdpAuthorizer(),
+            UdpConnector = sinkConnector,
+            MaxFramesPerSecondPerSession = 2_000_000,
+            MaxDatagramsPerSecondPerAssociation = 1_000_000,
+            MaxQueuedDatagramsPerAssociation = 8192,
+            MaxQueuedBytesPerAssociation = 16L << 20,
+        });
+        FastTcpDatagramUdpFlow sinkFlow = await sinkHarness.Client.OpenUdpAsync(
+            new UdpExitRequest(IPAddress.Parse("198.51.100.120"), 9000), sinkHarness.Cts.Token);
+        FakeUdpExitConnection sinkConnection = sinkConnector.Last!;
+        byte[] sinkPayload = new byte[1400];
+        for (int i = 0; i < 100; i++)
+        {
+            BinaryPrimitives.WriteInt32BigEndian(sinkPayload, i);
+            await sinkFlow.SendAsync(sinkPayload, sinkHarness.Cts.Token);
+        }
+        await WaitUntilAsync(() => Volatile.Read(ref sinkConnection.SentCount) >= 100, "sink warmup delivered");
+
+        async Task RunOneWayAsync(string label, Func<int, int> sizeFor, int datagrams)
+        {
+            byte[] payload = new byte[1400];
+            FastTcpDatagramClientSessionStats clientBefore = sinkHarness.Client.GetStats();
+            FastTcpDatagramServerStats serverBefore = sinkHarness.Server.GetStats();
+            int sinkBefore = Volatile.Read(ref sinkConnection.SentCount);
+            process.Refresh();
+            TimeSpan cpuBefore = process.TotalProcessorTime;
+            Stopwatch watch = Stopwatch.StartNew();
+            for (int i = 0; i < datagrams; i++)
+            {
+                int size = sizeFor(i);
+                BinaryPrimitives.WriteInt32BigEndian(payload, i);
+                await sinkFlow.SendAsync(payload.AsMemory(0, size), sinkHarness.Cts.Token);
+            }
+            long sendTicks = watch.ElapsedTicks;
+            int lastDelivered = Volatile.Read(ref sinkConnection.SentCount);
+            long lastProgress = watch.ElapsedTicks;
+            while (true)
+            {
+                await Task.Delay(2, sinkHarness.Cts.Token);
+                int current = Volatile.Read(ref sinkConnection.SentCount);
+                FastTcpDatagramClientSessionStats clientLive = sinkHarness.Client.GetStats();
+                long acceptedLive = clientLive.FramesSent - clientBefore.FramesSent - (clientLive.DroppedSendQueueFull - clientBefore.DroppedSendQueueFull);
+                if (current != lastDelivered)
+                {
+                    lastDelivered = current;
+                    lastProgress = watch.ElapsedTicks;
+                }
+                else if (current - sinkBefore >= datagrams || (watch.ElapsedTicks - lastProgress) * 1000.0 / Stopwatch.Frequency >= 500.0
+                    || acceptedLive <= current - sinkBefore && (watch.ElapsedTicks - lastProgress) * 1000.0 / Stopwatch.Frequency >= 100.0)
+                {
+                    break;
+                }
+            }
+            watch.Stop();
+            process.Refresh();
+            TimeSpan cpu = process.TotalProcessorTime - cpuBefore;
+            FastTcpDatagramClientSessionStats clientAfter = sinkHarness.Client.GetStats();
+            FastTcpDatagramServerStats serverAfter = sinkHarness.Server.GetStats();
+            long delivered = Volatile.Read(ref sinkConnection.SentCount) - sinkBefore;
+            long sentBytes = 0;
+            for (int i = 0; i < datagrams; i++) sentBytes += sizeFor(i);
+            double seconds = watch.Elapsed.TotalSeconds;
+            double sendSeconds = sendTicks / (double)Stopwatch.Frequency;
+            long clientFramesSent = clientAfter.FramesSent - clientBefore.FramesSent;
+            long clientDropped = clientAfter.DroppedSendQueueFull - clientBefore.DroppedSendQueueFull;
+            double appMbps = sentBytes * 8.0 / 1_000_000.0 / seconds;
+            double appMiBps = sentBytes / (1024.0 * 1024.0) / seconds;
+            double wireMbps = (sentBytes + datagrams * 87.0) * 8.0 / 1_000_000.0 / seconds;
+            Emit("BENCH|protocol=fasttcp-datagram|transport=" + Transport + "|mode=one-way-sink|payload=" + label
+                + "|attempted=" + datagrams + "|delivered=" + delivered + "|loss=" + (datagrams - delivered)
+                + "|seconds=" + seconds.ToString("F4", CultureInfo.InvariantCulture)
+                + "|sendSeconds=" + sendSeconds.ToString("F4", CultureInfo.InvariantCulture)
+                + "|appMiBps=" + appMiBps.ToString("F2", CultureInfo.InvariantCulture)
+                + "|appMbps=" + appMbps.ToString("F2", CultureInfo.InvariantCulture)
+                + "|wireEquivMbps=" + wireMbps.ToString("F2", CultureInfo.InvariantCulture)
+                + "|cpuMs=" + cpu.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture)
+                + "|cores=" + (cpu.TotalSeconds / seconds).ToString("F2", CultureInfo.InvariantCulture)
+                + "|clientFramesSent=" + clientFramesSent + "|clientSendDrops=" + clientDropped
+                + "|clientRejectedFrames=" + (clientAfter.RejectedFrames - clientBefore.RejectedFrames)
+                + "|serverFromClient=" + (serverAfter.DatagramsFromClient - serverBefore.DatagramsFromClient)
+                + "|serverBytesFromClient=" + (serverAfter.BytesFromClient - serverBefore.BytesFromClient)
+                + "|serverQueueDrops=" + (serverAfter.DroppedQueueFull - serverBefore.DroppedQueueFull)
+                + "|serverRateLimited=" + (serverAfter.DroppedRateLimited - serverBefore.DroppedRateLimited)
+                + "|serverMalformed=" + (serverAfter.DroppedMalformed - serverBefore.DroppedMalformed));
+        }
+
+        var echoConnector = new FakeUdpExitConnector { Echo = true };
+        await using Harness echoHarness = await StartAsync(new FastTcpDatagramServerOptions
+        {
+            UdpAuthorizer = new AllowAllUdpAuthorizer(),
+            UdpConnector = echoConnector,
+            MaxFramesPerSecondPerSession = 2_000_000,
+            MaxDatagramsPerSecondPerAssociation = 1_000_000,
+            MaxQueuedDatagramsPerAssociation = 8192,
+            MaxQueuedBytesPerAssociation = 16L << 20,
+        }, clientOptions: new FastTcpDatagramSessionOptions
+        {
+            ReceiveQueueCapacity = 32768,
+            ReceiveQueueBytes = 256L << 20,
+        });
+        FastTcpDatagramUdpFlow echoFlow = await echoHarness.Client.OpenUdpAsync(
+            new UdpExitRequest(IPAddress.Parse("198.51.100.121"), 9001), echoHarness.Cts.Token);
+        byte[] warmup = new byte[64];
+        for (int i = 0; i < 100; i++)
+        {
+            await echoFlow.SendAsync(warmup, echoHarness.Cts.Token);
+            Assert.NotNull(await echoFlow.ReceiveAsync(echoHarness.Cts.Token));
+        }
+
+        async Task RunEchoAsync(string label, Func<int, int> sizeFor, int datagrams)
+        {
+            var buffers = new Dictionary<int, byte[]>();
+            for (int i = 0; i < 4; i++)
+            {
+                int size = sizeFor(i);
+                if (!buffers.ContainsKey(size)) buffers[size] = new byte[size];
+            }
+            var seen = new bool[datagrams];
+            double[] latencies = new double[datagrams];
+            int received = 0;
+            FastTcpDatagramClientSessionStats clientBefore = echoHarness.Client.GetStats();
+            FastTcpDatagramServerStats serverBefore = echoHarness.Server.GetStats();
+            process.Refresh();
+            TimeSpan cpuBefore = process.TotalProcessorTime;
+            Stopwatch watch = Stopwatch.StartNew();
+            for (int i = 0; i < datagrams; i++)
+            {
+                byte[] payload = buffers[sizeFor(i)];
+                BinaryPrimitives.WriteInt32BigEndian(payload, i);
+                BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(4, 8), Stopwatch.GetTimestamp());
+                await echoFlow.SendAsync(payload, echoHarness.Cts.Token);
+            }
+            long sendTicks = watch.ElapsedTicks;
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(echoHarness.Cts.Token);
+            while (received < datagrams)
+            {
+                idle.CancelAfter(TimeSpan.FromMilliseconds(750));
+                byte[]? reply;
+                try { reply = await echoFlow.ReceiveAsync(idle.Token); }
+                catch (OperationCanceledException) when (!echoHarness.Cts.IsCancellationRequested) { break; }
+                if (reply is null) break;
+                if (reply.Length >= 12)
+                {
+                    int id = BinaryPrimitives.ReadInt32BigEndian(reply.AsSpan(0, 4));
+                    long sentAt = BinaryPrimitives.ReadInt64BigEndian(reply.AsSpan(4, 8));
+                    if ((uint)id < (uint)datagrams && !seen[id])
+                    {
+                        seen[id] = true;
+                        latencies[received] = (Stopwatch.GetTimestamp() - sentAt) * 1000.0 / Stopwatch.Frequency;
+                    }
+                }
+                received++;
+            }
+            watch.Stop();
+            process.Refresh();
+            TimeSpan cpu = process.TotalProcessorTime - cpuBefore;
+            FastTcpDatagramClientSessionStats clientAfter = echoHarness.Client.GetStats();
+            FastTcpDatagramServerStats serverAfter = echoHarness.Server.GetStats();
+            double seconds = watch.Elapsed.TotalSeconds;
+            double sendSeconds = sendTicks / (double)Stopwatch.Frequency;
+            long unique = 0;
+            for (int i = 0; i < datagrams; i++) if (seen[i]) unique++;
+            double[] sorted = latencies[..received];
+            Array.Sort(sorted);
+            long receivedBytes = 0;
+            for (int i = 0; i < datagrams; i++) if (seen[i]) receivedBytes += sizeFor(i);
+            double oneWayMbps = receivedBytes * 8.0 / 1_000_000.0 / seconds;
+            double oneWayMiBps = receivedBytes / (1024.0 * 1024.0) / seconds;
+            double wireMbps = (2.0 * receivedBytes + 2.0 * unique * 87.0) * 8.0 / 1_000_000.0 / seconds;
+            Emit("BENCH|protocol=fasttcp-datagram|transport=" + Transport + "|mode=echo-bidirectional|payload=" + label
+                + "|attempted=" + datagrams + "|delivered=" + unique + "|loss=" + (datagrams - unique)
+                + "|seconds=" + seconds.ToString("F4", CultureInfo.InvariantCulture)
+                + "|sendSeconds=" + sendSeconds.ToString("F4", CultureInfo.InvariantCulture)
+                + "|appMiBps=" + oneWayMiBps.ToString("F2", CultureInfo.InvariantCulture)
+                + "|appMbps=" + oneWayMbps.ToString("F2", CultureInfo.InvariantCulture)
+                + "|bidirectionalPayloadMbps=" + (2.0 * oneWayMbps).ToString("F2", CultureInfo.InvariantCulture)
+                + "|wireEquivMbps=" + wireMbps.ToString("F2", CultureInfo.InvariantCulture)
+                + "|p50ms=" + Percentile(sorted, 0.50).ToString("F3", CultureInfo.InvariantCulture)
+                + "|p95ms=" + Percentile(sorted, 0.95).ToString("F3", CultureInfo.InvariantCulture)
+                + "|cpuMs=" + cpu.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture)
+                + "|cores=" + (cpu.TotalSeconds / seconds).ToString("F2", CultureInfo.InvariantCulture)
+                + "|clientFramesSent=" + (clientAfter.FramesSent - clientBefore.FramesSent)
+                + "|clientFramesReceived=" + (clientAfter.FramesReceived - clientBefore.FramesReceived)
+                + "|clientSendDrops=" + (clientAfter.DroppedSendQueueFull - clientBefore.DroppedSendQueueFull)
+                + "|clientRejectedFrames=" + (clientAfter.RejectedFrames - clientBefore.RejectedFrames)
+                + "|serverFromClient=" + (serverAfter.DatagramsFromClient - serverBefore.DatagramsFromClient)
+                + "|serverFromExit=" + (serverAfter.DatagramsFromExit - serverBefore.DatagramsFromExit)
+                + "|serverQueueDrops=" + (serverAfter.DroppedQueueFull - serverBefore.DroppedQueueFull)
+                + "|serverRateLimited=" + (serverAfter.DroppedRateLimited - serverBefore.DroppedRateLimited)
+                + "|serverMalformed=" + (serverAfter.DroppedMalformed - serverBefore.DroppedMalformed));
+        }
+
+        if (full)
+        {
+            await RunOneWayAsync("64", static _ => 64, count);
+            await RunOneWayAsync("512", static _ => 512, count);
+            await RunOneWayAsync("1200", static _ => 1200, count);
+            await RunOneWayAsync("1400", static _ => 1400, count);
+            await RunOneWayAsync("mixed", i => sizes[i % sizes.Length], count);
+            await RunEchoAsync("64", static _ => 64, count);
+            await RunEchoAsync("512", static _ => 512, count);
+            await RunEchoAsync("1200", static _ => 1200, count);
+            await RunEchoAsync("1400", static _ => 1400, count);
+            await RunEchoAsync("mixed", i => sizes[i % sizes.Length], count);
+        }
+        else
+        {
+            await RunOneWayAsync("1200", static _ => 1200, count);
+            await RunEchoAsync("512", static _ => 512, count);
+            await RunEchoAsync("mixed", i => sizes[i % sizes.Length], count);
+        }
+        await sinkFlow.DisposeAsync();
+        await echoFlow.DisposeAsync();
     }
 
     private static async Task<byte[]> ReadExactAsync(StreamCoreTlsSession session, int length, CancellationToken token)

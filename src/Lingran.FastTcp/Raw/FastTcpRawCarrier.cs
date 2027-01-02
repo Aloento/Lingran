@@ -12,6 +12,11 @@ namespace Lingran.FastTcp.Raw;
 /// </summary>
 public sealed class FastTcpRawCarrier : IAsyncDisposable
 {
+    private sealed class PumpPacketSink(FastTcpRawDevicePump pump) : IFastTcpPacketSink
+    {
+        public void Send(ReadOnlySpan<byte> packet) => pump.Enqueue(packet);
+    }
+
     private readonly FastTcpAppearanceClient _client;
     private readonly FastTcpRawDevicePump _pump;
     private readonly FastTcpAppearanceClientOptions _options;
@@ -26,7 +31,7 @@ public sealed class FastTcpRawCarrier : IAsyncDisposable
         _pump = new FastTcpRawDevicePump(device, OnPacket, receiveBatchSize, sendBatchSize, outboundCapacity);
         try
         {
-            _client = new FastTcpAppearanceClient(options, raw => _pump.Enqueue(raw));
+            _client = new FastTcpAppearanceClient(options, new PumpPacketSink(_pump));
             _pump.Start();
         }
         catch

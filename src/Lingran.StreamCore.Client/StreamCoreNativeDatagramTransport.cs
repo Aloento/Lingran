@@ -77,6 +77,10 @@ internal abstract class StreamCoreNativeDatagramTransport : IAsyncDisposable
 
     protected void Start()
     {
+        // The data socket is dedicated to this association. Non-blocking mode lets the writer and receive loop drain
+        // ready datagrams synchronously without an async state machine per datagram, while the existing async
+        // socket operations remain the fallback whenever the kernel buffer is empty or full.
+        try { _dataSocket.Blocking = false; } catch (Exception) { }
         CancellationToken token = LifetimeToken;
         _writerTask = Task.Run(() => WriterLoopAsync(token));
         _receiveTask = Task.Run(() => ReceiveLoopAsync(token));
@@ -168,9 +172,20 @@ internal abstract class StreamCoreNativeDatagramTransport : IAsyncDisposable
                         int sent;
                         try
                         {
-                            sent = await _dataSocket.SendAsync(frame.Buffer.AsMemory(0, frame.Length), SocketFlags.None, cancellationToken).ConfigureAwait(false);
+                            try
+                            {
+                                sent = _dataSocket.Send(frame.Buffer, 0, frame.Length, SocketFlags.None);
+                            }
+                            catch (SocketException socketException) when (socketException.SocketErrorCode is SocketError.WouldBlock or SocketError.Interrupted or SocketError.TimedOut)
+                            {
+                                sent = await _dataSocket.SendAsync(frame.Buffer.AsMemory(0, frame.Length), SocketFlags.None, cancellationToken).ConfigureAwait(false);
+                            }
                         }
                         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            return;
+                        }
+                        catch (ObjectDisposedException)
                         {
                             return;
                         }
@@ -222,11 +237,11 @@ internal abstract class StreamCoreNativeDatagramTransport : IAsyncDisposable
                     int read;
                     try
                     {
-                        if (SafeAvailable() > 0)
+                        try
                         {
-                            read = _dataSocket.Receive(packet, SocketFlags.None);
+                            read = _dataSocket.Receive(packet, 0, UdpAssociationProtocol.MaxDatagramMessageLength, SocketFlags.None);
                         }
-                        else
+                        catch (SocketException socketException) when (socketException.SocketErrorCode is SocketError.WouldBlock or SocketError.Interrupted or SocketError.TimedOut)
                         {
                             if (processed > 0) break;
                             read = await _dataSocket.ReceiveAsync(
@@ -235,7 +250,7 @@ internal abstract class StreamCoreNativeDatagramTransport : IAsyncDisposable
                     }
                     catch (SocketException exception) when (exception.SocketErrorCode is SocketError.WouldBlock or SocketError.Interrupted or SocketError.TimedOut)
                     {
-                        break;
+                        continue;
                     }
                     catch (SocketException exception) when (exception.SocketErrorCode == SocketError.MessageSize)
                     {
@@ -276,12 +291,6 @@ internal abstract class StreamCoreNativeDatagramTransport : IAsyncDisposable
             ArrayPool<byte>.Shared.Return(packet);
             Complete();
         }
-    }
-
-    private int SafeAvailable()
-    {
-        try { return _dataSocket.Available; }
-        catch (Exception) { return 0; }
     }
 
     private void ProcessPacket(ReadOnlySpan<byte> packet)
