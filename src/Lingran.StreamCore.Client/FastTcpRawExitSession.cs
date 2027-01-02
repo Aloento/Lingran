@@ -674,7 +674,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
             session = await StreamCoreTlsSecurity.CreateClientAsync(transport, tlsOptions, flowToken).ConfigureAwait(false);
             transport = null;
             TunnelClientSession muxSession = TunnelClientSession.CreateAdmitted(
-                session, TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile());
+                session, TunnelFlowMuxOptions.CreateLossyWanAdaptiveFlowWindowProfile());
             session = null;
             Volatile.Write(ref _connectedRemoteEndPoint, appearance.ServerEndPoint);
             return muxSession;

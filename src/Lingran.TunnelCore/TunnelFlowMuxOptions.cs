@@ -3,6 +3,9 @@ namespace Lingran.TunnelCore;
 /// <summary>Bounded flow-multiplexing settings shared by both ends of one authenticated tunnel session.</summary>
 public sealed class TunnelFlowMuxOptions
 {
+    internal const string AdaptiveMinBytesEnvironmentVariable = "LINGRAN_TUNNEL_ADAPTIVE_MIN_BYTES";
+    internal const int DefaultAdaptiveMinBytes = 1024 * 1024;
+    internal const int LossyWanDefaultAdaptiveMinBytes = 4 * 1024 * 1024;
     /// <summary>Per-flow receive window advertised to the peer (also the maximum queued bytes for that flow).</summary>
     public int FlowReceiveWindowBytes { get; init; } = 4 * 1024 * 1024;
     /// <summary>
@@ -37,12 +40,39 @@ public sealed class TunnelFlowMuxOptions
     /// peers must use the same profile options so their credit and framing stay compatible.
     /// </summary>
     public static TunnelFlowMuxOptions CreateAdaptiveFlowWindowProfile(int maxConcurrentFlows = 64)
+        => CreateAdaptiveFlowWindowProfile(maxConcurrentFlows, Environment.GetEnvironmentVariable(AdaptiveMinBytesEnvironmentVariable), DefaultAdaptiveMinBytes);
+
+    /// <summary>
+    /// LossyWAN raw profile: the per-flow adaptive floor starts at the full 4 MiB receive-window ceiling. The
+    /// environment override is retained for A/B testing and the per-flow ceiling stays 4 MiB.
+    /// </summary>
+    public static TunnelFlowMuxOptions CreateLossyWanAdaptiveFlowWindowProfile(int maxConcurrentFlows = 64)
+        => CreateAdaptiveFlowWindowProfile(maxConcurrentFlows, Environment.GetEnvironmentVariable(AdaptiveMinBytesEnvironmentVariable), LossyWanDefaultAdaptiveMinBytes);
+
+    internal static TunnelFlowMuxOptions CreateLossyWanAdaptiveFlowWindowProfile(int maxConcurrentFlows, string? adaptiveMinBytesEnvironmentValue)
+        => CreateAdaptiveFlowWindowProfile(maxConcurrentFlows, adaptiveMinBytesEnvironmentValue, LossyWanDefaultAdaptiveMinBytes);
+
+    internal static TunnelFlowMuxOptions CreateAdaptiveFlowWindowProfile(int maxConcurrentFlows, string? adaptiveMinBytesEnvironmentValue,
+        int defaultMinBytes = DefaultAdaptiveMinBytes)
     {
+        if (defaultMinBytes is < 4096 or > 4 * 1024 * 1024)
+            throw new ArgumentOutOfRangeException(nameof(defaultMinBytes));
+        int adaptiveMinBytes = defaultMinBytes;
+        if (!string.IsNullOrWhiteSpace(adaptiveMinBytesEnvironmentValue))
+        {
+            // Lab/rollout A/B knob: keep the 4 MiB per-flow ceiling and 2x BDP growth, but let both raw peers
+            // start from a higher adaptive floor on high-BDP paths. Invalid values fail closed at profile creation.
+            if (!int.TryParse(adaptiveMinBytesEnvironmentValue.Trim(), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out adaptiveMinBytes)
+                || adaptiveMinBytes is < 4096 or > 4 * 1024 * 1024)
+                throw new ArgumentOutOfRangeException(nameof(adaptiveMinBytesEnvironmentValue),
+                    AdaptiveMinBytesEnvironmentVariable + " must be an integer number of bytes in 4096..4194304 when set.");
+        }
         var options = new TunnelFlowMuxOptions
         {
             FlowReceiveWindowBytes = 4 * 1024 * 1024,
             AdaptiveFlowWindow = true,
-            AdaptiveFlowWindowMinBytes = 1024 * 1024,
+            AdaptiveFlowWindowMinBytes = adaptiveMinBytes,
             AdaptiveFlowWindowBdpFactor = 2.0,
             AdaptiveFlowWindowUpgradeMbps = 35.0,
             MaxConcurrentFlows = maxConcurrentFlows,
