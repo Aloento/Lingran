@@ -143,6 +143,12 @@ public sealed class ServerHostDatagramWiringTests
             Assert.NotNull(reply);
             Assert.Equal(probe, reply!.Value.Payload.ToArray());
             await flow.DisposeAsync();
+            await using IEntryIcmpFlow icmp = await session.OpenIcmpExitAsync(
+                new IcmpExitRequest(IPAddress.Loopback), cts.Token);
+            byte[] ping = RandomNumberGenerator.GetBytes(64);
+            ReadOnlyMemory<byte>? pong = await icmp.EchoAsync(ping, cts.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
+            Assert.NotNull(pong);
+            Assert.Equal(ping, pong!.Value.ToArray());
             TlsTcpServerStats stats = host.GetStats();
             Assert.True(stats.FlowsOpened >= 1);
         }
