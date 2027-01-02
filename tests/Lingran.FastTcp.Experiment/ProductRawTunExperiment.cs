@@ -107,7 +107,11 @@ internal static class ProductRawTunExperiment
         File.WriteAllText(certPath, pki.CertificatePem);
         File.WriteAllText(keyPath, pki.PrivateKeyPem);
         if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        {
+            UnixFileMode privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            File.SetUnixFileMode(certPath, privateMode);
+            File.SetUnixFileMode(keyPath, privateMode);
+        }
         string storeDir = Path.Combine(runDir, "bearer-store");
         Directory.CreateDirectory(storeDir);
         var bearerStore = new JsonFileBearerTokenStore(storeDir);
@@ -781,8 +785,12 @@ internal static class ProductRawTunExperiment
             object? active = typeof(TunnelSessionServer).GetField("_activeMuxes", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(server);
             if (active is not IEnumerable muxes) return null;
             var providers = new List<Delegate>();
-            foreach (object? mux in muxes)
+            foreach (object? entry in muxes)
             {
+                object? mux = entry;
+                Type? entryType = entry?.GetType();
+                if (entryType is { IsGenericType: true } && entryType.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
+                    mux = entryType.GetProperty("Key")?.GetValue(entry);
                 if (mux is not null && FindStatsProvider(mux) is { } provider) providers.Add(provider);
             }
             return SummarizeStreamCore(CollectStats(providers));
