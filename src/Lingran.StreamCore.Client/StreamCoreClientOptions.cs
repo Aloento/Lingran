@@ -3,11 +3,21 @@ using Lingran.StreamCore.Security;
 
 namespace Lingran.StreamCore.Client;
 
+/// <summary>Action when a native association's bounded outbound datagram queue is full.</summary>
+public enum StreamCoreDatagramOverflowPolicy
+{
+    /// <summary>Wait asynchronously for bounded queue space; the association's own sender is backpressured.</summary>
+    Backpressure = 0,
+    /// <summary>Drop the new datagram when the bounded send queue is full.</summary>
+    DropNewest = 1,
+}
+
 /// <summary>
 /// Options for the StreamCore client (standard ALPN <c>h3</c>, TLS 1.3 only with explicit
 /// trust roots, SNI from the configured node server name, StreamCore bearer admission inside TLS). Each
-/// proxied TCP flow gets its own connected UDP socket and independent StreamCore+TLS session; UDP
-/// exit, datagrams, FEC and implicit system trust are not supported.
+/// proxied TCP flow or native UDP/ICMP association opens its own connected UDP socket and independent
+/// StreamCore+TLS control session; user datagrams travel as encrypted LRUD packets, never as reliable stream data,
+/// with bounded queues per association. FEC and implicit system trust are not supported.
 /// </summary>
 public sealed class StreamCoreClientOptions
 {
@@ -43,6 +53,21 @@ public sealed class StreamCoreClientOptions
     /// <summary>Requested UDP send buffer per flow socket in bytes; 0 leaves the OS default. Defaults to 4 MiB.</summary>
     public int SocketSendBufferBytes { get; init; } = 4 << 20;
 
+    /// <summary>Bounded outbound datagram queue per native UDP/ICMP association (8..65536). Default 512 frames.</summary>
+    public int DatagramSendQueueCapacity { get; init; } = 512;
+
+    /// <summary>Bounded inbound UDP datagram queue per association (8..65536). Default 512 datagrams.</summary>
+    public int DatagramReceiveQueueCapacity { get; init; } = 512;
+
+    /// <summary>Action when the bounded per-association send queue is full. Default asynchronously backpressures the sender.</summary>
+    public StreamCoreDatagramOverflowPolicy DatagramSendOverflowPolicy { get; init; } = StreamCoreDatagramOverflowPolicy.Backpressure;
+
+    /// <summary>Deadline for one native ICMP echo reply (1 ms..5 minutes). Default two seconds.</summary>
+    public TimeSpan IcmpEchoTimeout { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Maximum concurrently pending ICMP echoes per association (1..4096). Default 64.</summary>
+    public int MaxPendingIcmpEchoes { get; init; } = 64;
+
     /// <summary>Validates trust roots, timeouts, the clock and the TLS backend.</summary>
     public void Validate()
     {
@@ -60,6 +85,16 @@ public sealed class StreamCoreClientOptions
             throw new ArgumentOutOfRangeException(nameof(SocketReceiveBufferBytes), SocketReceiveBufferBytes, "SocketReceiveBufferBytes must be in 0..1073741824.");
         if (SocketSendBufferBytes < 0 || SocketSendBufferBytes > 1 << 30)
             throw new ArgumentOutOfRangeException(nameof(SocketSendBufferBytes), SocketSendBufferBytes, "SocketSendBufferBytes must be in 0..1073741824.");
+        if (DatagramSendQueueCapacity is < 8 or > 65536)
+            throw new ArgumentOutOfRangeException(nameof(DatagramSendQueueCapacity), DatagramSendQueueCapacity, "DatagramSendQueueCapacity must be in 8..65536.");
+        if (DatagramReceiveQueueCapacity is < 8 or > 65536)
+            throw new ArgumentOutOfRangeException(nameof(DatagramReceiveQueueCapacity), DatagramReceiveQueueCapacity, "DatagramReceiveQueueCapacity must be in 8..65536.");
+        if (!Enum.IsDefined(DatagramSendOverflowPolicy))
+            throw new ArgumentOutOfRangeException(nameof(DatagramSendOverflowPolicy), DatagramSendOverflowPolicy, "DatagramSendOverflowPolicy must be Backpressure or DropNewest.");
+        if (IcmpEchoTimeout < TimeSpan.FromMilliseconds(1) || IcmpEchoTimeout > TimeSpan.FromMinutes(5))
+            throw new ArgumentOutOfRangeException(nameof(IcmpEchoTimeout), IcmpEchoTimeout, "IcmpEchoTimeout must be between 1 millisecond and 5 minutes.");
+        if (MaxPendingIcmpEchoes is < 1 or > 4096)
+            throw new ArgumentOutOfRangeException(nameof(MaxPendingIcmpEchoes), MaxPendingIcmpEchoes, "MaxPendingIcmpEchoes must be in 1..4096.");
         ProtocolConfig?.Validate();
     }
 }

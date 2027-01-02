@@ -61,6 +61,9 @@ public static class UdpAssociationProtocol
     /// <summary>The control open request kind carried in the StreamCore TLS session.</summary>
     public const byte ControlOpenKind = 2;
 
+    /// <summary>The portless ICMP echo control open request kind carried in the StreamCore TLS session.</summary>
+    public const byte ControlIcmpOpenKind = 3;
+
     /// <summary>The fixed control request prefix: version, kind, family, port high, port low.</summary>
     public const int ControlRequestPrefixLength = 5;
 
@@ -69,6 +72,15 @@ public static class UdpAssociationProtocol
 
     /// <summary>The encoded IPv6 control open request length.</summary>
     public const int MaxControlRequestLength = 21;
+
+    /// <summary>The fixed ICMP control request prefix: version, kind, family.</summary>
+    public const int IcmpControlRequestPrefixLength = 3;
+
+    /// <summary>The encoded IPv4 ICMP control open request length.</summary>
+    public const int MinIcmpControlRequestLength = 7;
+
+    /// <summary>The encoded IPv6 ICMP control open request length.</summary>
+    public const int MaxIcmpControlRequestLength = 19;
 
     /// <summary>The fixed control response prefix: version and status.</summary>
     public const int ControlResponsePrefixLength = 2;
@@ -198,6 +210,84 @@ public static class UdpAssociationProtocol
         if (!Enum.IsDefined(status) || status == UdpExitStatus.Success)
             throw new ArgumentOutOfRangeException(nameof(status));
         return [WireVersion, (byte)status];
+    }
+
+    /// <summary>Encodes one numeric ICMP echo destination as a portless control open request.</summary>
+    public static byte[] EncodeIcmpOpenRequest(IcmpExitRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (IcmpExitProtocol.ValidateDestinationAddress(request.DestinationAddress) is not IcmpExitProtocolError.None)
+            throw new ArgumentException("The destination must be an exact non-wildcard unicast IPv4 or IPv6 address.", nameof(request));
+        byte[] address = request.DestinationAddress.GetAddressBytes();
+        byte[] encoded = new byte[IcmpControlRequestPrefixLength + address.Length];
+        encoded[0] = WireVersion;
+        encoded[1] = ControlIcmpOpenKind;
+        encoded[2] = address.Length == 4 ? (byte)4 : (byte)6;
+        address.CopyTo(encoded, IcmpControlRequestPrefixLength);
+        return encoded;
+    }
+
+    /// <summary>Decodes exactly one complete portless ICMP control open request.</summary>
+    public static bool TryDecodeIcmpOpenRequest(ReadOnlySpan<byte> encoded, out IcmpExitRequest? request, out UdpAssociationProtocolError error)
+    {
+        request = null;
+        if (encoded.Length == 0)
+        {
+            error = UdpAssociationProtocolError.Truncated;
+            return false;
+        }
+        if (encoded[0] != WireVersion)
+        {
+            error = UdpAssociationProtocolError.UnsupportedVersion;
+            return false;
+        }
+        if (encoded.Length < 2)
+        {
+            error = UdpAssociationProtocolError.Truncated;
+            return false;
+        }
+        if (encoded[1] != ControlIcmpOpenKind)
+        {
+            error = UdpAssociationProtocolError.InvalidKind;
+            return false;
+        }
+        if (encoded.Length < IcmpControlRequestPrefixLength)
+        {
+            error = UdpAssociationProtocolError.Truncated;
+            return false;
+        }
+        int expected = encoded[2] switch
+        {
+            4 => MinIcmpControlRequestLength,
+            6 => MaxIcmpControlRequestLength,
+            _ => 0,
+        };
+        if (expected == 0)
+        {
+            error = UdpAssociationProtocolError.UnsupportedAddressFamily;
+            return false;
+        }
+        if (encoded.Length < expected)
+        {
+            error = UdpAssociationProtocolError.Truncated;
+            return false;
+        }
+        if (encoded.Length > expected)
+        {
+            error = UdpAssociationProtocolError.TrailingData;
+            return false;
+        }
+        IPAddress address = encoded[2] == 4
+            ? new IPAddress(encoded.Slice(IcmpControlRequestPrefixLength, 4))
+            : new IPAddress(encoded.Slice(IcmpControlRequestPrefixLength, 16));
+        if (IcmpExitProtocol.ValidateDestinationAddress(address) is not IcmpExitProtocolError.None)
+        {
+            error = UdpAssociationProtocolError.InvalidDestination;
+            return false;
+        }
+        request = new IcmpExitRequest(address);
+        error = UdpAssociationProtocolError.None;
+        return true;
     }
 
     /// <summary>Encodes the successful control response carrying the association id and the two directional keys.</summary>

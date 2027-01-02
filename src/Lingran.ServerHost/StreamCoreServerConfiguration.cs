@@ -23,6 +23,9 @@ internal sealed class StreamCoreServerSettings
     internal required ITcpExitConnector Connector { get; init; }
     internal IUdpExitAuthorizer UdpAuthorizer { get; init; } = DenyAllUdpExitAuthorizer.Instance;
     internal IUdpExitConnector? UdpConnector { get; init; }
+    internal IIcmpExitAuthorizer IcmpAuthorizer { get; init; } = DenyAllIcmpExitAuthorizer.Instance;
+    internal IIcmpExitConnector? IcmpConnector { get; set; }
+    internal StreamCoreUdpAssociationServerOptions? AssociationOptions { get; set; }
     internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
@@ -53,7 +56,8 @@ internal static class StreamCoreServerConfiguration
     internal const int MaxSessions = 1024;
 
     internal static async Task<StreamCoreConfiguredSettings> CreateAsync(
-        ServerConfig configuration, ServerHostOptions options, CancellationToken cancellationToken = default)
+        ServerConfig configuration, ServerHostOptions options, CancellationToken cancellationToken = default,
+        IIcmpExitConnector? icmpConnectorOverride = null, StreamCoreUdpAssociationServerOptions? associationOptionsOverride = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(options);
@@ -190,6 +194,7 @@ internal static class StreamCoreServerConfiguration
             int relaySocketBufferBytes = int.TryParse(diagRelayRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedRelayKib) && parsedRelayKib is >= 4 and <= 16384
                 ? parsedRelayKib * 1024
                 : 128 * 1024;
+            var exitAllowlist = new UdpExitAllowlistAuthorizer(configured.Allow);
             var settings = new StreamCoreServerSettings
             {
                 BindAddress = address,
@@ -202,11 +207,15 @@ internal static class StreamCoreServerConfiguration
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(relaySocketBufferBytes),
-                UdpAuthorizer = new UdpExitAllowlistAuthorizer(configured.Allow),
+                UdpAuthorizer = exitAllowlist,
                 UdpConnector = new SocketUdpExitConnector(),
+                IcmpAuthorizer = exitAllowlist,
+                IcmpConnector = new SystemIcmpExitConnector(),
                 ProtocolConfig = protocolConfig,
                 TlsBackend = tlsBackend,
             };
+            if (icmpConnectorOverride is not null) settings.IcmpConnector = icmpConnectorOverride;
+            if (associationOptionsOverride is not null) settings.AssociationOptions = associationOptionsOverride;
             if (settings.BindAddress.AddressFamily is not (System.Net.Sockets.AddressFamily.InterNetwork or System.Net.Sockets.AddressFamily.InterNetworkV6))
             {
                 return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.bind",

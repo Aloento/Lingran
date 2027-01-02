@@ -20,7 +20,7 @@ namespace Lingran.StreamCore.Client;
 /// unreliable LRUD datagrams with per-direction keys for payload, never a reliable ordered flow.
 /// It never falls back to plaintext, TLS 1.2 or a different carrier.
 /// </summary>
-public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectTcpExitProbe, IClientHostDirectUdpExit, IClientHostQualityTelemetry
+public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectTcpExitProbe, IClientHostDirectUdpExit, IClientHostDirectIcmpExit, IClientHostQualityTelemetry
 {
     private readonly string _nodeId;
     private readonly Uri _endpoint;
@@ -37,6 +37,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     private int _disposed;
     private int _closing;
     private readonly ConcurrentDictionary<StreamCoreTcpFlow, byte> _activeFlows = new();
+    private readonly StreamCoreDatagramTelemetry _datagramTelemetry = new();
 
     /// <summary>Creates a session for one node. No network I/O happens until <see cref="StartAsync"/>.</summary>
     public StreamCoreExitSession(string nodeId, Uri endpoint, string serverName, LingranCredential credential, StreamCoreClientOptions options)
@@ -76,6 +77,9 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
 
     /// <summary>Native UDP associations are available only while this StreamCore session is connected.</summary>
     public bool IsUdpEnabled => State == ClientRuntimeState.Connected && Volatile.Read(ref _closing) == 0 && Volatile.Read(ref _disposed) == 0;
+
+    /// <summary>Native ICMP and ICMPv6 echo associations are available under the same condition as UDP associations.</summary>
+    public bool IsIcmpEnabled => IsUdpEnabled;
 
     /// <summary>
     /// Validates the resolved credential and resolves the node endpoint addresses. Each proxied TCP flow
@@ -394,14 +398,48 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     }
 
     /// <summary>
-    /// Opens one native UDP association. A dedicated connected UDP socket runs the existing StreamCore cookie
-    /// handshake, TLS 1.3 authentication, StreamCore admission and a UDP association control exchange; after Success,
-    /// a separate connected UDP data socket carries unordered LRUD datagrams with per-direction AES-256-GCM keys.
-    /// No user datagram is carried by the reliable control stream.
+    /// Opens one native UDP association. A dedicated connected UDP socket runs the StreamCore cookie handshake,
+    /// TLS 1.3 authentication, StreamCore admission and a UDP association control exchange; after Success, a
+    /// separate connected UDP data socket carries unordered LRUD datagrams with per-direction AES-256-GCM keys.
+    /// The reliable control stream only carries setup and lifetime signals, never user datagrams.
     /// </summary>
     public async ValueTask<IEntryUdpFlow> OpenUdpExitAsync(UdpExitRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        byte[] open;
+        try
+        {
+            open = UdpAssociationProtocol.EncodeOpenRequest(request);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination is not a supported numeric unicast endpoint.", exception);
+        }
+        return (StreamCoreNativeUdpFlow)await OpenNativeAssociationAsync(open, icmp: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Opens one native ICMP or ICMPv6 echo association using a portless kind=3 control open request over its own
+    /// authenticated StreamCore TLS and admission session. Echo exchanges then travel as encrypted LRUD datagrams
+    /// on a dedicated connected UDP data socket.
+    /// </summary>
+    public async ValueTask<IEntryIcmpFlow> OpenIcmpExitAsync(IcmpExitRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        byte[] open;
+        try
+        {
+            open = UdpAssociationProtocol.EncodeIcmpOpenRequest(request);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The ICMP destination is not a supported numeric unicast endpoint.", exception);
+        }
+        return (StreamCoreNativeIcmpFlow)await OpenNativeAssociationAsync(open, icmp: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<StreamCoreNativeDatagramTransport> OpenNativeAssociationAsync(byte[] open, bool icmp, CancellationToken cancellationToken)
+    {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         if (State != ClientRuntimeState.Connected)
@@ -421,19 +459,11 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
             StateSet(ClientRuntimeState.Faulted);
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session credential is no longer valid.");
         }
-        byte[] open;
-        try
-        {
-            open = UdpAssociationProtocol.EncodeOpenRequest(request);
-        }
-        catch (ArgumentException exception)
-        {
-            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination is not a supported numeric unicast endpoint.", exception);
-        }
+        string what = icmp ? "ICMP" : "UDP";
         IPAddress[] addresses = Volatile.Read(ref _addresses)
             ?? throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session has no resolved endpoint.");
         if (_lifetimeToken.IsCancellationRequested)
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session closed before the UDP association was established.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The StreamCore session closed before the {what} association was established.");
         using var openCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
         Exception? lastFailure = null;
         bool securityFailure = false;
@@ -445,13 +475,13 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                 openCts.Token.ThrowIfCancellationRequested();
                 Socket? socket = null;
                 StreamCoreTlsSession? session = null;
+                Socket? dataSocket = null;
                 try
                 {
                     socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
                     if (_options.SocketReceiveBufferBytes > 0) socket.ReceiveBufferSize = _options.SocketReceiveBufferBytes;
                     if (_options.SocketSendBufferBytes > 0) socket.SendBufferSize = _options.SocketSendBufferBytes;
-                    socket.Bind(new IPEndPoint(
-                        address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
+                    socket.Bind(new IPEndPoint(address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
                     socket.Connect(new IPEndPoint(address, _endpoint.Port));
                     var clientOptions = new StreamCoreTlsClientOptions
                     {
@@ -468,7 +498,6 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                         socket, clientOptions, openCts.Token).ConfigureAwait(false);
                     socket = null;
                     session = created;
-
                     await session.WriteAsync(open, openCts.Token).ConfigureAwait(false);
                     await session.FlushAsync(openCts.Token).ConfigureAwait(false);
                     byte[] response = new byte[UdpAssociationProtocol.ControlSuccessResponseLength];
@@ -477,52 +506,48 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                     {
                         int read = await session.ReadAsync(response.AsMemory(got), openCts.Token).ConfigureAwait(false);
                         if (read == 0)
-                            throw new IOException("The StreamCore exit ended the association before confirming the UDP destination.");
+                            throw new IOException($"The StreamCore exit ended the association before confirming the {what} destination.");
                         got += read;
                     }
                     if (response[0] != UdpAssociationProtocol.WireVersion)
-                        throw new IOException("The StreamCore exit returned a malformed UDP association status header.");
+                        throw new IOException($"The StreamCore exit returned a malformed {what} association status header.");
                     UdpExitStatus status = (UdpExitStatus)response[1];
                     if (!Enum.IsDefined(status))
-                        throw new IOException("The StreamCore exit returned a malformed UDP association status header.");
+                        throw new IOException($"The StreamCore exit returned a malformed {what} association status header.");
                     if (status != UdpExitStatus.Success)
                     {
                         StreamCoreTlsSession failed = session;
                         session = null;
                         await DisposeQuietlyAsync(failed).ConfigureAwait(false);
-                        throw MapUdpStatus(status);
+                        throw MapAssociationStatus(status, icmp);
                     }
                     while (got < response.Length)
                     {
                         int read = await session.ReadAsync(response.AsMemory(got), openCts.Token).ConfigureAwait(false);
                         if (read == 0)
-                            throw new IOException("The StreamCore exit ended the association before sending the UDP association keys.");
+                            throw new IOException($"The StreamCore exit ended the association before sending the {what} association keys.");
                         got += read;
                     }
                     if (!UdpAssociationProtocol.TryDecodeResponse(
                             response, out UdpExitStatus finalStatus, out ulong associationId,
                             out byte[]? clientToServerKey, out byte[]? serverToClientKey, out _)
                         || finalStatus != UdpExitStatus.Success || clientToServerKey is null || serverToClientKey is null)
-                        throw new IOException("The StreamCore exit returned a malformed UDP association response.");
-
-                    var dataSocket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                    try
-                    {
-                        if (_options.SocketReceiveBufferBytes > 0) dataSocket.ReceiveBufferSize = _options.SocketReceiveBufferBytes;
-                        if (_options.SocketSendBufferBytes > 0) dataSocket.SendBufferSize = _options.SocketSendBufferBytes;
-                        dataSocket.Bind(new IPEndPoint(
-                            address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
-                        dataSocket.Connect(new IPEndPoint(address, _endpoint.Port));
-                        var flow = new StreamCoreNativeUdpFlow(session, dataSocket, associationId, clientToServerKey, serverToClientKey);
-                        session = null;
-                        Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(address, _endpoint.Port));
-                        return flow;
-                    }
-                    catch
-                    {
-                        dataSocket.Dispose();
-                        throw;
-                    }
+                        throw new IOException($"The StreamCore exit returned a malformed {what} association response.");
+                    dataSocket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                    if (_options.SocketReceiveBufferBytes > 0) dataSocket.ReceiveBufferSize = _options.SocketReceiveBufferBytes;
+                    if (_options.SocketSendBufferBytes > 0) dataSocket.SendBufferSize = _options.SocketSendBufferBytes;
+                    dataSocket.Bind(new IPEndPoint(address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
+                    dataSocket.Connect(new IPEndPoint(address, _endpoint.Port));
+                    bool dropNewest = _options.DatagramSendOverflowPolicy == StreamCoreDatagramOverflowPolicy.DropNewest;
+                    StreamCoreNativeDatagramTransport flow = icmp
+                        ? new StreamCoreNativeIcmpFlow(session, dataSocket, associationId, clientToServerKey, serverToClientKey,
+                            _datagramTelemetry, _options.IcmpEchoTimeout, _options.MaxPendingIcmpEchoes, _options.DatagramSendQueueCapacity, dropNewest)
+                        : new StreamCoreNativeUdpFlow(session, dataSocket, associationId, clientToServerKey, serverToClientKey,
+                            _datagramTelemetry, _options.DatagramReceiveQueueCapacity, _options.DatagramSendQueueCapacity, dropNewest);
+                    session = null;
+                    dataSocket = null;
+                    Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(address, _endpoint.Port));
+                    return flow;
                 }
                 catch (EntryFlowDispatchException)
                 {
@@ -534,7 +559,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                 }
                 catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
                 {
-                    throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session closed before the UDP association was established.");
+                    throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The StreamCore session closed before the {what} association was established.");
                 }
                 catch (StreamCoreTlsException exception)
                 {
@@ -556,6 +581,10 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                 }
                 finally
                 {
+                    if (dataSocket is not null)
+                    {
+                        try { dataSocket.Dispose(); } catch (Exception) { }
+                    }
                     if (session is not null) await DisposeQuietlyAsync(session).ConfigureAwait(false);
                     if (socket is not null)
                     {
@@ -570,7 +599,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
         }
         catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
         {
-            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore session closed before the UDP association was established.");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The StreamCore session closed before the {what} association was established.");
         }
 
         if (securityFailure)
@@ -581,29 +610,30 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore exit failed TLS/ALPN/admission authentication.", lastFailure);
         }
         if (Volatile.Read(ref _closing) == 0) StateSet(ClientRuntimeState.Unavailable);
-        throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The StreamCore exit could not establish a UDP association.", lastFailure);
+        throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, $"The StreamCore exit could not establish a {what} association.", lastFailure);
     }
 
-    private static EntryFlowDispatchException MapUdpStatus(UdpExitStatus status) => status switch
+    private static EntryFlowDispatchException MapAssociationStatus(UdpExitStatus status, bool icmp) => status switch
     {
         UdpExitStatus.Denied => new EntryFlowDispatchException(
-            EntryFlowFailure.Denied, "The selected StreamCore exit denied this UDP destination."),
+            EntryFlowFailure.Denied, $"The selected StreamCore exit denied this {MapProtocolName(icmp)} destination."),
         UdpExitStatus.ConnectFailed => new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "The StreamCore exit could not open the UDP destination socket."),
+            EntryFlowFailure.Unavailable, $"The StreamCore exit could not open the {MapProtocolName(icmp)} destination socket."),
         UdpExitStatus.Timeout => new EntryFlowDispatchException(
-            EntryFlowFailure.Timeout, "The StreamCore exit timed out while opening the UDP association."),
+            EntryFlowFailure.Timeout, $"The StreamCore exit timed out while opening the {MapProtocolName(icmp)} association."),
         UdpExitStatus.LimitExceeded => new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "The StreamCore exit cannot admit another UDP association right now."),
+            EntryFlowFailure.Unavailable, $"The StreamCore exit cannot admit another {MapProtocolName(icmp)} association right now."),
         UdpExitStatus.InvalidRequest => new EntryFlowDispatchException(
-            EntryFlowFailure.InvalidTarget, "The StreamCore exit rejected the UDP destination as invalid."),
+            EntryFlowFailure.InvalidTarget, $"The StreamCore exit rejected the {MapProtocolName(icmp)} destination as invalid."),
         UdpExitStatus.Unreachable => new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "The StreamCore exit reported the UDP destination as unreachable."),
+            EntryFlowFailure.Unavailable, $"The StreamCore exit reported the {MapProtocolName(icmp)} destination as unreachable."),
         UdpExitStatus.SocketFailed => new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "The StreamCore exit UDP socket failed."),
+            EntryFlowFailure.Unavailable, icmp ? "The StreamCore exit ICMP socket failed." : "The StreamCore exit UDP socket failed."),
         _ => new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "The StreamCore exit returned an unsupported UDP association status."),
+            EntryFlowFailure.Unavailable, $"The StreamCore exit returned an unsupported {MapProtocolName(icmp)} association status."),
     };
 
+    private static string MapProtocolName(bool icmp) => icmp ? "ICMP" : "UDP";
     /// <summary>Marks the session closed; subsequent flow opens fail closed.</summary>
     public ValueTask CloseAsync()
     {
@@ -652,6 +682,9 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     {
         try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
     }
+
+    /// <summary>Returns a point-in-time snapshot of this session's native datagram and ICMP echo counters.</summary>
+    public StreamCoreDatagramStats GetDatagramStats() => _datagramTelemetry.Snapshot();
 
     /// <summary>
     /// Aggregates the real StreamCore runtime stats of the active flows for the opt-in quality monitor.
