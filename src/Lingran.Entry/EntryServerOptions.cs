@@ -73,6 +73,8 @@ public sealed class EntryServerOptions
     public int RelayBufferSize { get; init; } = 16 * 1024;
     /// <summary>Optional fixed kernel socket buffer size (bytes) applied to accepted local proxy TCP connections; 0 keeps the OS default. Bounding this buffer prevents multiple megabytes of loopback TCP backlog from hiding application backpressure.</summary>
     public int AcceptedSocketBufferBytes { get; init; } = 0;
+    /// <summary>Optional receive-only kernel socket buffer size (bytes) for accepted local proxy TCP connections; 0 falls back to <see cref="AcceptedSocketBufferBytes"/>. A smaller receive window lets the OS apply backpressure to the local application instead of absorbing warm-up bursts into loopback buffers.</summary>
+    public int AcceptedReceiveBufferBytes { get; init; } = 0;
 
     internal EntrySourceAcl EffectiveAllowedSources => AllowedSources ?? EntrySourceAcl.Loopback;
 
@@ -108,6 +110,7 @@ public sealed class EntryServerOptions
         RequireRange(MaxUdpDatagramBytes, 512, 65507, nameof(MaxUdpDatagramBytes));
         RequireRange(RelayBufferSize, 512, 1024 * 1024, nameof(RelayBufferSize));
         if (AcceptedSocketBufferBytes != 0) RequireRange(AcceptedSocketBufferBytes, 4096, 16 * 1024 * 1024, nameof(AcceptedSocketBufferBytes));
+        if (AcceptedReceiveBufferBytes != 0) RequireRange(AcceptedReceiveBufferBytes, 4096, 16 * 1024 * 1024, nameof(AcceptedReceiveBufferBytes));
         if (MaxUploadBytesPerSecond < 0)
             throw new ArgumentOutOfRangeException(nameof(MaxUploadBytesPerSecond));
         if (MaxDownloadBytesPerSecond < 0)

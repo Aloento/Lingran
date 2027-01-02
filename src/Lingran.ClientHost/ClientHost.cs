@@ -834,6 +834,7 @@ public sealed class ClientHost : IAsyncDisposable
         HandshakeTimeout = _options.HandshakeTimeout,
         RelayBufferSize = _options.RelayBufferSize,
         AcceptedSocketBufferBytes = _options.RelaySocketBufferBytes,
+        AcceptedReceiveBufferBytes = _options.RelayReceiveSocketBufferBytes,
     };
 
     private async Task CleanupDirectExitsAsync()

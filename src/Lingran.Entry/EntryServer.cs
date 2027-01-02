@@ -238,11 +238,15 @@ public sealed partial class EntryServer : IAsyncDisposable
                 return;
 
             client.NoDelay = true;
-            if (_options.AcceptedSocketBufferBytes > 0)
+            int acceptedReceiveBufferBytes = _options.AcceptedReceiveBufferBytes > 0
+                ? _options.AcceptedReceiveBufferBytes
+                : _options.AcceptedSocketBufferBytes;
+            if (acceptedReceiveBufferBytes > 0)
             {
-                client.ReceiveBufferSize = _options.AcceptedSocketBufferBytes;
-                client.SendBufferSize = _options.AcceptedSocketBufferBytes;
+                client.ReceiveBufferSize = acceptedReceiveBufferBytes;
             }
+            if (_options.AcceptedSocketBufferBytes > 0)
+                client.SendBufferSize = _options.AcceptedSocketBufferBytes;
             source = EntrySourceAcl.Normalize(remote.Address);
             if (!_sourceAcl.Allows(source) || cancellationToken.IsCancellationRequested)
                 return;

@@ -26,6 +26,7 @@ public class EntryServerOptionsTests
         Assert.Equal(32, options.MaxUdpFlowsPerAssociation);
         Assert.Equal(65507, options.MaxUdpDatagramBytes);
         Assert.Equal(16 * 1024, options.RelayBufferSize);
+        Assert.Equal(0, options.AcceptedReceiveBufferBytes);
     }
 
     [Fact]
@@ -86,6 +87,8 @@ public class EntryServerOptionsTests
             () => new EntryServerOptions { MaxUdpDatagramBytes = 511 },
             () => new EntryServerOptions { MaxUdpDatagramBytes = 65508 },
             () => new EntryServerOptions { RelayBufferSize = 511 },
+            () => new EntryServerOptions { AcceptedReceiveBufferBytes = 4095 },
+            () => new EntryServerOptions { AcceptedReceiveBufferBytes = (16 * 1024 * 1024) + 1 },
             () => new EntryServerOptions { MaxUploadBytesPerSecond = -1 },
             () => new EntryServerOptions { MaxDownloadBytesPerSecond = -1 },
             () => new EntryServerOptions { HandshakeTimeout = TimeSpan.Zero },

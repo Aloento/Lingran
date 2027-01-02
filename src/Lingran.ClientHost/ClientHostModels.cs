@@ -66,6 +66,8 @@ public sealed class ClientHostOptions
     public int RelayBufferSize { get; init; } = 16 * 1024;
     /// <summary>Optional fixed kernel socket buffer size (bytes) for accepted local proxy TCP sockets; 0 keeps the OS default.</summary>
     public int RelaySocketBufferBytes { get; init; } = 0;
+    /// <summary>Optional receive-only kernel socket buffer size (bytes) for accepted local proxy TCP sockets; 0 falls back to <see cref="RelaySocketBufferBytes"/>.</summary>
+    public int RelayReceiveSocketBufferBytes { get; init; } = 0;
     public int MaxConnections { get; init; } = 512;
     public int MaxConnectionsPerSource { get; init; } = 64;
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(30);
@@ -84,6 +86,8 @@ public sealed class ClientHostOptions
             throw new ArgumentOutOfRangeException(nameof(RelayBufferSize));
         if (RelaySocketBufferBytes != 0 && RelaySocketBufferBytes is < 4096 or > 16 * 1024 * 1024)
             throw new ArgumentOutOfRangeException(nameof(RelaySocketBufferBytes));
+        if (RelayReceiveSocketBufferBytes != 0 && RelayReceiveSocketBufferBytes is < 4096 or > 16 * 1024 * 1024)
+            throw new ArgumentOutOfRangeException(nameof(RelayReceiveSocketBufferBytes));
         if (MaxConnections is < 1 or > 1_000_000)
             throw new ArgumentOutOfRangeException(nameof(MaxConnections));
         if (MaxConnectionsPerSource is < 1 or > 1_000_000)

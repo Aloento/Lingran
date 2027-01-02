@@ -663,6 +663,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                 DomainResolver = domainResolver,
                 RelayBufferSize = 256 * 1024,
                 RelaySocketBufferBytes = 128 * 1024,
+                RelayReceiveSocketBufferBytes = 32 * 1024,
             };
             ClientHostType host;
             // fastTcpFallback semantics: null = legacy raw-only (tcpFallback=false), true = explicit

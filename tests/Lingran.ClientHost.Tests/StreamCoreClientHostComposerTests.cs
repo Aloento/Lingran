@@ -56,9 +56,13 @@ public sealed class StreamCoreClientHostComposerTests
         var defaults = new ClientHostOptions();
         defaults.Validate();
         Assert.Equal(0, defaults.RelaySocketBufferBytes);
+        Assert.Equal(0, defaults.RelayReceiveSocketBufferBytes);
         new ClientHostOptions { RelaySocketBufferBytes = 128 << 10 }.Validate();
+        new ClientHostOptions { RelayReceiveSocketBufferBytes = 32 << 10 }.Validate();
         Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelaySocketBufferBytes = 1024 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelaySocketBufferBytes = (16 << 20) + 1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelayReceiveSocketBufferBytes = 1024 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelayReceiveSocketBufferBytes = (16 << 20) + 1 }.Validate());
     }
 
     [Fact]

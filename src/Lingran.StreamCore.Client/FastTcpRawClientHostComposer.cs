@@ -215,6 +215,7 @@ public static class FastTcpRawClientHostComposer
             RelayPollInterval = source.RelayPollInterval,
             RelayBufferSize = source.RelayBufferSize,
             RelaySocketBufferBytes = source.RelaySocketBufferBytes,
+            RelayReceiveSocketBufferBytes = source.RelayReceiveSocketBufferBytes,
             MaxConnections = source.MaxConnections,
             MaxConnectionsPerSource = source.MaxConnectionsPerSource,
             HandshakeTimeout = source.HandshakeTimeout,

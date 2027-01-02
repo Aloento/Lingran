@@ -4,7 +4,7 @@
 
 ## 结论（先给失败结论）
 
-- **未找到可在不破坏吞吐/公平 CC 语义前提下、稳定把官方 goodput 从 95–96% 推到 >100% 的产品侧改动，因此没有提交未经证实的默认值改动。** C/D/E/F 硬门仍未关闭，候选仍停在 `main@44f6b811`。
+**（初稿失败结论，已被 §7 后续候选部分更新）** 初稿未找到可在不破坏吞吐/公平 CC 语义前提下稳定推到 >100% 的产品侧改动。后续按 lead 指示单变量复测 accepted socket receive 缓冲后，**32KiB 候选达到本地候选门槛，已实现为 C# 改动（§7）**；C/D/E/F 硬门仍未关闭，需 A1 三重复验证，不能引用本地数据当门禁结果。
 - 本地完整产品栈上，官方窗口差距几乎全部是 `warmupDrainInsideOfficialWindowSeconds`：D 基线 official **83.53**、postWarmup **97.37**、tail **98.02 Mbps**，drain **342.8ms**。把 drain 假设性压到 HY A1 的 ~245ms 才能接近 87+ Mbps；稳态速率本身已与 A1/HY 同档。不能把假设推算当测量。
 - 预热开始时 FairBench 已把 8 MiB warmup 写入客户端本地 TCP socket；官方时钟（首个 measured chunk 的 `WriteAsync` 调用前）启动时，仍有约 **4 MiB / 65 个 warmup chunk** 尚未完成。对 Entry 中继加入临时只读诊断后，首 measured submit 时 proxy 只读到 **4,521,984 / 8,388,608 bytes（54%）**，其余约 3.7 MiB 尚在 FairBench 写入端 TCP/OS 发送缓冲与回环栈，不在 StreamCore 可控流窗内。该诊断日志代码已还原，不在提交中。
 - 收紧 StreamCore 流窗因子、启动流窗、流控 socket 缓冲或中继缓冲，在本地产品栈要么无可重复收益、要么触发另一档更高积压（official 77–79、drain 0.50–0.68s），要么 collapse（official 39、post48）；与仓库已记录的 WeakNet/产品实验结果一致。
@@ -91,3 +91,40 @@ dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --a
 
 - 保留：本审计文档；未保留临时 C# 诊断覆写、Entry 日志、server relay64K 试验，全部已 `git checkout --` 还原。
 - 因此本分支不宣称完成 C/D/E/F 严格胜门，仅交付可复现证据、已否决方向与下一步 A1 诊断/对比协议。
+
+## 7. 后续单变量：accepted socket SO_RCVBUF=32KiB 候选（2027-01-02 后续）
+
+### 7.1 实现
+
+- 根因回看：原 `EntryServer.AcceptConnection` 把 `AcceptedSocketBufferBytes`（CLI 默认128KiB）同时写到 accepted socket 的 `ReceiveBufferSize` 与 `SendBufferSize`。本轮将 receive 与 send 解耦：
+  - `EntryServerOptions` 新增 `AcceptedReceiveBufferBytes`（默认0=回退到旧 `AcceptedSocketBufferBytes`，合法非零范围4096..16MiB）；`ClientHostOptions` 新增 `RelayReceiveSocketBufferBytes`（默认0，范围同上）；`ClientHost.BuildEntryOptions`、`FastTcpRawClientHostComposer.CopyHostOptions` 传递该字段。
+  - CLI StreamCore 产品路径显式设置 `RelayReceiveSocketBufferBytes = 32 * 1024`，发送侧保持 `RelaySocketBufferBytes = 128 * 1024`。Entry 在 accept 后先设置 `client.ReceiveBufferSize = 32KiB`，再设置发送缓冲128KiB；不修改 FairBench 或公平 CC。
+- 每流停止读取语义：Entry 的 `PumpClientToFlowAsync` 顺序执行 `await reader.ReadAsync(...)` → `await flow.WriteAsync(...)`。`StreamCoreTcpFlow.WriteAsync` 等待 `StreamCoreTlsSession.WriteAsync`，后者写入 `StreamCoreStream` 的有界 `ByteRingBuffer`（`MaxSendBufferBytes=128KiB`）；ring 满时 `ByteRingBuffer.WriteAsync` 等待可写空间，Entry 在该 await 返回前不会再次读取 socket。`EntryBufferedReader` 只保存握手期间首次 recv 的已读字节（上限 `RelayBufferSize=256KiB`），中继阶段无额外预读。因此没有把内核缓冲读空后藏入无界用户队列。
+
+### 7.2 单变量结果（Windows 完整产品 FairBench，32+8MiB、100Mbps、seed1..6，fate，`--steady-state --steady-state-skip-percent 10`）
+
+- 控制：只改 accepted socket 的接收缓冲（临时诊断 env 指定32/64/128/256KiB；发送缓冲固定128KiB），其余参数与产品 runner 不变。A=20ms/0% loss，D=20ms/1%，F=120ms/5%。32/128KiB 各6重复（seed1..6，奇偶重复交替先跑顺序），64/256KiB 各3重复；全部最终计入的运行 `valid=true`、`bytesExact=true`、`sha256Match=true`。运行期间有两次启动探针25s超时（entry_start_failed，非传输失败），已重跑替换并计入；临时诊断 env 已删除，正式候选使用 clean 配置。
+- 中位数（official / postWarmup / tail Mbps，p95 ms，drain ms，total CPU-s/GiB）：
+
+| 设置 | A（n=6/3） | D（n=6/3） | F（n=6/3） |
+|---|---|---|---|
+| 128KiB（基线） | 77.38 / 97.35 / 97.42 / 841.9 / 537.7 / 80.0 | 79.44 / 96.72 / 97.28 / 869.2 / 446.6 / 70.7 | 72.40 / 95.35 / 96.32 / 1048.2 / 674.9 / 53.0 |
+| 32KiB（候选） | **83.21** / 97.16 / 97.84 / **818.5** / **339.7** / 69.3 | **80.65** / 96.65 / 97.09 / **836.7** / **345.9** / 88.0 | **74.88** / 96.48 / 96.97 / **1024.4** / **622.5** / 50.0 |
+| 64KiB（n=3） | 84.17 / 97.66 / 97.97 / 839.1 / 337.5 / 56.0 | 81.36 / 96.53 / 96.38 / 877.6 / 389.0 / 79.3 | 70.94 / 95.95 / 97.10 / 1041.4 / 736.2 / 49.3 |
+| 256KiB（n=3） | 75.70 / 97.08 / 97.55 / 849.0 / 585.7 / 70.0 | 76.95 / 96.82 / 96.92 / 880.5 / 545.9 / 77.3 | 70.84 / 96.54 / 97.40 / 1067.7 / 754.0 / 41.3 |
+
+- 32KiB 相对128KiB 中位数：A/D/F official **+5.83 / +1.21 / +2.48 Mbps**，postWarmup −0.19 / −0.07 / +1.13，tail +0.42 / −0.19 / +0.65，p95 **−23.4 / −32.5 / −23.8 ms**，drain **−198 / −101 / −52 ms**；post/tail 变化在本地波动范围内，official/p95/drain 三格同向改善。代价：D 的 total CPU 中位数高17.3 s/GiB（A/F 更低，但本地共享主机 CPU 噪声大，需 A1 CPU列验证）。
+- 原始逐次值（seed1..6，32 vs128 official Mbps）：A 83.92/83.19/83.23/78.17/71.88/83.87 vs 76.48/77.45/78.38/77.15/77.31/83.60；D 83.52/76.44/83.77/79.07/82.23/75.44 vs 81.97/83.41/82.82/75.22/76.92/76.18；F 70.86/70.14/76.73/74.00/76.10/75.76 vs 70.75/74.33/75.52/74.01/69.98/70.79。双峰波动明显（同设置可见慢档），故只报中位数、最小..最大，不挑单次。
+- 1Gbps sanity（shaper 1000Mbps，queue1024KiB，32+8MiB；本机实际 post≈110–150Mbps，受 Windows 主机/本机 controller 上限制约，非1Gbps真实吞吐）：32 vs128 各3重复 A1G(20ms/0%) 中位数 official 110.03 vs 99.30、post 149.12 vs 133.63、tail 154.07 vs 137.85、p95 634.5 vs 667.5ms；B1G(120ms/0%) official 91.10 vs 85.16、post 109.92 vs 111.03、tail 112.15 vs 112.81、p95 752.2 vs 819.7ms。32KiB 未见显著高吞吐受伤，A1G 有1次慢档 outlier（75.41/105.37）。64/256KiB 单次 post≈138–143/110–112Mbps，未优于32KiB。
+- 注意：本地公平 runner 与产品二进制均为同机多进程，其他任务负载导致双峰；32KiB 的收益必须用 A1 同窗 B/D/F 与 HY fair-BBR 各3重复确认。正式候选 CLI 已清理所有临时诊断 env，默认 StreamCore 路径 receive32KiB/send128KiB。
+
+### 7.3 HY runner 本地入口缓冲证据与边界
+
+- 本地 `tmp/fair/upstream/hysteria-windows-amd64.exe` 已随此前清理不存在，本轮无法重跑本地 HY；不伪造/不下载未校验二进制。
+- [hysteria2.runner.json](C:/Codes/Lingran-wt/streamcore-gate/tests/Lingran.FairBench/examples/hysteria2.runner.json) 只配置 SOCKS5 监听与上下行带宽（第43–51行），没有 accepted socket receive buffer 覆写，HY 使用自身二进制默认入口缓冲。
+- `tests/Lingran.FairBench/README.md` §20.2.1 的既有本地 HY 诊断已显示 HY 同样受预热窗口影响：warmup 1/4/8MiB 时 HY `warmupDrainInsideOfficialWindowSeconds` 为 0.108/0.291/0.470s，official 相应 92.31/83.89/77.02Mbps（postWarmup 96.00/93.62/93.88）。因此本地入口/OS 缓冲并非 StreamCore 独有；若 StreamCore 显式将 receive 收到32KiB而 HY 保持其默认，这是产品默认可控项差异，需在 A1 对比表如实标注 HY runner 无该覆写，并同表报告 warmup drain。
+
+### 7.4 本轮候选状态
+
+- 代码与测试改动：`src/Lingran.Entry/EntryServer.cs`、`EntryServerOptions.cs`、`src/Lingran.ClientHost/ClientHost.cs`、`ClientHostModels.cs`、`src/Lingran.StreamCore.Client/FastTcpRawClientHostComposer.cs`、`src/Lingran.Cli/CliCommandLine.cs`、`tests/Lingran.Entry.Tests/EntryServerOptionsTests.cs`、`tests/Lingran.ClientHost.Tests/StreamCoreClientHostComposerTests.cs`。
+- 聚焦测试：`EntryServerOptionsTests`（全部通过）与 `StreamCoreClientHostComposerTests`（29/29通过），默认/范围/透传单测已加。申请 lead 给 A1 窗口同窗跑候选与基线的 B/D/F 3rep + HY 3rep，任何回退/CPU显著劣化则撤回候选。
