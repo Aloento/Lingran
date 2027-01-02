@@ -61,8 +61,8 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
         {
             UdpAuthorizer = rawOptions.UdpAuthorizer ?? settings.UdpAuthorizer,
             UdpConnector = rawOptions.UdpConnector ?? settings.UdpConnector,
-            IcmpAuthorizer = rawOptions.IcmpAuthorizer ?? DenyAllIcmpExitAuthorizer.Instance,
-            IcmpConnector = rawOptions.IcmpConnector,
+            IcmpAuthorizer = rawOptions.IcmpAuthorizer ?? settings.IcmpAuthorizer,
+            IcmpConnector = rawOptions.IcmpConnector ?? settings.IcmpConnector,
             ConnectTimeout = rawOptions.DatagramConnectTimeout ?? settings.ConnectTimeout,
             IdleTimeout = rawOptions.DatagramIdleTimeout,
             IcmpEchoTimeout = rawOptions.DatagramIcmpEchoTimeout,

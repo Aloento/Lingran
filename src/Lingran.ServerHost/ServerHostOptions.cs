@@ -128,10 +128,10 @@ public sealed class ServerHostFastTcpRawOptions
     /// <summary>Optional UDP exit connector for native FastTCP datagrams; null reuses the StreamCore UDP connector.</summary>
     public IUdpExitConnector? UdpConnector { get; init; }
 
-    /// <summary>Optional ICMP/ICMPv6 echo exit policy for native FastTCP associations; null denies every request (fail closed).</summary>
+    /// <summary>Optional ICMP/ICMPv6 echo exit policy for native FastTCP associations; null reuses the ServerHost exit allow-list.</summary>
     public IIcmpExitAuthorizer? IcmpAuthorizer { get; init; }
 
-    /// <summary>Optional ICMP/ICMPv6 echo exit connector for native FastTCP associations; null keeps ICMP disabled (fail closed).</summary>
+    /// <summary>Optional ICMP/ICMPv6 echo exit connector for native FastTCP associations; null reuses the ServerHost ICMP connector (the system connector in configured hosts).</summary>
     public IIcmpExitConnector? IcmpConnector { get; init; }
 
     /// <summary>Timeout for opening one native FastTCP datagram association; null reuses the StreamCore connect timeout.</summary>

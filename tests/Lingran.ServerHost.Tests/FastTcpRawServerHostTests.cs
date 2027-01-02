@@ -461,7 +461,8 @@ public sealed class FastTcpRawServerHostTests
 
     private static async Task<(StreamCoreServerHost Host, FastTcpRawServerRuntime Runtime, FastTcpRawExitSession Exit, ClientHostFastTcpBootstrapContext Context, CancellationTokenSource Cts, IssuedBearerToken Issued, IssuedTestCertificate Leaf, TestCertificateAuthority Authority, TestDirectory Workspace)> StartDatagramHostAsync(
         IUdpExitAuthorizer? udpAuthorizer = null, IUdpExitConnector? udpConnector = null,
-        IIcmpExitAuthorizer? icmpAuthorizer = null, IIcmpExitConnector? icmpConnector = null)
+        IIcmpExitAuthorizer? icmpAuthorizer = null, IIcmpExitConnector? icmpConnector = null,
+        IIcmpExitConnector? hostIcmpOverride = null)
     {
         var workspace = new TestDirectory();
         await using var echo = new LoopbackEchoServer();
@@ -496,7 +497,7 @@ public sealed class FastTcpRawServerHostTests
             FastTcpBootstrap = new ServerHostFastTcpBootstrapOptions { Authority = bootstrapAuthority, TargetPort = rawPort },
             FastTcpRaw = rawOptions,
         };
-        StreamCoreServerHost host = await StreamCoreServerHost.StartAsync(config, options);
+        StreamCoreServerHost host = await StreamCoreServerHost.StartAsync(config, options, hostIcmpOverride, null, CancellationToken.None);
         var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
@@ -567,6 +568,40 @@ public sealed class FastTcpRawServerHostTests
         finally
         {
             await exit.DisposeAsync();
+            cts.Dispose();
+            await host.DisposeAsync();
+            started.Issued.Dispose();
+            started.Leaf.Dispose();
+            started.Authority.Dispose();
+            started.Workspace.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task RawServerHost_NativeDatagrams_DefaultHooksReuseHostIcmpConnectorAndAllowlist()
+    {
+        var icmpConnector = new HostFakeIcmpConnector();
+        var started = await StartDatagramHostAsync(hostIcmpOverride: icmpConnector);
+        StreamCoreServerHost? host = started.Host;
+        FastTcpRawExitSession? exit = started.Exit;
+        CancellationTokenSource cts = started.Cts;
+        try
+        {
+            IEntryIcmpFlow icmp = await exit.OpenIcmpExitAsync(new IcmpExitRequest(IPAddress.Loopback), cts.Token);
+            byte[] probe = RandomNumberGenerator.GetBytes(600);
+            ReadOnlyMemory<byte>? reply = await icmp.EchoAsync(probe, cts.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), cts.Token);
+            Assert.NotNull(reply);
+            Assert.Equal(probe, reply!.Value.ToArray());
+            Assert.Equal(1, icmpConnector.ConnectCount);
+            var stats = started.Runtime.DatagramServer!.GetStats();
+            Assert.Equal(1, stats.IcmpAssociationsOpened);
+            Assert.Equal(0, stats.DeniedOpens);
+            await icmp.DisposeAsync();
+        }
+        finally
+        {
+            await exit.DisposeAsync();
+            await WaitForHostConditionAsync(() => started.Runtime.DatagramServer!.GetStats().ActiveSessions == 0, "idle native session reaped");
             cts.Dispose();
             await host.DisposeAsync();
             started.Issued.Dispose();
