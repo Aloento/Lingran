@@ -96,9 +96,9 @@ public static class IcmpExitProtocol
     /// <summary>The fixed version and kind prefix length.</summary>
     public const int MessageHeaderLength = 2;
     /// <summary>The encoded length of an IPv4 OPEN message.</summary>
-    public const int MinOpenMessageLength = 6;
+    public const int MinOpenMessageLength = 7;
     /// <summary>The encoded length of an IPv6 OPEN message.</summary>
-    public const int MaxOpenMessageLength = 18;
+    public const int MaxOpenMessageLength = 19;
     /// <summary>The encoded length of a CLOSE message.</summary>
     public const int CloseMessageLength = 2;
     /// <summary>The encoded length of a STATUS message.</summary>
@@ -110,7 +110,7 @@ public static class IcmpExitProtocol
 
     /// <summary>Encodes one validated OPEN message.</summary>
     /// <param name="request">The destination to encode.</param>
-    /// <returns>A new 6-byte IPv4 or 18-byte IPv6 message.</returns>
+    /// <returns>A new 7-byte IPv4 or 19-byte IPv6 message.</returns>
     public static byte[] EncodeOpen(IcmpExitRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
