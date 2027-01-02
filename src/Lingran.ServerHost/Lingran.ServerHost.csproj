@@ -27,4 +27,7 @@
     <InternalsVisibleTo Include="Lingran.Cli.Tests" />
     <InternalsVisibleTo Include="Lingran.UdpLane.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredPGO" Value="false" />
+  </ItemGroup>
 </Project>

@@ -14,6 +14,8 @@
     <ProjectReference Include="..\..\src\Lingran.Config\Lingran.Config.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="../../src/Lingran.Cli/Lingran.Cli.csproj" Link="project-config/Lingran.Cli.csproj" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../src/Lingran.ServerHost/Lingran.ServerHost.csproj" Link="project-config/Lingran.ServerHost.csproj" CopyToOutputDirectory="PreserveNewest" />
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>
