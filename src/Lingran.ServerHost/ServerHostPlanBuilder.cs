@@ -356,6 +356,8 @@ internal static class ServerHostPlanBuilder
             {
                 if (fastTcpBootstrap.Authority is null)
                     throw new ArgumentException("FastTcpBootstrap.Authority must not be null.");
+                if (options.AllowTls12Compatibility && !fastTcpBootstrap.AllowTls12CompatibilityForTesting)
+                    throw new ArgumentException("FastTcpBootstrap requires a TLS 1.3-only listener; TLS 1.2 compatibility is not permitted for production front-door wiring.");
                 coverOptions = FastTcpBootstrapCoverFrontDoor.AddFastTcpBootstrap(
                     coverOptions, fastTcpBootstrap.Authority, fastTcpBootstrap.TargetPort,
                     fastTcpBootstrap.TimeProvider, fastTcpBootstrap.Path, fastTcpBootstrap.BearerTokenStore);

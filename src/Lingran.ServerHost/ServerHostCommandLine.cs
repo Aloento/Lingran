@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Security;
+using Lingran.Auth;
 using Lingran.Config;
+using Lingran.FastTcp.Appearance;
 using Lingran.Cover.Certificates;
 using Lingran.MsQuic.Hosting;
 using Lingran.QuicStreams;
@@ -33,6 +35,9 @@ public static class ServerHostCommandLine
         "  --streamcore-rate-control <fate|brutal|bbr>  Explicit StreamCoreV1 rate-control strategy (default fate)\n" +
         "  --streamcore-rate-mbps <n>          Fixed StreamCoreV1 send rate in Mbps for brutal mode, 0 < n <= 100000\n" +
         "  --streamcore-udp-offload            Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO on the shared StreamCoreV1 listener\n" +
+        "  --fasttcp-bootstrap-port <port>      Mount the authenticated FastTCP bootstrap endpoint on the Cover TLS 1.3 front door\n" +
+        "  --fasttcp-bootstrap-key-env <name>   Environment variable containing the bootstrap HMAC key (base64/base64url/hex, >=32 bytes)\n" +
+        "  --fasttcp-bootstrap-token-store <dir> Durable Bearer token directory shared with the token command (optional; default in-memory)\n" +
         "\n" +
         "Windows launcher options (before the command):\n" +
         "  --windows-service <name>            Run serve under the Windows Service Control Manager (SCM)\n" +
@@ -222,6 +227,48 @@ public static class ServerHostCommandLine
             return 2;
         }
 
+        ServerHostFastTcpBootstrapOptions? fastTcpBootstrap = options.FastTcpBootstrap;
+        if (parsed.FastTcpBootstrapPort is int bootstrapPort)
+        {
+            try
+            {
+                fastTcpBootstrap = CreateFastTcpBootstrapOptions(parsed, bootstrapPort);
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or SecurityException or IOException or UnauthorizedAccessException)
+            {
+                error.WriteLine("error: " + exception.Message);
+                return 2;
+            }
+        }
+        if (fastTcpBootstrap is not null)
+        {
+            if (options.AllowTls12Compatibility)
+            {
+                error.WriteLine("error: --fasttcp-bootstrap requires TLS 1.3-only; --tls12-compatibility is not permitted.");
+                return 2;
+            }
+            options = new ServerHostOptions
+            {
+                AllowExternalCertificateFiles = options.AllowExternalCertificateFiles,
+                AllowTls12Compatibility = options.AllowTls12Compatibility,
+                UseEphemeralPortsForTesting = options.UseEphemeralPortsForTesting,
+                StreamCoreRateControlMode = options.StreamCoreRateControlMode,
+                StreamCoreBrutalRateMbps = options.StreamCoreBrutalRateMbps,
+                StreamCoreUdpOffload = options.StreamCoreUdpOffload,
+                EnvironmentSecretResolver = options.EnvironmentSecretResolver,
+                FileSecretResolver = options.FileSecretResolver,
+                CertificateMaterialProvider = options.CertificateMaterialProvider,
+                LoggerFactory = options.LoggerFactory,
+                Acme = options.Acme,
+                L3GatewayBackendFactory = options.L3GatewayBackendFactory,
+                L3MacOsGatewayBackendFactory = options.L3MacOsGatewayBackendFactory,
+                L3WindowsGatewayBackendFactory = options.L3WindowsGatewayBackendFactory,
+                StreamCoreSessionFactory = options.StreamCoreSessionFactory,
+                TlsTcpStreamFactory = options.TlsTcpStreamFactory,
+                FastTcpBootstrap = fastTcpBootstrap,
+            };
+        }
+
         var loaded = await ServerHostConfigurationLoader.LoadAsync(parsed.ConfigPath, cancellationToken).ConfigureAwait(false);
         if (!loaded.IsValid)
         {
@@ -298,6 +345,7 @@ public static class ServerHostCommandLine
         output.WriteLine("check-config: accepted");
         output.WriteLine("mode: " + (result.Mode?.ToString().ToLowerInvariant() ?? "unknown"));
         output.WriteLine("tls: " + string.Join(", ", result.TlsProtocols));
+        WriteFastTcpBootstrapLine(output, options);
         foreach (var listener in result.Listeners)
         {
             output.WriteLine("listener: id=" + listener.Id + " address=" + listener.ListenAddress +
@@ -437,6 +485,7 @@ public static class ServerHostCommandLine
         }
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
+        WriteFastTcpBootstrapLine(output, options);
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
         foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
         Flush(output, error);
@@ -909,6 +958,59 @@ public static class ServerHostCommandLine
         error.Flush();
     }
 
+    private static void WriteFastTcpBootstrapLine(TextWriter output, ServerHostOptions options)
+    {
+        if (options.FastTcpBootstrap is not { } bootstrap) return;
+        output.WriteLine("fasttcp-bootstrap: targetPort=" + bootstrap.TargetPort.ToString(CultureInfo.InvariantCulture) +
+            " path=" + SingleLine(bootstrap.Path) + " tls=TLS 1.3" +
+            " bearerStore=" + (bootstrap.BearerTokenStore is null ? "in-memory" : "shared"));
+    }
+
+    private static ServerHostFastTcpBootstrapOptions CreateFastTcpBootstrapOptions(ParsedCommandLine parsed, int bootstrapPort)
+    {
+        string envName = parsed.FastTcpBootstrapKeyEnv ?? throw new ArgumentException("--fasttcp-bootstrap-port requires --fasttcp-bootstrap-key-env <name>.");
+        string? keyText = Environment.GetEnvironmentVariable(envName);
+        if (!TryDecodeBootstrapKey(keyText, out byte[] key))
+            throw new ArgumentException("The bootstrap authority key environment variable is missing or is not a valid base64/base64url/hex value of at least 32 bytes.");
+        IBearerTokenStore? store = parsed.FastTcpBootstrapTokenStore is null ? null : new JsonFileBearerTokenStore(parsed.FastTcpBootstrapTokenStore);
+        return new ServerHostFastTcpBootstrapOptions
+        {
+            Authority = new FakeTcpBootstrapTokenAuthority(key),
+            TargetPort = bootstrapPort,
+            BearerTokenStore = store,
+        };
+    }
+
+    private static bool TryDecodeBootstrapKey(string? text, out byte[] key)
+    {
+        key = [];
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string value = text.Trim();
+        if (value.StartsWith("base64:", StringComparison.OrdinalIgnoreCase)) value = value["base64:".Length..];
+        if (value.StartsWith("hex:", StringComparison.OrdinalIgnoreCase)) value = value["hex:".Length..];
+        if (value.Length >= 64 && value.Length % 2 == 0)
+        {
+            bool hex = true;
+            foreach (char c in value)
+            {
+                if (!Uri.IsHexDigit(c)) { hex = false; break; }
+            }
+            if (hex)
+            {
+                key = Convert.FromHexString(value);
+                return key.Length >= 32;
+            }
+        }
+        string normalized = value.Replace('-', '+').Replace('_', '/');
+        int remainder = normalized.Length % 4;
+        if (remainder == 2) normalized += "==";
+        else if (remainder == 3) normalized += "=";
+        else if (remainder != 0) return false;
+        try { key = Convert.FromBase64String(normalized); }
+        catch (FormatException) { return false; }
+        return key.Length >= 32;
+    }
+
     private static bool TryParseOptions(ReadOnlySpan<string> args, ParsedCommandLine parsed, out string error)
     {
         error = string.Empty;
@@ -1001,6 +1103,47 @@ public static class ServerHostCommandLine
                     }
                     parsed.StreamCoreUdpOffload = true;
                     break;
+                case "--fasttcp-bootstrap-port":
+                    if (!TryTakeValue(args, ref index, "--fasttcp-bootstrap-port", out var bootstrapPortValue) ||
+                        !int.TryParse(bootstrapPortValue, NumberStyles.None, CultureInfo.InvariantCulture, out int bootstrapPort) ||
+                        bootstrapPort is < 1 or > 65535)
+                    {
+                        error = "--fasttcp-bootstrap-port requires a port in 1..65535.";
+                        return false;
+                    }
+                    if (parsed.FastTcpBootstrapPort is not null)
+                    {
+                        error = "--fasttcp-bootstrap-port may be specified only once.";
+                        return false;
+                    }
+                    parsed.FastTcpBootstrapPort = bootstrapPort;
+                    break;
+                case "--fasttcp-bootstrap-key-env":
+                    if (!TryTakeValue(args, ref index, "--fasttcp-bootstrap-key-env", out var bootstrapKeyEnv))
+                    {
+                        error = "--fasttcp-bootstrap-key-env requires a non-empty environment variable name.";
+                        return false;
+                    }
+                    if (parsed.FastTcpBootstrapKeyEnv is not null)
+                    {
+                        error = "--fasttcp-bootstrap-key-env may be specified only once.";
+                        return false;
+                    }
+                    parsed.FastTcpBootstrapKeyEnv = bootstrapKeyEnv;
+                    break;
+                case "--fasttcp-bootstrap-token-store":
+                    if (!TryTakeValue(args, ref index, "--fasttcp-bootstrap-token-store", out var bootstrapStore))
+                    {
+                        error = "--fasttcp-bootstrap-token-store requires a non-empty directory.";
+                        return false;
+                    }
+                    if (parsed.FastTcpBootstrapTokenStore is not null)
+                    {
+                        error = "--fasttcp-bootstrap-token-store may be specified only once.";
+                        return false;
+                    }
+                    parsed.FastTcpBootstrapTokenStore = bootstrapStore;
+                    break;
                 default:
                     error = "unknown option.";
                     return false;
@@ -1019,6 +1162,16 @@ public static class ServerHostCommandLine
         if (parsed.StreamCoreRateControl is not null && parsed.StreamCoreRateControl != RateControlMode.Brutal && parsed.StreamCoreRateMbps is not null)
         {
             error = "--streamcore-rate-mbps is valid only with --streamcore-rate-control brutal.";
+            return false;
+        }
+        if ((parsed.FastTcpBootstrapKeyEnv is not null || parsed.FastTcpBootstrapTokenStore is not null) && parsed.FastTcpBootstrapPort is null)
+        {
+            error = "--fasttcp-bootstrap-key-env and --fasttcp-bootstrap-token-store require --fasttcp-bootstrap-port <port>.";
+            return false;
+        }
+        if (parsed.FastTcpBootstrapPort is not null && parsed.FastTcpBootstrapKeyEnv is null)
+        {
+            error = "--fasttcp-bootstrap-port requires --fasttcp-bootstrap-key-env <name>.";
             return false;
         }
         return true;
@@ -1056,6 +1209,9 @@ public static class ServerHostCommandLine
         public RateControlMode? StreamCoreRateControl { get; set; }
         public double? StreamCoreRateMbps { get; set; }
         public bool StreamCoreUdpOffload { get; set; }
+        public int? FastTcpBootstrapPort { get; set; }
+        public string? FastTcpBootstrapKeyEnv { get; set; }
+        public string? FastTcpBootstrapTokenStore { get; set; }
         public bool HelpRequested { get; set; }
     }
 }

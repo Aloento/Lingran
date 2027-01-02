@@ -69,6 +69,8 @@ public sealed class ClientHostOptions
     public int MaxConnections { get; init; } = 512;
     public int MaxConnectionsPerSource { get; init; } = 64;
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    /// <summary>Optional FastTCP bootstrap acquisition applied to injected carriers before they start.</summary>
+    public ClientHostFastTcpBootstrapOptions? FastTcpBootstrap { get; init; }
 
     internal void Validate()
     {
@@ -88,6 +90,7 @@ public sealed class ClientHostOptions
             throw new ArgumentOutOfRangeException(nameof(MaxConnectionsPerSource));
         if (HandshakeTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(HandshakeTimeout));
+        FastTcpBootstrap?.Validate();
     }
 }
 

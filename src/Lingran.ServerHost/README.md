@@ -4,6 +4,18 @@
 
 `Lingran.ServerHost` is a bounded development host and library. It composes `Cover`, `Auth`, `Acme.Hosting` and — only when requested by configuration — the QUIC-STREAM/1 thin listener from `Lingran.QuicStreams` and its managed MsQuic dependency, or the QUIC-L3/1 gateway composition from `Lingran.L3.Hosts`. There is no legacy authenticated HTTP/2 lane, no `httpLane` configuration branch, no `ServerHostOptions.HttpLane`, and no direct-TS1 MsQuic host.
 
+
+## FastTCP bootstrap front door
+
+`--fasttcp-bootstrap-port <port> --fasttcp-bootstrap-key-env <name>` attaches the
+`POST /api/fasttcp/bootstrap` route to the real Kestrel HTTPS cover listener. The authority key is read from the named
+environment variable (base64, base64url or hex, at least 32 bytes) and is never printed. Optional
+`--fasttcp-bootstrap-token-store <dir>` shares the durable Bearer token directory with the token command; it is
+distinct from the short-lived bootstrap tokens, which stay in process memory. The option requires the default
+TLS 1.3-only listener and is rejected together with `--tls12-compatibility`; the endpoint itself still rejects
+TLS 1.2 and `Early-Data`. `ClientHost.FastTcpBootstrap` consumes the midpoint token over HTTPS Bearer through a
+caller-supplied `IClientHostFastTcpCarrier`; see [FastTCP bootstrap wiring](../../docs/zh-CN/fasttcp-bootstrap-wiring.md).
+
 ## At a glance
 
 | Surface | Implementation |

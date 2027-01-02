@@ -11,6 +11,7 @@
     <ProjectReference Include="..\Lingran.Exit\Lingran.Exit.csproj" />
     <ProjectReference Include="..\Lingran.Nodes\Lingran.Nodes.csproj" />
     <ProjectReference Include="..\Lingran.Policy\Lingran.Policy.csproj" />
+    <ProjectReference Include="..\Lingran.FastTcp\Lingran.FastTcp.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.ClientHost.Tests" />
