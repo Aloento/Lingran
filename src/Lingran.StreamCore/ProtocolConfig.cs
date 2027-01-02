@@ -49,7 +49,7 @@ public sealed class ProtocolConfig
     public double ProbeGain { get; init; } = 1.10;
     public int ProbeIntervalRounds { get; init; } = 8;
     public int RoundMs { get; init; } = 50;
-    public double InitialRateMbps { get; init; } = 50.0;
+    public double InitialRateMbps { get; init; } = 100.0;
     public double FloorMbps { get; init; } = 1.0;
     public double LossAlarmFraction { get; init; } = 0.02;
     public double RttAlarmFraction { get; init; } = 0.25;
