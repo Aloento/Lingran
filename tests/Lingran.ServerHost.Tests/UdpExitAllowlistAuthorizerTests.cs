@@ -17,11 +17,11 @@ public sealed class UdpExitAllowlistAuthorizerTests
     public async Task Authorizes_only_destinations_inside_configured_prefixes()
     {
         var authorizer = new UdpExitAllowlistAuthorizer([Rule("1.1.1.0/24", 443), Rule("2606:4700:4700::/48", 53)]);
-        Assert.True(authorizer.IsAllowed(IPAddress.Parse("1.1.1.1")));
-        Assert.True(authorizer.IsAllowed(IPAddress.Parse("1.1.1.254")));
-        Assert.False(authorizer.IsAllowed(IPAddress.Parse("1.1.2.1")));
-        Assert.True(authorizer.IsAllowed(IPAddress.Parse("2606:4700:4700::1111")));
-        Assert.False(authorizer.IsAllowed(IPAddress.Parse("2606:4701::1")));
+        Assert.True(authorizer.IsAddressAllowed(IPAddress.Parse("1.1.1.1")));
+        Assert.True(authorizer.IsAddressAllowed(IPAddress.Parse("1.1.1.254")));
+        Assert.False(authorizer.IsAddressAllowed(IPAddress.Parse("1.1.2.1")));
+        Assert.True(authorizer.IsAddressAllowed(IPAddress.Parse("2606:4700:4700::1111")));
+        Assert.False(authorizer.IsAddressAllowed(IPAddress.Parse("2606:4701::1")));
         Assert.True(await authorizer.AuthorizeAsync(new IcmpExitAuthorizationContext(1, new IcmpExitRequest(IPAddress.Parse("1.1.1.1")))));
         Assert.False(await authorizer.AuthorizeAsync(new IcmpExitAuthorizationContext(2, new IcmpExitRequest(IPAddress.Parse("8.8.8.8")))));
     }
@@ -30,7 +30,7 @@ public sealed class UdpExitAllowlistAuthorizerTests
     public void Empty_allowlist_denies_every_destination()
     {
         var authorizer = new UdpExitAllowlistAuthorizer([]);
-        Assert.False(authorizer.IsAllowed(IPAddress.Parse("1.1.1.1")));
+        Assert.False(authorizer.IsAddressAllowed(IPAddress.Parse("1.1.1.1")));
     }
 
     [Theory]

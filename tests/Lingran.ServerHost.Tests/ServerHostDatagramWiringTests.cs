@@ -7,7 +7,9 @@ using Lingran.ClientHost;
 using Lingran.Config;
 using Lingran.Entry;
 using Lingran.Exit;
+using Lingran.Nodes;
 using Lingran.TlsTcp;
+using Lingran.TlsTcp.Portable;
 
 namespace Lingran.ServerHost.Tests;
 
@@ -71,7 +73,7 @@ public sealed class ServerHostDatagramWiringTests
         using var workspace = new TestDirectory();
         (string store, _) = await CreateStoreAsync(workspace);
         JsonObject streamCoreDocument = ServerHostCarrierTestSupport.WithQuicStream(
-            HostConfigJson.SelfSigned(port: 18443), store, port: 4443, exitPort: 5353);
+            HostConfigJson.SelfSigned(port: 18443), store, "127.0.0.1", 4443, 5353);
         ServerConfig streamCoreConfig = HostConfigJson.Parse(streamCoreDocument);
         StreamCoreConfiguredSettings streamCore = await StreamCoreServerConfiguration.CreateAsync(
             streamCoreConfig, new ServerHostOptions(), CancellationToken.None);
@@ -123,6 +125,7 @@ public sealed class ServerHostDatagramWiringTests
             LingranCredential.FromToken("node-tls-datagram", bearer), new TlsTcpClientOptions
             {
                 TrustRoots = [authority.Certificate],
+                StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
                 FlowReceiveWindowBytes = 64 * 1024,
                 MaxConcurrentFlows = 8,
             });
