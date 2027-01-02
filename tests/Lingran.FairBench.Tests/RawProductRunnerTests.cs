@@ -33,6 +33,9 @@ public sealed class RawProductRunnerTests
         Assert.Contains("lossy-wan", spec.Server.Args);
         Assert.Contains("--fasttcp-bootstrap-port", spec.Server.Args);
         Assert.Contains("fasttcp-raw:", spec.Server.ReadyLogs);
+        Assert.Contains("profile: streamCoreV1", spec.Server.ReadyLogs);
+        Assert.Contains("protocolProfile=lossy-wan", spec.Server.ReadyLogs);
+        Assert.DoesNotContain(spec.Server.ReadyLogs, line => line.Contains("fasttcp-bootstrap:", StringComparison.Ordinal));
         Assert.Contains("carrier: FastTCP raw", spec.Client.ReadyLogs);
         Assert.Equal("10.99.0.2:{socksPort}", spec.Client.ReadyTcp);
         Assert.True(spec.Client.Env.ContainsKey("SSL_CERT_FILE"));

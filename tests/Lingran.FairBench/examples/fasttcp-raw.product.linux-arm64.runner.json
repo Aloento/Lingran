@@ -44,8 +44,9 @@
     },
     "readyLogs": [
       "serve: listening",
-      "fasttcp-bootstrap: targetPort={serverPort}",
-      "fasttcp-raw:"
+      "profile: streamCoreV1",
+      "fasttcp-raw:",
+      "protocolProfile=lossy-wan"
     ],
     "readyTimeoutSeconds": 30,
     "stopTimeoutSeconds": 5
