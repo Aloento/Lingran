@@ -35,4 +35,63 @@ internal static class TlsTcpFlowTuning
         Console.Error.WriteLine("t1-flow-tuning: window_update_threshold=" + threshold.ToString(CultureInfo.InvariantCulture));
         return threshold;
     }
+
+    internal const string FlowWindowVariable = "LINGRAN_T1_FLOW_WINDOW_BYTES";
+    internal const string MaxConcurrentFlowsVariable = "LINGRAN_T1_MAX_CONCURRENT_FLOWS";
+    private const long ReceiveWindowBudgetBytes = 256L * 1024 * 1024;
+
+    /// <summary>
+    /// Opt-in experimental flow receive-window override (default off). Valid range 4 KiB..32 MiB after the protocol
+    /// bound was raised for the HB window study; invalid values fall back to the configured window. When an override is
+    /// requested, callers must enforce the 256 MiB receive-window budget (server always; client when an override env is set).
+    /// </summary>
+    internal static int FlowReceiveWindowBytes(int configured, Func<string, string?> environment, bool log, out bool overridden)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        overridden = false;
+        string? text = environment(FlowWindowVariable)?.Trim();
+        if (string.IsNullOrEmpty(text)) return configured;
+        if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int bytes)
+            || bytes < 4096 || bytes > TlsTcpProtocol.MaxFlowWindowBytes)
+        {
+            if (log) Console.Error.WriteLine("t1-flow-tuning: invalid " + FlowWindowVariable + " value; using configured=" + configured.ToString(CultureInfo.InvariantCulture));
+            return configured;
+        }
+        overridden = true;
+        if (log) Console.Error.WriteLine("t1-flow-tuning: flow_window_override bytes=" + bytes.ToString(CultureInfo.InvariantCulture) + " configured=" + configured.ToString(CultureInfo.InvariantCulture));
+        return bytes;
+    }
+
+    internal static int MaxConcurrentFlows(int configured, Func<string, string?> environment, bool log, out bool overridden)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        overridden = false;
+        string? text = environment(MaxConcurrentFlowsVariable)?.Trim();
+        if (string.IsNullOrEmpty(text)) return configured;
+        if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count < 1 || count > 1024)
+        {
+            if (log) Console.Error.WriteLine("t1-flow-tuning: invalid " + MaxConcurrentFlowsVariable + " value; using configured=" + configured.ToString(CultureInfo.InvariantCulture));
+            return configured;
+        }
+        overridden = true;
+        if (log) Console.Error.WriteLine("t1-flow-tuning: max_concurrent_flows_override value=" + count.ToString(CultureInfo.InvariantCulture) + " configured=" + configured.ToString(CultureInfo.InvariantCulture));
+        return count;
+    }
+
+    internal static void ValidateReceiveWindowBudget(int windowBytes, int maxConcurrentFlows)
+    {
+        if (windowBytes < 4096 || windowBytes > TlsTcpProtocol.MaxFlowWindowBytes) throw new ArgumentOutOfRangeException(nameof(windowBytes));
+        if (maxConcurrentFlows < 1 || maxConcurrentFlows > 1024) throw new ArgumentOutOfRangeException(nameof(maxConcurrentFlows));
+        if ((long)windowBytes * maxConcurrentFlows > ReceiveWindowBudgetBytes)
+            throw new ArgumentOutOfRangeException(nameof(windowBytes), "The T1 receive-window budget exceeds 256 MiB.");
+    }
+
+    internal static void ValidateServerReceiveWindowBudget(int windowBytes, int maxConcurrentFlows, int maxConcurrentSessions, int maxConcurrentFlowsPerConnection)
+    {
+        if (windowBytes < 4096 || windowBytes > TlsTcpProtocol.MaxFlowWindowBytes) throw new ArgumentOutOfRangeException(nameof(windowBytes));
+        if (maxConcurrentFlows < 1 || maxConcurrentSessions < 1 || maxConcurrentFlowsPerConnection < 1) throw new ArgumentOutOfRangeException(nameof(maxConcurrentFlows));
+        long effectiveFlows = Math.Min(maxConcurrentFlows, (long)maxConcurrentSessions * maxConcurrentFlowsPerConnection);
+        if (effectiveFlows * windowBytes > ReceiveWindowBudgetBytes)
+            throw new ArgumentOutOfRangeException(nameof(windowBytes), "The T1 server receive-window budget exceeds 256 MiB.");
+    }
 }

@@ -27,6 +27,8 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
     private readonly string _serverName;
     private readonly Ts1Credential _credential;
     private readonly TlsTcpClientOptions _options;
+    private readonly int _flowReceiveWindowBytes;
+    private readonly int _maxConcurrentFlows;
     private readonly X509Certificate2[] _trustRoots;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly CancellationToken _lifetimeToken;
@@ -50,6 +52,10 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         _serverName = serverName;
         _credential = credential;
         _options = options;
+        _flowReceiveWindowBytes = TlsTcpFlowTuning.FlowReceiveWindowBytes(options.FlowReceiveWindowBytes, Environment.GetEnvironmentVariable, log: true, out bool windowOverridden);
+        _maxConcurrentFlows = TlsTcpFlowTuning.MaxConcurrentFlows(options.MaxConcurrentFlows, Environment.GetEnvironmentVariable, log: true, out bool maxFlowsOverridden);
+        // Existing 4/16 MiB behavior is unchanged when no override env is present; any explicit client window/flow override must fit the 256 MiB budget.
+        if (windowOverridden || maxFlowsOverridden) TlsTcpFlowTuning.ValidateReceiveWindowBudget(_flowReceiveWindowBytes, _maxConcurrentFlows);
         // Own a private clone per session: this session disposes its roots, while options.TrustRoots is caller-owned
         // and shared by later failover/recovery attempts. Disposing the shared handles broke every later TLS handshake.
         _trustRoots = options.TrustRoots.Select(static root => X509CertificateLoader.LoadCertificate(root.RawData)).ToArray();
@@ -131,9 +137,9 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
                         AuthenticateCarriersAsync(activeTransport.Stream, address, handshakeToken),
                     MuxOptions = new TunnelFlowMuxOptions
                     {
-                        FlowReceiveWindowBytes = _options.FlowReceiveWindowBytes,
-                        WindowUpdateThresholdBytes = TlsTcpFlowTuning.WindowUpdateThresholdBytes(_options.FlowReceiveWindowBytes),
-                        MaxConcurrentFlows = _options.MaxConcurrentFlows,
+                        FlowReceiveWindowBytes = _flowReceiveWindowBytes,
+                        WindowUpdateThresholdBytes = TlsTcpFlowTuning.WindowUpdateThresholdBytes(_flowReceiveWindowBytes),
+                        MaxConcurrentFlows = _maxConcurrentFlows,
                         IdleTimeout = _options.IdleTimeout,
                         FlowOpenTimeout = _options.FlowOpenTimeout,
                     },

@@ -542,7 +542,9 @@ public sealed class TunnelFlow : IEntryTcpFlow
                 + " reorderRecoveries=" + _reorderRecoveryCount.ToString(CultureInfo.InvariantCulture)
                 + " rateMbps=" + (_rateEstimate * 8.0 / 1_000_000.0).ToString("F1", CultureInfo.InvariantCulture)
                 + " srttMs=" + (_srttSeconds * 1000.0).ToString("F1", CultureInfo.InvariantCulture)
-                + " minRttMs=" + (_minRttSeconds * 1000.0).ToString("F1", CultureInfo.InvariantCulture);
+                + " minRttMs=" + (_minRttSeconds * 1000.0).ToString("F1", CultureInfo.InvariantCulture)
+                + " windowStalls=" + _owner.FlowWindowStalls.ToString(CultureInfo.InvariantCulture)
+                + " windowStallMs=" + _owner.FlowWindowStallMilliseconds.ToString("F1", CultureInfo.InvariantCulture);
         }
         Console.Error.WriteLine(text);
     }

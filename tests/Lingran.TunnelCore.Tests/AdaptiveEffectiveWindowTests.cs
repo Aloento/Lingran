@@ -74,7 +74,10 @@ public sealed class AdaptiveEffectiveWindowTests
         Assert.Equal(TunnelEffectiveWindowTuning.DefaultHeadroomPercent, adaptiveDefault.HeadroomPercent);
         Assert.Equal(TunnelEffectiveWindowTuning.DefaultMinHeadroomBytes, adaptiveDefault.MinHeadroomBytes);
         Assert.Equal(TunnelEffectiveWindowTuning.DefaultDeadbandPercent, adaptiveDefault.DeadbandPercent);
-        env[TunnelEffectiveWindowTuning.FixedVariable] = "16777217";
+        env[TunnelEffectiveWindowTuning.FixedVariable] = "33554432";
+        env[TunnelEffectiveWindowTuning.AdaptiveVariable] = "0";
+        Assert.Equal(TunnelEffectiveWindowMode.Fixed, TunnelEffectiveWindowTuning.FromEnvironment(k => env.GetValueOrDefault(k)).Mode);
+        env[TunnelEffectiveWindowTuning.FixedVariable] = "33554433";
         env[TunnelEffectiveWindowTuning.AdaptiveVariable] = "0";
         Assert.Equal(TunnelEffectiveWindowMode.Off, TunnelEffectiveWindowTuning.FromEnvironment(k => env.GetValueOrDefault(k)).Mode);
     }

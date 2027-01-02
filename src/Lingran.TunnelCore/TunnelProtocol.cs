@@ -67,7 +67,7 @@ public static class TunnelProtocol
     internal const int OutboundDataChunk = 4 * OutboundDataPayload;
 
     /// <summary>Upper bound on credit either side may grant to a single flow.</summary>
-    public const int MaxFlowWindowBytes = 16 * 1024 * 1024;
+    public const int MaxFlowWindowBytes = 32 * 1024 * 1024;
 
     /// <summary>Exact payload length of a WindowUpdate frame (u32 big-endian credit).</summary>
     public const int WindowUpdatePayloadLength = 4;

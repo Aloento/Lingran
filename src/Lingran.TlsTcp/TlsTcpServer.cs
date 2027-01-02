@@ -59,10 +59,12 @@ public sealed class TlsTcpServer : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(connector);
         options.Validate();
         _options = options;
+        int receiveWindowBytes = TlsTcpFlowTuning.FlowReceiveWindowBytes(options.FlowReceiveWindowBytes, Environment.GetEnvironmentVariable, log: true, out _);
+        TlsTcpFlowTuning.ValidateServerReceiveWindowBudget(receiveWindowBytes, options.MaxConcurrentFlows, options.MaxConcurrentSessions, options.MaxConcurrentFlowsPerConnection);
         var muxOptions = new TunnelFlowMuxOptions
         {
-            FlowReceiveWindowBytes = options.FlowReceiveWindowBytes,
-            WindowUpdateThresholdBytes = TlsTcpFlowTuning.WindowUpdateThresholdBytes(options.FlowReceiveWindowBytes),
+            FlowReceiveWindowBytes = receiveWindowBytes,
+            WindowUpdateThresholdBytes = TlsTcpFlowTuning.WindowUpdateThresholdBytes(receiveWindowBytes),
             MaxConcurrentFlows = options.MaxConcurrentFlowsPerConnection,
             IdleTimeout = options.IdleTimeout,
             FlowOpenTimeout = TimeSpan.FromSeconds(10),
