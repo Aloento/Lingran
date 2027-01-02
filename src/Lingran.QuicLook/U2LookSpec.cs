@@ -25,7 +25,7 @@ public static class U2LookSpec
     public const string DecoyCa34PrefixHex = "00b80582df1302010582df1302060582";
     public const int DecoyCa34Length = 186;
     public const string DecoyCa34Sha256Hex = "734236b257e52e7d202b222a0694fedf187c12b11a4fcc733dd00f3331b7f16c";
-    // Constant captured verbatim from valid U2 reference evidence (approved evidence run u2-invariants-20261230).
+    // Fixed decoy payload used by the U2 look profile.
     public const string DecoyCa34PayloadHex = "00b80582df1302010582df1302060582df13020d0582df13020e0582df13020f0582df1302120582df1302130582df13021408839a648c9b2d010708839a648c9b2d010808839a648c9b2d010908839a648c9b2d010a08839a648c9b2d010b08839a648c9b2d010c08839a648c9b2d010d08839a648c9b2d011208839a648c9b2d011304d679090104d679090404d679090504d679090604d679090704d679090804d679090a04d679090b04d679090c04d679090d04d679090f";
     public const int InitialDatagramMinLength = 1200;
     public const int InitialDatagramMaxLength = 1250;

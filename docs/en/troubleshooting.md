@@ -33,27 +33,27 @@ If the error is about credentials, encrypted DNS, a TUN adapter, or L3, add the 
 | File secret rejected | Pass `--secret-file-root <dir>`. The secret must be a single owner-only file of at most 4096 bytes under that root. `store` references are not supported by the CLI. |
 | `host.quic_stream_credential_store_unavailable` | The `tokenStoreDirectory` does not exist or is not usable. Run `Lingran.ServerHost token issue --store <absolute-dir> --label <label>` first and use the same absolute directory in the config. |
 | Client authentication fails | Issue a new bearer token or rotate the old one, update the environment variable or secret file referenced by `credential`, and confirm the client `serverName` / endpoint host matches the certificate SAN. |
-| `UntrustedChain` from `check-config` | The host does not trust the private CA. Browsers and active probes will reject the certificate unless they trust that CA. This warning is not a readiness claim. |
+| `UntrustedChain` from `check-config` | The host does not trust the private CA. Browsers and clients will reject the certificate unless they trust that CA. This warning is informational, not a trust claim. |
 
-See [Server: Certificates](server.md#certificates) and [Quick start: Protect the TLS files](quick-start.md#protect-the-tls-files). ServerHost `--tls12-compatibility` is rejected with `quicStream` or `l3`; do not use it for a QUIC listener.
+See [Server configuration](server.md) and [Quick start](quick-start.md). ServerHost `--tls12-compatibility` is rejected with `quicStream` or `l3`; do not use it for a QUIC listener.
 
 ## Network and proxy failures
 
 - **Connection refused or timed out:** confirm the server is running, the client endpoint uses the correct profile and port, and the host firewall allows TCP and UDP as required. Default `streamCoreV1` uses UDP and TCP on the same `quicStream` port (with T1 fallback on TCP); `http3Exit` shares one cover port; `tlsTcpV1` uses the TCP `quicStream` port.
 - **TLS or certificate name error:** check the endpoint host, `serverName`, certificate SAN/`serverAuth` EKU, and the exact `--trust-root` passed to `run` or `check-config --check-secrets`.
 - **HTTP 407 or SOCKS5 authentication required:** the local proxy has no user/password layer; only applications configured to use it reach the loopback listener. Bind is loopback-only and not a LAN-sharing proxy.
-- **Domain names fail under `dns.mode: system`:** domain targets require `dns.mode: custom` in the CLI. With `system` mode use IP literals. See [Client: DNS](client.md#dns).
+- **Domain names fail under `dns.mode: system`:** domain targets require `dns.mode: custom` in the CLI. With `system` mode use IP literals. See [Client configuration](client.md).
 - **Encrypted DNS fails with `bootstrap_required`:** hostname-based DoH/DoT has no bootstrap address field. Use an IP literal in the `doh` URL or `dot.host`. Pass a separate `--dns-trust-root` that actually trusts the DNS endpoint certificate.
 - **`cli.dns_fakeip_unsupported`:** Fake-IP is schema-only and rejected by the CLI.
 - **UDP ASSOCIATE unavailable:** no current profile carries UDP exits. SOCKS5 UDP ASSOCIATE is accepted only when a direct exit advertises UDP, so it fails closed for `streamCoreV1`, T1 and `http3Exit`; use TCP CONNECT.
 - **UDP primary fails:** default `streamCoreV1` requires UDP readiness and a reachable UDP port. If UDP is unavailable or lost, new flows move to same-port T1 when fallback is enabled (the default); existing flows are not migrated and failed Opens are not replayed. Without fallback, fix the UDP firewall/port.
-- **Removed profile or FEC option rejected:** LUC/1, QUIC-FEC/1, QUIC-UDP-FEC/1, LegacyV0, thin-QUIC and their fields/CLI options were removed. Use `streamCoreV1`, `tlsTcpV1` or `http3Exit` and remove old `udpExit`/DATAGRAM/FEC settings; see [Protocols and modes](protocols.md).
+- **Unknown or unsupported profile rejected:** use `streamCoreV1`, `tlsTcpV1` or `http3Exit`, and remove fields that do not belong to the chosen profile. See [Protocols and modes](protocols.md).
 
 ## TUN, system proxy, and tuning
 
-- **`client_host.unsupported_capability` with `tun`:** legacy TUN needs Windows plus explicit `run --tun-adapter <name> --tun-state-dir <abs-dir>`, a valid Wintun 0.14.1 DLL, and elevation. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store`. All automated TUN tests are injected-double only; no live Wintun/route path is qualified. See [Windows TUN](windows-tun.md).
-- **TUN state or adapter errors:** use an absolute, non-reparse `--tun-state-dir`, ensure the named adapter exists or pass `--tun-create` with the official DLL, and do not run two clients against the same state directory. See the [Windows TUN](windows-tun.md) and [Client: Windows TUN opt-in](client.md#windows-tun-opt-in).
-- **System proxy flags rejected:** `--system-proxy-consent` and `--system-proxy-app-data` are valid only when `systemProxy.enabled` is true or for restore/recover. macOS also requires `--system-proxy-service`. An interrupted transaction may block a new start until `lingran system-proxy-recover` is run with the same consent arguments. Real OS proxy mutation is not verified. See the [CLI reference](cli.md).
+- **`client_host.unsupported_capability` with `tun`:** Windows TUN needs Windows plus explicit `run --tun-adapter <name> --tun-state-dir <abs-dir>`, a valid Wintun 0.14.1 DLL, and elevation. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store`. See [Windows TUN](windows-tun.md).
+- **TUN state or adapter errors:** use an absolute, non-reparse `--tun-state-dir`, ensure the named adapter exists or pass `--tun-create` with the official DLL, and do not run two clients against the same state directory. See [Windows TUN](windows-tun.md) and [Client configuration](client.md).
+- **System proxy flags rejected:** `--system-proxy-consent` and `--system-proxy-app-data` are valid only when `systemProxy.enabled` is true or for restore/recover. macOS also requires `--system-proxy-service`. An interrupted transaction may block a new start until `lingran system-proxy-recover` is run with the same consent arguments. See the [CLI reference](cli.md).
 - **`network-tuning` fails:** it is Linux-only; `apply` and `restore` require effective root plus `--consent`. It changes only `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` maxima (up to 32 MiB) and never touches `net.core.*`. If the host changed sysctls externally, status may report `applied_inactive`; apply again or restore. See the [CLI reference](cli.md).
 - **High UDP throughput is clipped:** on Linux set `net.core.rmem_max >= 32 MiB` yourself. Lingran never writes `net.core.*`; `network-tuning` manages only TCP memory settings.
 
@@ -65,15 +65,15 @@ See [Server: Certificates](server.md#certificates) and [Quick start: Protect the
 | `host.l3_tls12_conflict` | Remove `--tls12-compatibility` when `l3` is configured. |
 | `host.l3_platform_unsupported` | Server L3 is only composed for Linux, macOS 14+, and Windows with a WinDivert directory. Check the platform and required fields. |
 | `l3.rollback_failed` / `l3.recovery_failed` | Stop and resolve the reported TUN/route/journal transaction before starting again. Do not delete an active state directory. |
-| Windows server L3 fails preflight | Supply an absolute `l3.winDivertDllDirectory` containing WinDivert 2.2.2. `serve` verifies the pinned DLL/SYS digests and Authenticode; `check-config` checks syntax only. WinDivert is not WFP kernel NAT. WinDivert 2.2.2 (LGPLv3/GPLv2) is approved to ship with Windows packages once license/notice/source-offer/replaceable-library obligations are implemented and verified; packaging is pending, so the directory is operator-supplied for now. |
-| L3 does not pass on one machine or full-tunnel is unproven | Read the platform limits and evidence in [QUIC-L3/1 host opt-in](l3-host.md) and [Status and limits](status.md). Do not use `tun` flags for L3. |
+| Windows server L3 fails preflight | Supply an absolute `l3.winDivertDllDirectory` containing WinDivert 2.2.2. `serve` verifies the pinned DLL/SYS digests and Authenticode; `check-config` checks syntax only. WinDivert is not WFP kernel NAT and is operator-supplied. |
+| L3 does not pass on one machine or full-tunnel is unproven | Read the platform requirements in [QUIC-L3/1 host](l3-host.md). Do not use `tun` flags for L3. |
 
 ## Getting more detail
 
 - [CLI reference](cli.md) for every flag and range.
 - [Server configuration](server.md) and [Client configuration](client.md) for schema details.
 - [Security and trust](security.md) for permissions, tokens, and trust limits.
-- [Status and limits](status.md) for what is verified and what is not.
+- [QUIC-L3/1 host](l3-host.md) for raw-IP tunnel requirements and limits.
 
 ---
 

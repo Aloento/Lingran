@@ -125,7 +125,7 @@ internal static class ServerHostPlanBuilder
         if (configuration.QuicStream is not null && options.AllowTls12Compatibility)
         {
             return Failure(new HostDiagnostic(HostErrorCodes.QuicStreamTls12Conflict, "$.quicStream",
-                "QUIC-STREAM/1 requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream."));
+                    "http3Exit requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream."));
         }
         if (configuration.QuicStream?.Profile == QuicStreamProfile.Http3Exit)
         {
@@ -233,7 +233,7 @@ internal static class ServerHostPlanBuilder
     }
 
     private static ServerHostOptions WithAutoBootstrap(ServerHostOptions options,
-        FakeTcpBootstrapTokenAuthority authority, int targetPort, Lingran.Auth.IBearerTokenStore bearerTokenStore)
+        FastTcpBootstrapTokenAuthority authority, int targetPort, Lingran.Auth.IBearerTokenStore bearerTokenStore)
         => new()
         {
             AllowExternalCertificateFiles = options.AllowExternalCertificateFiles,

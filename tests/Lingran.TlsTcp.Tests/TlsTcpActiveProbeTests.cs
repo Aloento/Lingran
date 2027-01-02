@@ -11,9 +11,8 @@ using Lingran.TlsTcp.Portable;
 namespace Lingran.TlsTcp.Tests;
 
 /// <summary>
-/// Offline active-probe checks against a real T1 listener using the pure-C# portable TLS 1.3 backend and
-/// real loopback TCP sockets. These tests record what an unauthenticated prober can observe; they are not a
-/// C1 capture, a public-Internet measurement or an anti-detection PASS claim.
+/// Offline active-probe checks against a real T1 listener using the portable TLS 1.3 backend and loopback
+/// TCP sockets. They record what an unauthenticated prober can observe.
 /// </summary>
 public sealed class TlsTcpActiveProbeTests
 {

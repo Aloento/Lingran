@@ -5,7 +5,7 @@ using Lingran.Desktop.Core.State;
 
 namespace Lingran.Desktop.Core.ViewModels;
 
-/// <summary>Overview page: live runtime connection state, honest runtime metrics and the last validated summary.</summary>
+/// <summary>Overview page: live runtime connection state, runtime metrics and the last validated summary.</summary>
 public sealed class DashboardPageViewModel : PageViewModel
 {
     private readonly WorkspaceState _workspace;

@@ -20,7 +20,7 @@ public sealed class InsightsPageViewModel : PageViewModel
     /// <summary>Heading of the required-sources card.</summary>
     public string SourcesTitle => Text["insights.sources.title"];
 
-    /// <summary>Each missing measurement source with its honest description.</summary>
+    /// <summary>Each missing measurement source with its description.</summary>
     public IReadOnlyList<TextSection> Sources =>
     [
         new TextSection(Text["insights.live.title"], Text["insights.live.body"]),

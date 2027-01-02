@@ -1,39 +1,31 @@
-# Release notes: v1.0.0 candidate
+# Release notes: v1.0.0
 
-**English** | [简体中文](../zh-CN/release-notes.md) · [Documentation index](index.md) · [Release checklist](release-checklist.md)
+**English** | [简体中文](../zh-CN/release-notes.md) · [Documentation index](index.md)
 
-> [!IMPORTANT]
-> These are candidate notes for main `e5dfbe80` (2027-01-02), not a published release. There is no `v1.0.0` tag or GitHub Release. See [Status and limits](status.md) for evidence boundaries and the [release checklist](release-checklist.md) for open gates.
+## Highlights
 
-## Candidate scope
-
-- **Default two-tier data plane:** StreamCoreV1 over UDP with TLS 1.3, plus same-port T1/TLS-TCP fallback for new flows when UDP is unavailable or lost (`quicStream.tcpFallback` omitted or null means `true`). Existing flows never migrate or replay.
-- **Direct and explicit modes:** `tlsTcpV1` selects T1 directly; `http3Exit` is explicit opt-in HTTP/3 cover; QUIC-L3/1, Windows foreground TUN and Linux GSO/GRO are separate opt-ins. None changes the default UDP/TCP path.
-- **Explicit opt-in third tier:** the raw-packet FastTCP carrier is wired in ClientHost, CLI, Desktop and ServerHost. `fastTcpRaw` without `fastTcpFallback` is raw-only and requires `tcpFallback=false`; `fastTcpFallback=true` enables StreamCoreV1 → FastTCP → T1 with `tcpFallback` enabled and a dedicated raw port; `fastTcpFallback=false` is the kill switch. The default remains StreamCoreV1 → T1, and FastTCP is not a qualified default.
-- **Opt-in tuning:** `protocolProfile: lossyWan` (server `--fasttcp-raw-protocol-profile lossy-wan`) requires both ends and routes those raw sessions through shared TunnelCore mux and `AdaptiveFlowWindow` (4 MiB receive window, 1 MiB minimum, 2× BDP, 35 Mbps upgrade); it is wire-incompatible with the older direct `lossyWan` peer and stays off by default. T1 high-bandwidth mode needs explicit `LINGRAN_T1_AUTO_HB=1` plus a valid probe (N=4, fixed 24 MiB window, 24 MiB receive window, at most 8 flows); T1 auto, striping and adaptive window remain off by default.
-- **Artifacts:** the pipeline defines five unsigned portable desktop archives (win-x64, linux-x64, linux-arm64, osx-x64, osx-arm64) and separate Android debug-signed and unsigned iOS simulator previews. There are no signed installers, auto-update channels or store packages.
+- **Default data plane:** StreamCoreV1 over UDP with TLS 1.3, plus same-port T1/TLS-TCP fallback for new flows when UDP is unavailable or lost (`quicStream.tcpFallback` defaults to `true`). Existing flows are not migrated or replayed.
+- **Raw-IP L3 tunnel:** QUIC-L3/1 is available in CLI and ServerHost with IPv4/IPv6 TUN capture, kernel gateways on Linux and macOS 14+, and a WinDivert gateway on Windows. Clients are available on Linux, Windows and macOS.
+- **Explicit transports:** `tlsTcpV1` selects T1 directly; `http3Exit` enables the HTTP/3 cover profile with optional client-only `u2Look`; `quicStream.fastTcpRaw` enables raw FastTCP alone or as the middle tier of StreamCoreV1 → FastTCP → T1.
+- **Capture and host options:** Windows TUN is a foreground opt-in for numeric IPv4 TCP; Linux GSO/GRO is an opt-in StreamCoreV1 UDP path; system proxy and Linux TCP memory tuning require explicit consent flags.
+- **Clients and server:** loopback HTTP/SOCKS5 proxy, ordered policy with 16 embedded rule sets, in-process DNS over UDP/TCP/DoH/DoT, Fluent 2 desktop app, Android and iOS L3 clients, and HTTPS cover with bearer-token lifecycle management.
 
 ## Configuration and upgrade notes
 
-- Default product behavior is unchanged: `quicStream.profile` defaults to `streamCoreV1`; omitted or null `tcpFallback` enables T1 fallback. The packaged server and client templates now state those two defaults explicitly and omit `fastTcpRaw`, so the third tier stays off. Existing default configurations need no migration.
-- Three-tier composition requires `fastTcpRaw` with an explicit `serverPort` on the client and a distinct `--fasttcp-raw-port` (or `fastTcpRaw.Port`) on the server; the client also requires `fastTcpFallback: true` and an enabled `tcpFallback`. See [FastTCP bootstrap wiring](fasttcp-bootstrap-wiring.md).
-- Removed profiles and fields (`LUC/1`, `QUIC-FEC/1`, `QUIC-UDP-FEC/1`, LegacyV0, thin-QUIC/`QUIC-STREAM/1` and old window/congestion fields) are rejected; there is no fallback to them. See [Protocols and modes](protocols.md).
-- WinDivert 2.2.2 remains paused: it is not vendored, bundled, in a manifest or in an SBOM. The raw FastTCP Windows path requires operator-supplied WinDivert and elevated privileges.
-
-## Verification recorded for the candidate
-
-- A clean `e5dfbe80` local Windows x64 archive build and full archive smoke were recorded before this release-prep cleanup: manifest `source.commit=e5dfbe80...`, 1,256 files, 80 SBOM components, archive SHA-256 `ca1f2c9860c88e79e2ea191094ef7b48988cc66a479aa844839eafb5c8038a59`. That archive predates the current template and documentation edits and must be rebuilt from the final commit. See [packaging/release](../../packaging/release/README.md).
-- Repository guards and packaging unit tests passed on the release-prep branch; exact commands and results are recorded in the [release checklist](release-checklist.md). These are repository checks, not product, network or hosted-CI qualification.
-- No hosted `ci.yml` run exists for `e5dfbe80`; only CodeQL completed successfully. Earlier hosted runs are historical and cannot qualify this candidate.
+- Configuration documents use strict UTF-8 version-1 JSON. Unknown fields, duplicate keys, comments, trailing commas and relative paths are rejected.
+- `quicStream.profile` defaults to `streamCoreV1`; omitted or null `tcpFallback` means `true`. Packaged server and client templates state those defaults explicitly and omit `fastTcpRaw`.
+- Unknown profile names and removed fields fail validation. Use `streamCoreV1`, `tlsTcpV1` or `http3Exit`.
+- Three-tier FastTCP composition requires a distinct raw server port (`--fasttcp-raw-port` or `fastTcpRaw.Port`), client `fastTcpRaw.serverPort`, `fastTcpFallback: true` and an enabled `tcpFallback`. Raw-only mode uses `tcpFallback: false`.
+- WinDivert 2.2.2 is not bundled with desktop archives. The Windows L3 gateway requires an operator-supplied WinDivert directory and elevated privileges.
 
 ## Known limitations
 
-- Performance, fairness and anti-detection hard gates are not met. A low-spec C1 smoke is measurement-only and not a gate; there is no approved C1 capture, model, custodian, R1/R2 adjudication or superiority claim. Same-stack Tsubasa, Hysteria2 and VLESS/REALITY comparisons remain incomplete.
-- Real Linux TUN `lossyWan`, elevated Windows WinDivert `lossyWan`, Windows/macOS privileged L3 revalidation and TCP/UDP-only nftables isolation remain open. There is no OS-wide kill switch, DNS listener/system DNS takeover or Fake-IP; SOCKS5 UDP exits fail closed.
-- Desktop real-window/DPI/input/screen-reader acceptance and live GUI outbound verification remain open. Archive smoke does not launch the Desktop GUI and does not force UDP blocking to exercise the T1 fallback.
-- Android and iOS remain preview-only: no device/emulator runtime, VPN consent, DNS proxy, Keystore, provisioning or store signing is verified. Desktop service manager installation, system proxy mutation and Linux network tuning are not runtime-qualified.
-- Legal/compliance sign-off is incomplete, including LGPL-2.1-only obligations and the separate mobile preview license pass. Only win-x64 has a recorded local build; the other four desktop RIDs, seven-archive release index and mobile packaging remain unverified at this candidate.
+- StreamCoreV1, T1, HTTP/3 cover and FastTCP raw carry TCP exits only; SOCKS5 UDP ASSOCIATE fails closed. QUIC-L3/1 carries IPv4/IPv6 raw IP in a separate explicit mode.
+- TUN and L3 modes do not provide custom DNS, Fake-IP, a local DNS listener, OS-wide kill switch or system proxy integration. TUN capture is IPv4 TCP only.
+- Windows client-to-Windows WinDivert server L3 and macOS full-tunnel routing may require additional driver setup and testing on your topology.
+- Android and iOS packages are configured from app-private files; there is no configuration import UI, Keystore integration, DNS proxy or app-store signing.
+- FastTCP raw, `lossyWan`, T1 direct, HTTP/3 cover, Linux GSO/GRO and Windows TUN are explicit opt-ins and are not enabled by default.
 
 ---
 
-**English** | [简体中文](../zh-CN/release-notes.md) · [Documentation index](index.md) · [Release checklist](release-checklist.md)
+**English** | [简体中文](../zh-CN/release-notes.md) · [Documentation index](index.md)

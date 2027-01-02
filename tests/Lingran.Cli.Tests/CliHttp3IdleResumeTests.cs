@@ -18,7 +18,7 @@ namespace Lingran.Cli.Tests;
 /// a 512 KiB download and then transfers a second 512 KiB response on the same exit flow. This covers the
 /// Kestrel per-request minimum data-rate cancellation (>5 s) and the QUIC keepalive idle boundary (>30 s).
 /// </summary>
-[Collection(ThinQuicCliNativeCollection.Name)]
+[Collection(NativeQuicCliCollection.Name)]
 public sealed class CliHttp3IdleResumeTests
 {
     private const string ServerName = "localhost";
@@ -154,14 +154,14 @@ public sealed class CliHttp3IdleResumeTests
         }
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Server_serve_and_client_run_resume_same_socks_connection_after_more_than_30_seconds_idle()
     {
         using var temp = new CliTempDirectory();
         using var pki = CliSyntheticPki.Create(ServerName, ServerName, "127.0.0.1");
         string certificatePath = temp.WriteText("server-cert.pem", pki.CertificatePem);
         string keyPath = temp.WriteText("server-key.pem", pki.PrivateKeyPem);
-        string trustRootPath = CliThinTestSupport.WriteTrustRoot(temp, pki.Root);
+        string trustRootPath = CliNativeTestSupport.WriteTrustRoot(temp, pki.Root);
 
         string storeDirectory = Path.Combine(temp.Root, "h3-idle-token-store");
         _ = new JsonFileBearerTokenStore(storeDirectory);
@@ -210,7 +210,6 @@ public sealed class CliHttp3IdleResumeTests
                         ["ports"] = new JsonArray { targetPort },
                     },
                 },
-                ["congestionControl"] = "cubic",
             },
         };
         string serverConfigPath = temp.WriteText("server.json", serverDocument.ToJsonString());
@@ -231,14 +230,14 @@ public sealed class CliHttp3IdleResumeTests
             await WaitUntilAsync(
                 () => serverOutput.Text.Contains("profile: http3Exit", StringComparison.Ordinal)
                       && serverOutput.Text.Contains("serve: listening", StringComparison.Ordinal)
-                      && serverOutput.Text.Contains("carrier: QUIC-STREAM/1", StringComparison.Ordinal)
-                      && serverOutput.Text.Contains("quic-stream:", StringComparison.Ordinal),
+                      && serverOutput.Text.Contains("carrier: HTTP/3 exit (cover profile)", StringComparison.Ordinal)
+                      && serverOutput.Text.Contains("http3-exit:", StringComparison.Ordinal),
                 StartupTimeout,
                 "The server CLI did not start the HTTP/3 exit profile. stdout: " + serverOutput.Text
                 + " stderr: " + serverError.Text);
             string serverStartup = serverOutput.Text;
             Assert.Contains("alpn=h3", serverStartup, StringComparison.Ordinal);
-            int quicPort = ParsePort(serverStartup, "quic-stream:");
+            int quicPort = ParsePort(serverStartup, "http3-exit:");
             int listenerPort = ParsePort(serverStartup, "listener:");
             Assert.True(quicPort > 0);
             Assert.Equal(listenerPort, quicPort);
@@ -297,10 +296,6 @@ public sealed class CliHttp3IdleResumeTests
                 ["quicStream"] = new JsonObject
                 {
                     ["profile"] = "http3Exit",
-                    ["streamReceiveWindowBytes"] = 16777216,
-                    ["streamReceiveBufferBytes"] = 65536,
-                    ["connectionFlowControlWindowBytes"] = 67108864,
-                    ["congestionControl"] = "cubic",
                 },
                 ["tun"] = new JsonObject
                 {
@@ -335,7 +330,7 @@ public sealed class CliHttp3IdleResumeTests
                 clientOutput, clientError, clientCancellation.Token, tunRuntime: tunRuntime);
             await WaitUntilAsync(
                 () => clientOutput.Text.Contains("run: listening on 127.0.0.1:" + proxyPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-                      && clientOutput.Text.Contains("carrier: QUIC-STREAM/1", StringComparison.Ordinal)
+                      && clientOutput.Text.Contains("carrier: HTTP/3 exit (cover)", StringComparison.Ordinal)
                       && clientOutput.Text.Contains("tun: ready adapter=ts-tun-h3-idle", StringComparison.Ordinal)
                       || clientRun.IsCompleted,
                 StartupTimeout,
@@ -345,7 +340,7 @@ public sealed class CliHttp3IdleResumeTests
                 "Client run exited before its listener started. stdout: " + clientOutput.Text
                 + " stderr: " + clientError.Text);
             await WaitUntilAsync(
-                () => clientOutput.Text.Contains("exit: edge-a state=Connected carrier=QUIC-STREAM/1", StringComparison.Ordinal)
+                () => clientOutput.Text.Contains("exit: edge-a state=Connected carrier=HTTP/3 exit (cover)", StringComparison.Ordinal)
                       || clientRun.IsCompleted,
                 StartupTimeout,
                 "The HTTP/3 exit session did not reach Connected. stdout: " + clientOutput.Text
@@ -442,4 +437,3 @@ public sealed class CliHttp3IdleResumeTests
         }
     }
 }
-

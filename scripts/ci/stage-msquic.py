@@ -6,7 +6,7 @@ archive (or single-file release asset) and every extracted native binary has a
 pinned size and SHA-256. Only explicitly named members are read from the
 archive; no archive paths are extracted to disk. Source-build artifacts (Android
 and iOS) have no download URL for a prebuilt binary: build them from the pinned
-inputs in PROVENANCE.md and pass the locally built file with --archive so it is
+inputs in docs/legal/msquic-PROVENANCE.md and pass the locally built file with --archive so it is
 verified before staging. --fetch-android-sources downloads and verifies the two
 pinned source tarballs (MsQuic tag archive and OpenSSL commit archive) into the
 cache directory for scripts/ci/build-msquic-android.sh; the iOS build script

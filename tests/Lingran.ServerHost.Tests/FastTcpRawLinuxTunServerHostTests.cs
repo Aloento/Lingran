@@ -201,9 +201,9 @@ public sealed class FastTcpRawLinuxTunServerHostTests
             int coverPort = ReserveLoopbackPort(SocketType.Stream, ProtocolType.Tcp);
             ServerConfig config = HostConfigJson.Parse(RawDocument(store, echo.Port, pki, coverPort));
             byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
-            var bootstrapAuthority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
-            FakeTcpBootstrapTokenIssueResult ticket = bootstrapAuthority.Issue(IPAddress.Parse(ClientAddress), RawPort);
-            Assert.Equal(FakeTcpBootstrapTokenIssueStatus.Issued, ticket.Status);
+            var bootstrapAuthority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+            FastTcpBootstrapTokenIssueResult ticket = bootstrapAuthority.Issue(IPAddress.Parse(ClientAddress), RawPort);
+            Assert.Equal(FastTcpBootstrapTokenIssueStatus.Issued, ticket.Status);
             var options = new ServerHostOptions
             {
                 AllowExternalCertificateFiles = true,
@@ -224,8 +224,8 @@ public sealed class FastTcpRawLinuxTunServerHostTests
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
 
             IPEndPoint serverRawEndPoint = new(IPAddress.Parse(ServerAddress), RawPort);
-            FakeTcpAppearanceClientOptions clientAppearance = FakeTcpAppearancePublicProfile.CreateClientOptions(
-                IPAddress.Parse(ClientAddress), serverRawEndPoint, admissionKey, FakeTcpAppearanceOsTemplate.Linux,
+            FastTcpAppearanceClientOptions clientAppearance = FastTcpAppearancePublicProfile.CreateClientOptions(
+                IPAddress.Parse(ClientAddress), serverRawEndPoint, admissionKey, FastTcpAppearanceOsTemplate.Linux,
                 bootstrapToken: ticket.Ticket!.Token);
             ProtocolConfig clientProtocol = clientAppearance.CreateSessionProtocolConfig(symbolBytes => new ProtocolConfig
             {
@@ -289,7 +289,7 @@ public sealed class FastTcpRawLinuxTunServerHostTests
                 $"carrierSent={carrier.PacketsSent} carrierRecv={carrier.PacketsReceived} listenerSent={runtime.Listener.PacketsSent} listenerRecv={runtime.Listener.PacketsReceived}");
 
             // The TUN interface is single-queue: reuse the same carrier/device fd for the replayed-token flow.
-            FakeTcpAppearanceSessionTransport replayTransport = await carrier.ConnectAsync(40002, cts.Token);
+            FastTcpAppearanceSessionTransport replayTransport = await carrier.ConnectAsync(40002, cts.Token);
             byte[] httpProbe = Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: cover.example\r\nConnection: close\r\n\r\n");
             await replayTransport.SendAsync(httpProbe, cts.Token);
             DateTime deadline = DateTime.UtcNow.AddSeconds(15);

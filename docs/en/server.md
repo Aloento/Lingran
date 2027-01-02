@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/server.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-`Lingran.ServerHost` is the reference exit server. It always serves an HTTPS **cover** site and can expose either a `quicStream` TCP-exit service or a raw-IP QUIC-L3/1 exit (`l3`). The two sections are mutually exclusive; without either section the server is cover-only. It runs in the foreground by default; no service is installed automatically and there is no signed installer. Optional C# `service install|uninstall|status` commands manage systemd, launchd or Windows SCM, with an unsigned opt-in macOS L3 LaunchDaemon helper (see `service/README.md`); real service-manager runtime is not qualified except where [L3 host](l3-host.md) records a guarded gate.
+`Lingran.ServerHost` is the reference exit server. It always serves an HTTPS **cover** site and can expose either a `quicStream` TCP-exit service or a raw-IP QUIC-L3/1 exit (`l3`). The two sections are mutually exclusive; without either section the server is cover-only. It runs in the foreground by default; no service is installed automatically and there is no signed installer. Optional C# `service install|uninstall|status` commands manage systemd, launchd or Windows SCM, plus an opt-in macOS L3 LaunchDaemon helper (see [Service management](#service-management) and [L3 host](l3-host.md)).
 
 For flags and exit codes see [CLI reference](cli.md); for raw-IP routing see [QUIC-L3/1 host opt-in](l3-host.md).
 
@@ -66,9 +66,9 @@ With `profile` omitted it is also `streamCoreV1`; with `tcpFallback` omitted or 
 | `manualPem` | `certificate`, `privateKey`, optional `privateKeyPassword` secret reference | Practical CLI path; requires `--allow-external-certificate-files` on `check-config` and `serve`. |
 | `manualPfx` | `file`, optional `password` secret reference | Same flag and permission checks. |
 | `selfSigned` | `acknowledgeRisk: true` | Fresh ephemeral certificate at every start; high risk and unsuitable when clients pin trust. |
-| `acme` | Account, directory, state, challenge and renewal fields | Explicit consent fields including `termsOfServiceAgreed: true`, `allowIssuance: true`, account-key secret reference, HTTPS `directoryUrl`, private `stateDirectory`, challenges and renewal settings. Public-CA issuance/live DNS verification are unqualified; no dedicated ACME CLI. |
+| `acme` | Account, directory, state, challenge and renewal fields | Explicit consent fields including `termsOfServiceAgreed: true`, `allowIssuance: true`, account-key secret reference, HTTPS `directoryUrl`, private `stateDirectory`, challenges and renewal settings. Public-CA issuance and live DNS verification require your own validation; there is no dedicated ACME CLI. |
 
-A file reference is `{ "path": "<absolute path>" }` and is not resolved under `--secret-file-root`. A secret reference is `{ "kind": "environment|file", "name": "..." }`; password fields always use it. The CLI resolves environment/file and rejects `store`. For file secrets, `--secret-file-root <dir>` must contain an owner-only file of at most 4096 bytes. Both certificate and key files must be owner-only (Windows ACL only current user, `SYSTEM`, `Administrators`; Unix no group/other bits). Invalid permissions produce `host.certificate_preflight_failed`. Certificates must be valid for the client-used name with SAN and `serverAuth` EKU. `check-config` prints chain trust and warns if the host OS does not trust it; that warning does not block serving but browsers/probes may reject it and it is not an anti-detection claim.
+A file reference is `{ "path": "<absolute path>" }` and is not resolved under `--secret-file-root`. A secret reference is `{ "kind": "environment|file", "name": "..." }`; password fields always use it. The CLI resolves environment/file and rejects `store`. For file secrets, `--secret-file-root <dir>` must contain an owner-only file of at most 4096 bytes. Both certificate and key files must be owner-only (Windows ACL only current user, `SYSTEM`, `Administrators`; Unix no group/other bits). Invalid permissions produce `host.certificate_preflight_failed`. Certificates must be valid for the client-used name with SAN and `serverAuth` EKU. `check-config` prints chain trust and warns if the host OS does not trust it; that warning does not block serving, but browsers and probes may reject the certificate.
 
 ## Cover modes
 
@@ -97,13 +97,13 @@ Only the object matching `mode` is allowed. Cover is served on every `listeners`
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256. |
 | `maxConcurrentFlows` | 64 | 1–4096; 1–1024 for `streamCoreV1`. |
 
-Removed fields such as `udpExit`, `enableDatagrams`, `fec`, `udpFec` and old thin-QUIC tuning are rejected by current configuration validation; there is no DATAGRAM or FEC enable switch. For `http3Exit`, the cover Kestrel listener owns QUIC transport parameters; omitted `congestionControl` resolves to `cubic`, while conflicting QUIC transport tuning fails validation.
+Unsupported fields are rejected by configuration validation; DATAGRAM and FEC switches are not part of the current schema. For `http3Exit`, the cover Kestrel listener owns QUIC transport parameters; omitted `congestionControl` resolves to `cubic`, while conflicting QUIC transport tuning fails validation.
 
 ## Profiles
 
 **StreamCoreV1 and T1 fallback (default).** The shared UDP listener demultiplexes strictly by remote endpoint and session id. Each admitted flow maps to one StreamCore session protected by TLS 1.3 (ALPN `ts1-streamcore/1`, TS1Q bearer admission inside TLS, cover certificate) and then uses the existing TcpExit open header, numeric allowlist and connector. There is no flow mux over StreamCore. With fallback enabled the server starts a T1 TLS/TCP listener on the same bind IP and numeric port. Clients perform a real UDP readiness probe and fail new flows over to T1 with bounded backoff/circuit breaker when UDP fails or is lost; existing flows never migrate. `tcpFallback=false` disables the TCP listener. TLS 1.3 is mandatory; Windows 10 Schannel lacks it, so `auto`/`portable` selects the pure C# backend there. `check-config` prints the selected carrier/TLS backend without binding. The server defaults to `fate` rate control; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) override per run, and are rejected for other profiles.
 
-**T1/TLS-TCP direct (`tlsTcpV1`).** One real TCP listener on `bind:port`, TLS 1.3 with ALPN `ts1-tls-tcp/1` using the cover certificate, TS1Q admission inside TLS, then credit-windowed multiplexed TCP flows (4 MiB default per-flow window). Rejects QUIC-only tuning, look profile, HTTP/3 co-binding, DATAGRAM/FEC and `tcpFallback`. See [T1/TLS-TCP](tls-tcp.md).
+**T1/TLS-TCP direct (`tlsTcpV1`).** One real TCP listener on `bind:port`, TLS 1.3 with ALPN `ts1-tls-tcp/1` using the cover certificate, TS1Q admission inside TLS, then credit-windowed multiplexed TCP flows (4 MiB default per-flow window). Rejects options that apply only to other profiles, including QUIC-only tuning, look profile, HTTP/3 co-binding and `tcpFallback`. See [Protocols and modes](protocols.md).
 
 **HTTP/3 cover (`http3Exit`).** Set `bind`/`port` identical to one `listeners` entry; that listener serves HTTP/1.1+HTTP/2 on TCP and HTTP/3 on UDP. TCP exits only; no WebTransport, 0-RTT or HTTP/3 datagrams; cannot combine with `--tls12-compatibility` or removed UDP/FEC settings. See [Protocols and modes](protocols.md).
 
@@ -134,11 +134,11 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | :--- | :--- |
 | `check-config --config <file> [options]` | Strict schema/certificate/token-store/profile validation; does not bind sockets. Returns 0 accepted, 1 rejected. |
 | `serve --config <file> [options]` | Starts cover listeners and the optional exit in the foreground; Ctrl+C stops. |
-| `service install\|uninstall\|status [options]` | Optional C# service management (systemd, launchd, Windows SCM); `--dry-run` renders previews. See `service/README.md`; runtime is not generally qualified. |
+| `service install\|uninstall\|status [options]` | Optional C# service management (systemd, launchd, Windows SCM); `--dry-run` renders previews. See [Service management](#service-management). |
 | `token issue\|list\|revoke\|rotate --store <absolute-dir>` | Manages bearer credentials. |
 | `--allow-external-certificate-files` | Required for `manualPem`/`manualPfx` material. |
 | `--secret-file-root <dir>` | Root for `kind: "file"` secret references only; not certificate/key path references. |
-| `--tls12-compatibility` | Cover-only compatibility switch; rejected with `quicStream` or `l3`; not anti-detection eligible. |
+| `--tls12-compatibility` | Cover-only compatibility switch; rejected with `quicStream` or `l3`. |
 | `--streamcore-rate-control`, `--streamcore-rate-mbps` | Per-run StreamCoreV1 rate-control mode and Brutal rate; rejected for other profiles. |
 | `--streamcore-udp-offload` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on the shared StreamCoreV1 UDP listener; default off, unsupported kernels fall back. |
 | `--ephemeral-ports-for-testing` | Testing only. |
@@ -148,8 +148,48 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 
 - **Ports:** Default StreamCoreV1 with fallback needs the cover TCP port (for example 443) and `quicStream` UDP+TCP port (for example 8443); open both protocols on the host firewall. `http3Exit` serves cover and exit on the matching cover port. `tlsTcpV1` needs TCP only for the exit.
 - **No exit DNS:** clients send numeric destinations; the server authorizes and connects to those numbers. Name resolution, when used, happens on the client through custom DNS.
-- **Foreground by default:** extracting an archive installs no service. Optional C# service commands are documented in `service/README.md`; Windows accepts `--windows-service <name>` and `--windows-service-log <absolute file>` before `serve` and fails closed outside SCM with `windows_service_unavailable`. Only the configured service manager/supervisor restarts a process. The macOS unsigned opt-in L3 LaunchDaemon helper has a recorded guarded lifecycle gate; it is not a general service manager or signed installer.
-- **Fail closed:** missing/denied allow rule, invalid certificate or token store refuses startup or the flow. There is no open relay or direct fallback. See [Status and limits](status.md) for evidence and open release gates.
+- **Foreground by default:** extracting an archive installs no service. Optional C# service commands are documented under [Service management](#service-management); Windows accepts `--windows-service <name>` and `--windows-service-log <absolute file>` before `serve` and fails closed outside SCM with `windows_service_unavailable`. Only the configured service manager or supervisor restarts a process. The macOS L3 LaunchDaemon helper is not a general service manager or signed installer.
+- **Fail closed:** a missing or denied allow rule, invalid certificate or token store refuses startup or the flow. There is no open relay or direct fallback. See [Security and trust](security.md) and [Troubleshooting](troubleshooting.md).
+
+
+## Service management
+
+`ServerHost service install|uninstall|status` uses the operating system service manager through explicit argument vectors; nothing is installed during extraction, and `smoke.py` only checks the service command help. The command references the extracted archive and configuration in place: keep their absolute paths unchanged while the service is installed. It does not create users, groups, configuration, certificates, tokens or firewall rules. `--dry-run` prints the rendered unit, plist or Windows registration and exits without changing the host. Uninstall fails closed: if stop/unload fails or readback shows the service still running, the definition is kept and the command returns nonzero.
+
+### Linux (systemd)
+
+```sh
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server --dry-run
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server
+sudo ./server/Lingran.ServerHost service status --name lingran-server
+sudo ./server/Lingran.ServerHost service uninstall --name lingran-server
+```
+
+Defaults: unit `/etc/systemd/system/<name>.service`, name `lingran-server`, user and group `root`. Install writes the unit atomically (mode 0644), reads it back, runs `systemctl daemon-reload`, then restarts an active unit or enables and starts an inactive one and verifies it is active. The unit passes `--allow-external-certificate-files`, restarts on failure after 5 seconds and sends `SIGINT` for graceful shutdown; logs go to the systemd journal (`journalctl -u <name>.service`). `--user <user>` and `--group <group>` select a dedicated account that you create and grant access to configuration, PKI and token store first. Uninstall disables and stops the unit, verifies it is inactive, removes the unit and reloads systemd; missing units are reported without changing the host.
+
+### macOS (launchd)
+
+```sh
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server --dry-run
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server
+sudo ./server/Lingran.ServerHost service status --name lingran-server
+sudo ./server/Lingran.ServerHost service uninstall --name lingran-server
+```
+
+Defaults: plist `/Library/LaunchDaemons/<label>.plist`, label `lingran-server`, user `root`; `--group` is optional. Install writes the plist atomically (mode 0644), verifies it reads back, sets `root:wheel` ownership, validates with `plutil -lint`, boots out an already-loaded job before replacing the plist, then bootstraps, enables and verifies loaded state. The daemon starts at load, is kept alive on unsuccessful exit and writes logs to `/var/log/<label>.out.log` and `/var/log/<label>.err.log`. Moving the archive requires rerunning install; a loaded job is unloaded, rewritten and reloaded.
+
+### Windows (Service Control Manager)
+
+```text
+.\server\Lingran.ServerHost.exe service install --config C:\ProgramData\Lingran\server.json --name lingran-server --dry-run
+.\server\Lingran.ServerHost.exe service install --config C:\ProgramData\Lingran\server.json --name lingran-server
+.\server\Lingran.ServerHost.exe service status --name lingran-server
+.\server\Lingran.ServerHost.exe service uninstall --name lingran-server
+```
+
+Defaults: service name `lingran-server`, log file `%ProgramData%\Lingran\logs\server-service.log`, automatic startup, `LocalSystem`, failure recovery restarting after 5, 10 and 30 seconds. `--no-start` registers without starting; `--log <absolute file>` changes the log path. Install refuses an existing service, runs `sc.exe create`, `sc.exe failure` and (unless `--no-start`) `sc.exe start`, then verifies `RUNNING` through `START_PENDING`. Uninstall stops and deletes the service only after verifying stopped state and absence. Install and uninstall require administrator rights. The launcher mode accepts `--windows-service <name>` and `--windows-service-log <absolute file>` before `serve`, reports SCM states, maps stop/shutdown to host cancellation and fails closed with `windows_service_unavailable` outside the SCM.
+
+The macOS L3 LaunchDaemon helper (`service render|install|status|uninstall` with `--label`, `--allow-external-certificate-files`, `--secret-file-root` and render-only `--server-executable`) is separate; see [L3 host](l3-host.md).
 
 ---
 

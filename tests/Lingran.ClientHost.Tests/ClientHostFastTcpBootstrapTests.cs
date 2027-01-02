@@ -35,7 +35,7 @@ public sealed class ClientHostFastTcpBootstrapTests
         Assert.Equal(options.LocalAddress, context.AppearanceOptions.LocalAddress);
         Assert.Equal(ServerEndPoint, context.AppearanceOptions.ServerEndPoint);
         Assert.Equal(options.AdmissionKey, context.AppearanceOptions.AdmissionKey);
-        Assert.Equal(FakeTcpTlsRecordLook.StandardMtuBytes, context.AppearanceOptions.MtuBytes);
+        Assert.Equal(FastTcpTlsRecordLook.StandardMtuBytes, context.AppearanceOptions.MtuBytes);
     }
 
     [Fact]
@@ -55,7 +55,7 @@ public sealed class ClientHostFastTcpBootstrapTests
         }
 
         var failing = new StubBootstrapHttpHandler { StatusCode = HttpStatusCode.Unauthorized };
-        await Assert.ThrowsAsync<FakeTcpBootstrapHttpException>(async () =>
+        await Assert.ThrowsAsync<FastTcpBootstrapHttpException>(async () =>
             await ClientHostFastTcpBootstrap.AcquireAsync(CreateBootstrapOptions(failing)));
         Assert.Equal(1, failing.RequestCount);
     }
@@ -202,7 +202,7 @@ public sealed class ClientHostFastTcpBootstrapTests
         private Uri _coverBaseUri = new("https://cover.example/");
         private string _bearerToken = "bearer-test-secret";
         private int _targetPort = 18443;
-        private string _bootstrapPath = FakeTcpBootstrapHttpClient.DefaultPath;
+        private string _bootstrapPath = FastTcpBootstrapHttpClient.DefaultPath;
         private IPAddress _localAddress = ClientAddress;
         private IPEndPoint _serverEndPoint = new(IPAddress.Parse("10.77.0.2"), 18443);
         private byte[] _admissionKey = Enumerable.Repeat((byte)0x5a, 32).ToArray();

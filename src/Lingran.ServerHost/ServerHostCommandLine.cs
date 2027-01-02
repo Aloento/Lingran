@@ -63,8 +63,7 @@ public static class ServerHostCommandLine
         "quicStream.tcpFallback=false for UDP-only StreamCore. quicStream.profile=tlsTcpV1 selects T1-only:\n" +
         "real TCP with TLS 1.3 (ALPN ts1-tls-tcp/1), TS1Q admission inside TLS and a length-framed credit-windowed\n" +
         "mux of TCP exit flows (T1 cannot carry UDP datagrams). quicStream.profile=http3Exit is the explicit\n" +
-        "opt-in HTTP/3 cover/anti-detection profile and is never the default data plane. The former legacyV0\n" +
-        "QUIC-STREAM/1 profile, thin QUIC data plane, LUC/1 and QUIC FEC/UDP FEC have been removed.\n" +
+        "opt-in HTTP/3 cover/anti-detection profile and is never the default data plane.\n" +
         "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
         "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
         "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
@@ -262,8 +261,8 @@ public static class ServerHostCommandLine
                 string? keyText = Environment.GetEnvironmentVariable(parsed.FastTcpRawKeyEnv!);
                 if (!TryDecodeKey(keyText, 16, out byte[] admissionKey))
                     throw new ArgumentException("The raw FastTCP admission key environment variable is missing or is not a valid base64/base64url/hex value of at least 16 bytes.");
-                FakeTcpBootstrapTokenAuthority rawAuthority = fastTcpBootstrap?.Authority
-                    ?? new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+                FastTcpBootstrapTokenAuthority rawAuthority = fastTcpBootstrap?.Authority
+                    ?? new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
                 var device = new FastTcpRawDeviceOptions
                 {
                     LinuxTunInterface = parsed.FastTcpRawLinuxTun,
@@ -1046,7 +1045,7 @@ public static class ServerHostCommandLine
         IBearerTokenStore? store = parsed.FastTcpBootstrapTokenStore is null ? null : new JsonFileBearerTokenStore(parsed.FastTcpBootstrapTokenStore);
         return new ServerHostFastTcpBootstrapOptions
         {
-            Authority = new FakeTcpBootstrapTokenAuthority(key),
+            Authority = new FastTcpBootstrapTokenAuthority(key),
             TargetPort = bootstrapPort,
             BearerTokenStore = store,
         };

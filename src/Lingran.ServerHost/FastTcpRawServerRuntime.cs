@@ -80,7 +80,7 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
         {
             while (!token.IsCancellationRequested)
             {
-                FakeTcpStreamCoreAcceptedSession accepted = await _listener.AcceptAsync(token).ConfigureAwait(false);
+                FastTcpStreamCoreAcceptedSession accepted = await _listener.AcceptAsync(token).ConfigureAwait(false);
                 if (Interlocked.Increment(ref _activeSessions) > _maxConcurrentSessions)
                 {
                     Interlocked.Decrement(ref _activeSessions);
@@ -107,7 +107,7 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
         }
     }
 
-    private async Task HandleSessionAsync(FakeTcpStreamCoreAcceptedSession accepted)
+    private async Task HandleSessionAsync(FastTcpStreamCoreAcceptedSession accepted)
     {
         CancellationToken token = _stopCts.Token;
         StreamCoreTlsSession? tlsSession = null;

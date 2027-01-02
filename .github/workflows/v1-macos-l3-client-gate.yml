@@ -6,7 +6,6 @@ name: macOS L3 client utun gate
 on:
   push:
     branches:
-      - "v1/agent/l3-client-macos"
       - main
   pull_request:
   workflow_dispatch:

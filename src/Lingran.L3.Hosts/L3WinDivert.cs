@@ -33,9 +33,9 @@ internal struct L3WinDivertAddress
 }
 
 /// <summary>
-/// Feasibility-spike P/Invoke over the official signed WinDivert 2.2.2 user-mode DLL loaded from a caller-supplied
-/// directory. The DLL and WinDivert64.sys are NOT vendored in this repository; the elevated CI workflow downloads the
-/// pinned official release and verifies SHA-256 before this class is used. Requires an elevated process.
+/// P/Invoke over the official signed WinDivert 2.2.2 user-mode DLL loaded from a caller-supplied directory. The DLL
+/// and WinDivert64.sys are not vendored in this repository; the caller verifies the pinned hashes before use. Requires
+/// an elevated process.
 /// </summary>
 internal sealed class L3WinDivert : IDisposable
 {

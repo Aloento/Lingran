@@ -99,7 +99,7 @@ public sealed class FastTcpRawServerHostTests
         return document;
     }
 
-    private sealed class IssueRawBootstrapHandler(FakeTcpBootstrapTokenAuthority authority, int targetPort) : HttpMessageHandler
+    private sealed class IssueRawBootstrapHandler(FastTcpBootstrapTokenAuthority authority, int targetPort) : HttpMessageHandler
     {
         private int _requests;
         public int Requests => Volatile.Read(ref _requests);
@@ -107,7 +107,7 @@ public sealed class FastTcpRawServerHostTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _requests);
-            FakeTcpBootstrapTokenIssueResult issued = authority.Issue(IPAddress.Parse("127.0.0.2"), targetPort);
+            FastTcpBootstrapTokenIssueResult issued = authority.Issue(IPAddress.Parse("127.0.0.2"), targetPort);
             string json = $"{{\"token\":\"{issued.Ticket!.Token}\",\"expiresAt\":\"{issued.Ticket.ExpiresAt:O}\",\"targetPort\":{targetPort}}}";
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -135,7 +135,7 @@ public sealed class FastTcpRawServerHostTests
         int rawPort = ReserveLoopbackPort(SocketType.Dgram, ProtocolType.Udp);
         ServerConfig config = HostConfigJson.Parse(RawDocument(store, echo.Port, pki, coverPort, rawPort));
         byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
-        var bootstrapAuthority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        var bootstrapAuthority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
         (InMemoryFastTcpPacketNetwork network, InMemoryFastTcpPacketDevice clientDevice, InMemoryFastTcpPacketDevice serverDevice) = await CreateDevices();
         var options = new ServerHostOptions
         {
@@ -239,9 +239,9 @@ public sealed class FastTcpRawServerHostTests
         int rawPort = ReserveLoopbackPort(SocketType.Dgram, ProtocolType.Udp);
         ServerConfig config = HostConfigJson.Parse(RawDocument(store, echo.Port, pki, coverPort, rawPort));
         byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
-        var bootstrapAuthority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
-        FakeTcpBootstrapTokenIssueResult ticket = bootstrapAuthority.Issue(IPAddress.Parse("127.0.0.2"), rawPort);
-        Assert.Equal(FakeTcpBootstrapTokenIssueStatus.Issued, ticket.Status);
+        var bootstrapAuthority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        FastTcpBootstrapTokenIssueResult ticket = bootstrapAuthority.Issue(IPAddress.Parse("127.0.0.2"), rawPort);
+        Assert.Equal(FastTcpBootstrapTokenIssueStatus.Issued, ticket.Status);
         (InMemoryFastTcpPacketNetwork network, InMemoryFastTcpPacketDevice clientDevice, InMemoryFastTcpPacketDevice serverDevice) = await CreateDevices();
         // Deliberately omit FastTcpBootstrap: the raw listener must auto-mount its bootstrap authority on the
         // real Cover front door using the configured quicStream bearer credential store.
@@ -266,8 +266,8 @@ public sealed class FastTcpRawServerHostTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
 
         var serverRawEndPoint = new IPEndPoint(IPAddress.Loopback, rawPort);
-        FakeTcpAppearanceClientOptions clientAppearance = FakeTcpAppearancePublicProfile.CreateClientOptions(
-            IPAddress.Parse("127.0.0.2"), serverRawEndPoint, admissionKey, FakeTcpAppearanceOsTemplate.Linux,
+        FastTcpAppearanceClientOptions clientAppearance = FastTcpAppearancePublicProfile.CreateClientOptions(
+            IPAddress.Parse("127.0.0.2"), serverRawEndPoint, admissionKey, FastTcpAppearanceOsTemplate.Linux,
             bootstrapToken: ticket.Ticket!.Token);
         ProtocolConfig clientProtocol = clientAppearance.CreateSessionProtocolConfig(symbolBytes => new ProtocolConfig
         {
@@ -324,7 +324,7 @@ public sealed class FastTcpRawServerHostTests
         // Replaying the same short-lived token on a second flow must never open a TcpExit session: the
         // appearance server routes that flow to the real Kestrel cover backend and keeps the session count.
         await using var replayCarrier = new FastTcpRawCarrier(clientDevice, clientAppearance);
-        FakeTcpAppearanceSessionTransport replayTransport = await replayCarrier.ConnectAsync(40002, cts.Token);
+        FastTcpAppearanceSessionTransport replayTransport = await replayCarrier.ConnectAsync(40002, cts.Token);
         byte[] httpProbe = System.Text.Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: cover.example\r\nConnection: close\r\n\r\n");
         await replayTransport.SendAsync(httpProbe, cts.Token);
         DateTime deadline = DateTime.UtcNow.AddSeconds(10);
@@ -354,7 +354,7 @@ public sealed class FastTcpRawServerHostTests
         string store = workspace.PathOf("tokens");
         _ = new JsonFileBearerTokenStore(store);
         byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
-        var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        var authority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
         var bootstrap = new ServerHostFastTcpBootstrapOptions { Authority = authority, TargetPort = 4443 };
         var raw = new ServerHostFastTcpRawOptions
         {

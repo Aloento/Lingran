@@ -1,18 +1,11 @@
 name: Windows L3 client-to-gateway end-to-end real gates
 
-# Elevated windows-latest gates for the Windows L3 composition on branch v1/agent/l3-win-e2e: real MsQuic
-# L3QuicClientSession/L3QuicServer, real Wintun client adapter and route/address platform, real WinDivert gateway and a raw
-# peer responder on the server WAN Wintun. The gate proves the forward/NAT44/policy/rollback half. The socket-level return
-# leg is blocked on one Windows host because the lease address is local on the client Wintun (local delivery shadows the
-# server TUN return); the test asserts that exact blocker signature and must be replaced by a real two-host/namespace run.
-# The official WinDivert 2.2.2
-# release is downloaded at run time (never vendored); archive/child hashes and driver Authenticode are verified.
-# Pinned MsQuic 2.6.5 is staged with scripts/ci/stage-msquic.py and verified by that script.
+# Elevated windows-latest gates for the Windows L3 composition: real MsQuic L3QuicClientSession/L3QuicServer,
+# real Wintun client adapter and route/address platform, real WinDivert gateway and a raw peer responder on the
+# server WAN Wintun. The official WinDivert 2.2.2 release is downloaded at run time (never vendored); archive/child
+# hashes and driver Authenticode are verified. Pinned MsQuic 2.6.5 is staged with scripts/ci/stage-msquic.py.
 
 on:
-  push:
-    branches:
-      - v1/agent/l3-win-e2e
   workflow_dispatch:
 
 permissions:

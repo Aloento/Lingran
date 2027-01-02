@@ -3,7 +3,7 @@ using System.Threading.Channels;
 namespace Lingran.L3;
 
 /// <summary>
-/// Bounded in-memory TUN replacement for M1 loopback tests and protocol-level harnesses.
+/// Bounded in-memory TUN replacement for loopback tests and protocol-level harnesses.
 /// Inbound packets simulate kernel-originated TUN reads; outbound writes are recorded for
 /// assertions. It is not a production device and has no OS routing or offload behavior.
 /// </summary>

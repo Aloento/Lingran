@@ -24,12 +24,15 @@ class DocumentationCheckerTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.original_root = check_docs.ROOT
         check_docs.ROOT = self.root
+        self.original_expected_pages = check_docs.expected_pages
+        check_docs.expected_pages = lambda: None
         (self.root / "docs/en").mkdir(parents=True)
         (self.root / "docs/zh-CN").mkdir(parents=True)
         self.write("README.md", "# T\n")
         self.write("README.zh-CN.md", "# 译\n")
 
     def tearDown(self) -> None:
+        check_docs.expected_pages = self.original_expected_pages
         check_docs.ROOT = self.original_root
         self.temp.cleanup()
 
@@ -243,6 +246,41 @@ class DocumentationCheckerTests(unittest.TestCase):
         self.pair(good, good.replace("# A", "# 甲"))
         code, output = self.run_check()
         self.assertEqual(code, 0, output)
+
+    def test_markdown_outside_docs_and_root_readme_pair_fails(self) -> None:
+        self.pair("# Page\n", "# 页\n", "page.md")
+        code, output = self.run_check()
+        self.assertEqual(code, 0, output)
+        self.write("src/Example/README.md", "# Stray\n")
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("only allowed in docs/ and the root README pair: src/Example/README.md", output)
+
+    def test_expected_user_pages_and_legal_documents_are_enforced(self) -> None:
+        names = ("index.md", "quick-start.md", "install.md", "cli.md", "client.md", "server.md",
+                 "protocols.md", "security.md", "troubleshooting.md", "l3-host.md", "windows-tun.md",
+                 "android-client.md", "ios-client.md", "release-notes.md")
+        for name in names:
+            self.pair("# Page\n", "# 页面\n", name)
+        for name in check_docs.EXPECTED_LEGAL_DOCS:
+            self.write("docs/legal/" + name, "# Legal\n")
+        check_docs.expected_pages = lambda: frozenset(names)
+        code, output = self.run_check()
+        self.assertEqual(code, 0, output)
+        self.pair("# Old\n", "# 旧\n", "old-audit.md")
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("unexpected docs/en documentation pages", output)
+        (self.root / "docs/en/old-audit.md").unlink()
+        (self.root / "docs/zh-CN/old-audit.md").unlink()
+        (self.root / "docs/zh-CN/release-notes.md").unlink()
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("missing required docs/zh-CN documentation pages", output)
+        self.write("docs/legal/old-audit.md", "# Old\n")
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("unexpected docs/legal documents", output)
 
 if __name__ == "__main__":
     unittest.main()

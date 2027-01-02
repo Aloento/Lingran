@@ -14,7 +14,7 @@ namespace Lingran.TlsTcp;
 /// Linux kernel TLS ULP (LINGRAN_T1_KTLS=1, OpenSSL SSL_OP_ENABLE_KTLS). No early data / 0-RTT API is ever
 /// called, session tickets and renegotiation are disabled, and the presented certificate chain is validated
 /// by the same T1 explicit-root validator before any application byte is accepted or returned.
-/// This is a feasibility backend for measurement; it is never selected unless the environment requests it.
+/// This backend is opt-in and is never selected unless the environment requests it.
 /// </summary>
 internal static class NativeOpenSsl
 {

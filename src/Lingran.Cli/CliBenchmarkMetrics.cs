@@ -6,7 +6,7 @@ namespace Lingran.Cli;
 /// <summary>
 /// Opt-in local benchmark telemetry. Setting <c>LINGRAN_CLI_BENCH_METRICS</c> to a file path appends one JSON
 /// sample every 250 ms (managed allocations, heap, working set, private bytes, CPU time and GC counts). It is inert
-/// unless the environment variable is present and is only used by the local M4 performance harness.
+/// unless the environment variable is set.
 /// </summary>
 internal static class CliBenchmarkMetrics
 {

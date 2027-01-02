@@ -222,7 +222,7 @@ public sealed record TcpCapture(
     byte[] Payload,
     int RawLength);
 
-public sealed class FakeTcpTerminator : ITcpTerminator
+public sealed class TestTcpTerminator : ITcpTerminator
 {
     private readonly object _gate = new();
     private readonly List<TcpCapture> _captures = new();

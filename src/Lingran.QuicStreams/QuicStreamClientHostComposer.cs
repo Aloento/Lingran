@@ -7,7 +7,7 @@ using ClientHostType = Lingran.ClientHost.ClientHost;
 
 namespace Lingran.QuicStreams;
 
-/// <summary>One composed QUIC-STREAM/1 node binding. It never contains credential material.</summary>
+/// <summary>One composed HTTP/3 exit node binding. It never contains credential material.</summary>
 public sealed class QuicStreamNodeBinding
 {
     internal QuicStreamNodeBinding(
@@ -30,22 +30,20 @@ public sealed class QuicStreamNodeBinding
     public Uri Endpoint { get; }
     /// <summary>The explicit TLS hostname / SNI used for this node.</summary>
     public string ServerName { get; }
-    /// <summary>The QUIC-STREAM/1 session for this node.</summary>
+    /// <summary>The HTTP/3 exit session for this node.</summary>
     public QuicStreamExitSession Session { get; }
     /// <summary>The ClientHostExit wiring this node to the composer.</summary>
     public ClientHostExit Exit { get; }
 
     /// <inheritdoc />
-    public override string ToString() => $"QUIC-STREAM/1 node binding {NodeId}";
+    public override string ToString() => $"HTTP/3 exit node binding {NodeId}";
 }
 
 /// <summary>
-/// Explicit opt-in composition of the QUIC-STREAM/1 profile into the existing ClientHost. It binds
-/// one session and one ClientHostExit per plan node using the same plan, endpoint, trust-root and
-/// credential checks as the QUIC-STREAM/1 host configuration, and never opens a connection here.
-/// The thin profile is the only transport bound by this composer: there is no legacy TS1 carrier,
-/// authentication gate or fallback path for a node. A refused ALPN or any other failed thin startup
-/// therefore leaves that exit unavailable/faulted and never connects or authenticates elsewhere.
+/// Composes the explicit http3Exit profile into ClientHost. It binds one session and one
+/// ClientHostExit per plan node using the plan, endpoint, trust-root and credential checks, and
+/// never opens a connection here. A refused ALPN or failed startup leaves that exit unavailable
+/// or faulted; there is no fallback path for a node.
 /// </summary>
 public static class QuicStreamClientHostComposer
 {
@@ -80,7 +78,7 @@ public static class QuicStreamClientHostComposer
         return exits;
     }
 
-    /// <summary>Creates the real ClientHost with QUIC-STREAM/1 exits. The native runtime gate runs first; no connection is opened here.</summary>
+    /// <summary>Creates the ClientHost with HTTP/3 exit carriers. The native runtime gate runs first; no connection is opened here.</summary>
     public static ClientHostType CreateHost(
         ClientHostPlan plan,
         CompiledPolicySnapshot policySnapshot,
@@ -123,7 +121,7 @@ public static class QuicStreamClientHostComposer
         {
             throw new MsQuicHostBindingException(
                 MsQuicHostBindingErrorCodes.TrustRootsInvalid,
-                "At least one caller-supplied trust root certificate is required for the QUIC-STREAM/1 client.");
+                "At least one caller-supplied trust root certificate is required for the HTTP/3 exit client.");
         }
 
         HashSet<string> nodeIds = new(StringComparer.Ordinal);
@@ -140,17 +138,17 @@ public static class QuicStreamClientHostComposer
         {
             Uri endpoint = node.Endpoint;
             if (endpoint is null || !endpoint.IsAbsoluteUri)
-                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointInvalid, "The QUIC-STREAM/1 node endpoint must be an absolute HTTPS URI.");
+                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointInvalid, "The HTTP/3 exit node endpoint must be an absolute HTTPS URI.");
             if (!string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
-                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointNotHttps, "The QUIC-STREAM/1 node endpoint must use HTTPS; plaintext is never accepted.");
+                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointNotHttps, "The HTTP/3 exit node endpoint must use HTTPS; plaintext is never accepted.");
             if (endpoint.UserInfo.Length != 0)
-                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointUserInfoForbidden, "User information is forbidden in a QUIC-STREAM/1 node endpoint.");
+                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointUserInfoForbidden, "User information is forbidden in a HTTP/3 exit node endpoint.");
             if (endpoint.Query.Length != 0)
-                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointQueryForbidden, "A query is not supported in a QUIC-STREAM/1 node endpoint.");
+                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointQueryForbidden, "A query is not supported in a HTTP/3 exit node endpoint.");
             if (endpoint.Fragment.Length != 0)
-                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointFragmentForbidden, "A fragment is not supported in a QUIC-STREAM/1 node endpoint.");
+                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointFragmentForbidden, "A fragment is not supported in a HTTP/3 exit node endpoint.");
             if (string.IsNullOrWhiteSpace(endpoint.DnsSafeHost) || endpoint.Port is < 1 or > 65535)
-                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointInvalid, "The QUIC-STREAM/1 node endpoint must carry a host and a port in 1..65535.");
+                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.EndpointInvalid, "The HTTP/3 exit node endpoint must carry a host and a port in 1..65535.");
 
             string serverName = node.ServerName ?? endpoint.DnsSafeHost;
             if (string.IsNullOrWhiteSpace(serverName) || serverName.Length > 253 ||
@@ -158,7 +156,7 @@ public static class QuicStreamClientHostComposer
             {
                 throw new MsQuicHostBindingException(
                     MsQuicHostBindingErrorCodes.ServerNameInvalid,
-                    "The QUIC-STREAM/1 node server name must be a non-empty hostname without whitespace or control characters.");
+                    "The HTTP/3 exit node server name must be a non-empty hostname without whitespace or control characters.");
             }
             targets.Add((endpoint, serverName));
         }
@@ -168,11 +166,11 @@ public static class QuicStreamClientHostComposer
         foreach (ClientHostNode node in plan.Nodes)
         {
             if (!secrets.TryGetCredential(node.Id, out Ts1Credential? credential) || credential is null)
-                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.CredentialMissing, "The credential for the QUIC-STREAM/1 node is missing.");
+                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.CredentialMissing, "The credential for the HTTP/3 exit node is missing.");
             if (credential.IsDisposed)
-                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.CredentialDisposed, "The credential for the QUIC-STREAM/1 node has been disposed.");
+                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.CredentialDisposed, "The credential for the HTTP/3 exit node has been disposed.");
             if (credential.IsExpired(now))
-                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.CredentialExpired, "The credential for the QUIC-STREAM/1 node has expired.");
+                throw new MsQuicHostBindingException(MsQuicHostBindingErrorCodes.CredentialExpired, "The credential for the HTTP/3 exit node has expired.");
             credentials.Add(credential);
         }
 

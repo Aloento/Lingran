@@ -113,7 +113,7 @@ public sealed class ServerHostFastTcpRawOptions
     public byte[] AdmissionKey { get; init; } = null!;
 
     /// <summary>Bootstrap token authority shared with the Cover front-door bootstrap endpoint.</summary>
-    public FakeTcpBootstrapTokenAuthority Authority { get; init; } = null!;
+    public FastTcpBootstrapTokenAuthority Authority { get; init; } = null!;
 
     /// <summary>
     /// Optional dedicated TCP port (1..65535) for the raw FastTCP listener. Null keeps the legacy meaning:
@@ -124,9 +124,9 @@ public sealed class ServerHostFastTcpRawOptions
     public int? Port { get; init; }
 
     /// <summary>OS appearance template; null selects the current platform template.</summary>
-    public FakeTcpAppearanceOsTemplate? OsTemplate { get; init; }
+    public FastTcpAppearanceOsTemplate? OsTemplate { get; init; }
 
-    public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
+    public int MtuBytes { get; init; } = FastTcpTlsRecordLook.StandardMtuBytes;
     public bool EnableTcpTimestamps { get; init; }
     public int MaxConcurrentSessions { get; init; } = 64;
     public int PumpReceiveBatchSize { get; init; } = 32;
@@ -156,7 +156,7 @@ public sealed class ServerHostFastTcpRawOptions
 public sealed class ServerHostFastTcpBootstrapOptions
 {
     /// <summary>Shared short-lived token authority also given to the FastTCP appearance server.</summary>
-    public FakeTcpBootstrapTokenAuthority Authority { get; init; } = null!;
+    public FastTcpBootstrapTokenAuthority Authority { get; init; } = null!;
 
     /// <summary>FastTCP destination port the issued tokens are bound to.</summary>
     public int TargetPort { get; init; }
@@ -168,7 +168,7 @@ public sealed class ServerHostFastTcpBootstrapOptions
     public string Path { get; init; } = "/api/fasttcp/bootstrap";
 
     /// <summary>Optional durable Bearer token store shared with the token CLI (for example a JsonFileBearerTokenStore).
-    /// When null the cover host uses a private in-memory store, which is only suitable for tests/single-process prototypes.</summary>
+    /// When null the cover host uses a private in-memory store, which is only suitable for tests and single-process hosts.</summary>
     public IBearerTokenStore? BearerTokenStore { get; init; }
 
     /// <summary>Testing-only escape hatch to mount the front door beside a TLS 1.2 compatibility listener.

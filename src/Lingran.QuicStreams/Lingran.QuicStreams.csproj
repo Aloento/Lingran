@@ -4,7 +4,7 @@
     <AssemblyName>Lingran.QuicStreams</AssemblyName>
     <IsPackable>false</IsPackable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>Explicit opt-in HTTP/3 cover/anti-detection exit profile (ALPN h3, platform HTTP/3 or managed u2Look) with strict TLS 1.3, bearer admission, existing TcpExit policy/connector. The former QUIC-STREAM/1 data plane and QUIC-FEC/QUIC-UDP-FEC profiles have been removed.</Description>
+    <Description>Explicit opt-in HTTP/3 exit profile (ALPN h3, platform HTTP/3 or managed u2Look) with strict TLS 1.3, bearer admission and the existing TcpExit policy/connector.</Description>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

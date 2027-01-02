@@ -45,7 +45,7 @@ internal static class V5CanonicalPipeline
         }
 
         var licenseBytes = ReadRequiredLegalFile(bundle.SourceDirectory, "LICENSE", pin.LicenseSha256, "license");
-        var noticeBytes = ReadRequiredLegalFile(bundle.SourceDirectory, "NOTICE.md", pin.NoticeSha256, "notice");
+        var noticeBytes = ReadRequiredLegalFile(bundle.SourceDirectory, "NOTICE.txt", pin.NoticeSha256, "notice");
 
         var sets = new List<V5SetBuildResult>(bundle.Sets.Count);
         foreach (var set in bundle.Sets)
@@ -84,7 +84,7 @@ internal static class V5CanonicalPipeline
         }
 
         WriteFileAtomically(Path.Combine(outputDirectoryPath, "LICENSE"), bundle.LicenseBytes);
-        WriteFileAtomically(Path.Combine(outputDirectoryPath, "NOTICE.md"), bundle.NoticeBytes);
+        WriteFileAtomically(Path.Combine(outputDirectoryPath, "NOTICE.txt"), bundle.NoticeBytes);
 
         // The generated manifest is always the last artifact published into the output directory.
         WriteFileAtomically(Path.Combine(outputDirectoryPath, RuleFormatProfile.ManifestFileName), bundle.ManifestBytes);

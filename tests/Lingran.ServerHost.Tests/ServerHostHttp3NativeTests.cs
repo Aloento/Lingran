@@ -30,7 +30,7 @@ namespace Lingran.ServerHost.Tests;
 /// Native HTTP/3 exit profile tests (ADR-0001 Slice B-C). They require the approved app-local MsQuic
 /// 2.6.5 OpenSSL runtime and are skipped unless LINGRAN_MSQUIC_INTEGRATION=1.
 /// </summary>
-[Collection(ThinQuicServerHostNativeCollection.Name)]
+[Collection(NativeServerHostCollection.Name)]
 public sealed class ServerHostHttp3NativeTests
 {
     private const string TunnelContentType = "application/x-ts1-exit";
@@ -369,7 +369,7 @@ public sealed class ServerHostHttp3NativeTests
         }
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_session_relays_echo_with_half_close_and_clean_eof()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -400,7 +400,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(ClientRuntimeState.Closed, session.State);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_session_fails_closed_on_udp_without_losing_state_and_reports_connected_endpoint()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -433,7 +433,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Null(session.ConnectedRemoteEndPoint);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_cover_reports_version_three_alt_svc_and_remains_available_after_flows()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -463,7 +463,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(cover.Body, after.Body);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_welcome_cover_parity_with_cover_only_h3_host_ignoring_date_and_alt_svc()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -513,7 +513,7 @@ public sealed class ServerHostHttp3NativeTests
         AssertAltSvc(baselineWelcome, baselinePort);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_ipv4_pipelined_open_and_payload_echo()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -533,7 +533,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(1, echo.Accepted);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_ipv6_pipelined_open_and_payload_echo()
     {
         if (!Socket.OSSupportsIPv6) return;
@@ -555,7 +555,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(1, echo.Accepted);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_authenticated_open_malformed_returns_400_and_keeps_connection_usable()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -592,7 +592,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(payload, tunnel.Body.AsSpan(2).ToArray());
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_tunnel_denied_and_connection_refused_return_only_the_two_byte_status()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -626,7 +626,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(200, cover.Status);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_flow_and_session_limits_return_limit_exceeded_and_release_slots()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -709,7 +709,7 @@ public sealed class ServerHostHttp3NativeTests
         }
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_auth_failures_are_byte_identical_to_cover_only_and_never_dial_or_leak_oracle()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -800,7 +800,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(200, stillCover.Status);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_certificate_rotation_updates_new_handshakes_keeps_existing_flow_and_failed_reload_is_noop()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -895,7 +895,7 @@ public sealed class ServerHostHttp3NativeTests
         }
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_client_rejects_wrong_server_name_and_unknown_root_without_tcp_or_legacy_fallback()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -921,7 +921,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(0, fixture.Handler.ActiveFlows);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_client_bad_bearer_fails_flow_cleanly_without_tunnel_oracle()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -948,7 +948,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(200, cover.Status);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_client_cancellation_and_exit_io_error_surface_as_failure_not_clean_eof()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -1019,8 +1019,8 @@ public sealed class ServerHostHttp3NativeTests
         try { await targetAccept.WaitAsync(TimeSpan.FromSeconds(5)); } catch (Exception) { }
     }
 
-    [ThinQuicFact]
-    public async Task Http3_oracle_native_wrong_alpn_gets_standard_transport_error_and_no_request()
+    [NativeRuntimeFact]
+    public async Task Http3_oracle_native_unsupported_alpn_gets_standard_transport_error_and_no_request()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         CancellationToken ct = timeout.Token;
@@ -1038,7 +1038,7 @@ public sealed class ServerHostHttp3NativeTests
             {
                 TargetHost = HostConfigJson.Domain,
                 EnabledSslProtocols = SslProtocols.Tls13,
-                ApplicationProtocols = [new SslApplicationProtocol("ts1-quic-stream/1")],
+                ApplicationProtocols = [new SslApplicationProtocol("h2")],
                 RemoteCertificateValidationCallback = (_, _, _, _) => true,
             },
         };
@@ -1058,7 +1058,7 @@ public sealed class ServerHostHttp3NativeTests
             {
                 TargetHost = HostConfigJson.Domain,
                 EnabledSslProtocols = SslProtocols.Tls13,
-                ApplicationProtocols = [new SslApplicationProtocol("ts1-quic-stream/1")],
+                ApplicationProtocols = [new SslApplicationProtocol("h2")],
                 RemoteCertificateValidationCallback = (_, _, _, _) => true,
             },
         };
@@ -1070,7 +1070,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(0, echo.Accepted);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_oracle_native_malformed_h3_gets_a_standard_h3_error_not_an_application_close_code()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -1129,7 +1129,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(0, echo.Accepted);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_timer_probes_keep_the_connection_and_cover_available()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -1152,7 +1152,7 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(0, fixture.Handler.MalformedOpens);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task Http3_concurrent_test_hosts_get_distinct_coordinated_ports()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

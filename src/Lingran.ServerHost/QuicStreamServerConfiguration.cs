@@ -14,10 +14,9 @@ internal sealed record QuicStreamConfiguredOptions(
 }
 
 /// <summary>
-/// Maps the explicit server quicStream http3Exit cover profile to the embedded HTTP/3 tunnel handler
-/// options. The former QUIC-STREAM/1 listener, BBR/FEC/UDP exit and T1 fallback options have been removed.
-/// The token store must already exist and be readable; the bearer authenticator, origin allow-list
-/// authorizer and TCP exit connector are the existing unchanged services. Diagnostics are value-free.
+/// Maps the server quicStream http3Exit profile to the embedded HTTP/3 tunnel handler options.
+/// The token store must exist and be readable; the bearer authenticator, origin allow-list authorizer
+/// and TCP exit connector are the existing services. Diagnostics are value-free.
 /// </summary>
 internal static class QuicStreamServerConfiguration
 {
@@ -80,7 +79,7 @@ internal static class QuicStreamServerConfiguration
             }
 
             var listenPort = options.UseEphemeralPortsForTesting ? 0 : configured.Port;
-            var thinOptions = new QuicStreamServerOptions
+            var http3Options = new QuicStreamServerOptions
             {
                 Profile = QuicStreamProfile.Http3Exit,
                 ListenEndPoint = new IPEndPoint(address, listenPort),
@@ -91,8 +90,8 @@ internal static class QuicStreamServerConfiguration
                 MaxConcurrentFlowsPerConnection = configured.MaxConcurrentFlowsPerConnection,
                 MaxConcurrentFlows = configured.MaxConcurrentFlows,
             };
-            thinOptions.Validate(requireCertificate: false);
-            return new QuicStreamConfiguredOptions(thinOptions, []);
+            http3Options.Validate(requireCertificate: false);
+            return new QuicStreamConfiguredOptions(http3Options, []);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

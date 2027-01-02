@@ -19,7 +19,7 @@ namespace Lingran.Cli.Tests;
 /// selects profile http3Exit from config and carries SOCKS5 and HTTP CONNECT TCP exit flows to a loopback echo target.
 /// Requires LINGRAN_MSQUIC_INTEGRATION=1 and an app-local official MsQuic 2.6.5 OpenSSL DLL.
 /// </summary>
-[Collection(ThinQuicCliNativeCollection.Name)]
+[Collection(NativeQuicCliCollection.Name)]
 public sealed class CliHttp3EndToEndTests
 {
     private const string ServerName = "localhost";
@@ -129,11 +129,11 @@ public sealed class CliHttp3EndToEndTests
         }
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public Task Server_serve_http3_profile_and_client_run_carry_socks_and_http_connect_flows_over_h3()
         => RunEndToEndAsync("127.0.0.1", expectHostnameFallback: false);
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public Task Hostname_endpoint_skips_non_h3_address_and_reports_connected_ipv4_endpoint()
         => RunEndToEndAsync("localhost", expectHostnameFallback: true);
 
@@ -152,7 +152,7 @@ public sealed class CliHttp3EndToEndTests
         }
         string certificatePath = temp.WriteText("server-cert.pem", pki.CertificatePem);
         string keyPath = temp.WriteText("server-key.pem", pki.PrivateKeyPem);
-        string trustRootPath = CliThinTestSupport.WriteTrustRoot(temp, pki.Root);
+        string trustRootPath = CliNativeTestSupport.WriteTrustRoot(temp, pki.Root);
 
         string storeDirectory = Path.Combine(temp.Root, "h3-token-store");
         _ = new JsonFileBearerTokenStore(storeDirectory);
@@ -203,7 +203,6 @@ public sealed class CliHttp3EndToEndTests
                         ["ports"] = new JsonArray { echoPort },
                     },
                 },
-                ["congestionControl"] = "cubic",
             },
         };
         string serverConfigPath = temp.WriteText("server.json", serverDocument.ToJsonString());
@@ -221,7 +220,6 @@ public sealed class CliHttp3EndToEndTests
             Assert.Contains("http=HTTP/1.1,HTTP/2,HTTP/3", checkText, StringComparison.Ordinal);
             Assert.Contains("profile: http3Exit", checkText, StringComparison.Ordinal);
             Assert.Contains("alpn=h3", checkText, StringComparison.Ordinal);
-            Assert.DoesNotContain("alpn=ts1-quic-stream/1", checkText, StringComparison.Ordinal);
         }
 
         using var serverOutput = new PollingTextWriter();
@@ -241,17 +239,16 @@ public sealed class CliHttp3EndToEndTests
             await WaitUntilAsync(
                 () => serverOutput.Text.Contains("profile: http3Exit", StringComparison.Ordinal)
                       && serverOutput.Text.Contains("serve: listening", StringComparison.Ordinal)
-                      && serverOutput.Text.Contains("carrier: QUIC-STREAM/1", StringComparison.Ordinal)
-                      && serverOutput.Text.Contains("quic-stream:", StringComparison.Ordinal),
+                      && serverOutput.Text.Contains("carrier: HTTP/3 exit (cover profile)", StringComparison.Ordinal)
+                      && serverOutput.Text.Contains("http3-exit:", StringComparison.Ordinal),
                 StartupTimeout,
                 "The server CLI did not start the HTTP/3 exit profile. stdout: " + serverOutput.Text
                 + " stderr: " + serverError.Text);
             string serverStartup = serverOutput.Text;
-            Assert.Contains("carrier: QUIC-STREAM/1", serverStartup, StringComparison.Ordinal);
+            Assert.Contains("carrier: HTTP/3 exit (cover profile)", serverStartup, StringComparison.Ordinal);
             Assert.Contains("alpn=h3", serverStartup, StringComparison.Ordinal);
             Assert.Contains("http=HTTP/1.1,HTTP/2,HTTP/3", serverStartup, StringComparison.Ordinal);
-            Assert.DoesNotContain("alpn=ts1-quic-stream/1", serverStartup, StringComparison.Ordinal);
-            int quicPort = ParsePort(serverStartup, "quic-stream:");
+            int quicPort = ParsePort(serverStartup, "http3-exit:");
             int listenerPort = ParsePort(serverStartup, "listener:");
             Assert.True(quicPort > 0);
             Assert.Equal(listenerPort, quicPort);
@@ -310,10 +307,6 @@ public sealed class CliHttp3EndToEndTests
                 ["quicStream"] = new JsonObject
                 {
                     ["profile"] = "http3Exit",
-                    ["streamReceiveWindowBytes"] = 16777216,
-                    ["streamReceiveBufferBytes"] = 65536,
-                    ["connectionFlowControlWindowBytes"] = 67108864,
-                    ["congestionControl"] = "cubic",
                 },
                 ["tun"] = new JsonObject
                 {
@@ -350,7 +343,7 @@ public sealed class CliHttp3EndToEndTests
                 clientOutput, clientError, clientCancellation.Token, tunRuntime: tunRuntime);
             await WaitUntilAsync(
                 () => (clientOutput.Text.Contains("run: listening on 127.0.0.1:" + proxyPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-                       && clientOutput.Text.Contains("carrier: QUIC-STREAM/1", StringComparison.Ordinal)
+                       && clientOutput.Text.Contains("carrier: HTTP/3 exit (cover)", StringComparison.Ordinal)
                        && clientOutput.Text.Contains("tun: ready adapter=ts-tun-h3", StringComparison.Ordinal))
                       || clientRun.IsCompleted,
                 StartupTimeout,
@@ -359,9 +352,9 @@ public sealed class CliHttp3EndToEndTests
             Assert.False(clientRun.IsCompleted,
                 "Client run exited before its listener started. stdout: " + clientOutput.Text
                 + " stderr: " + clientError.Text);
-            Assert.Contains("carrier: QUIC-STREAM/1", clientOutput.Text, StringComparison.Ordinal);
+            Assert.Contains("carrier: HTTP/3 exit (cover)", clientOutput.Text, StringComparison.Ordinal);
             await WaitUntilAsync(
-                () => clientOutput.Text.Contains("exit: edge-a state=Connected carrier=QUIC-STREAM/1", StringComparison.Ordinal)
+                () => clientOutput.Text.Contains("exit: edge-a state=Connected carrier=HTTP/3 exit (cover)", StringComparison.Ordinal)
                       || clientRun.IsCompleted,
                 StartupTimeout,
                 "The HTTP/3 exit session did not reach Connected. stdout: " + clientOutput.Text
@@ -425,11 +418,11 @@ public sealed class CliHttp3EndToEndTests
             int clientExit = await clientRun.WaitAsync(StopTimeout);
             Assert.Equal(0, clientExit);
             string clientFinal = clientOutput.Text;
-            Assert.Contains("carrier: QUIC-STREAM/1", clientFinal, StringComparison.Ordinal);
+            Assert.Contains("carrier: HTTP/3 exit (cover)", clientFinal, StringComparison.Ordinal);
             Assert.Contains(
                 "run: listening on 127.0.0.1:" + proxyPort.ToString(CultureInfo.InvariantCulture),
                 clientFinal, StringComparison.Ordinal);
-            Assert.Contains("exit: edge-a state=Connected carrier=QUIC-STREAM/1", clientFinal, StringComparison.Ordinal);
+            Assert.Contains("exit: edge-a state=Connected carrier=HTTP/3 exit (cover)", clientFinal, StringComparison.Ordinal);
             Assert.Contains("run: stopping", clientFinal, StringComparison.Ordinal);
             Assert.Contains("run: stopped", clientFinal, StringComparison.Ordinal);
             Assert.DoesNotContain(secret, clientFinal + clientError.Text, StringComparison.Ordinal);

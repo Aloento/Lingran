@@ -1,6 +1,6 @@
 name: Windows WinDivert server gateway full end-to-end (WSL2 Linux client)
 
-# Branch-scoped elevated windows-latest gate. Real Windows server data plane: L3GatewayHost + L3QuicServer +
+# Elevated windows-latest gate. Real Windows server data plane: L3GatewayHost + L3QuicServer +
 # L3WindowsWinDivertGatewayBackend (Wintun TUNs, WFP deny-only backstop, WinDivert engine, stateful NAT44/NAT66,
 # kernel PMTU/ICMP error handling) with a real production Linux L3TunHost + /dev/net/tun + Linux client platform
 # inside WSL2 as the client stack. The WSL2 client's lease address is not local to the Windows host, so the
@@ -9,9 +9,6 @@ name: Windows WinDivert server gateway full end-to-end (WSL2 Linux client)
 # host topology.
 
 on:
-  push:
-    branches:
-      - v1/agent/l3-win-full-e2e
   workflow_dispatch:
 
 permissions:

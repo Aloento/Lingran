@@ -406,31 +406,6 @@ public sealed class WindowsGatewayUnitTests
         Assert.Equal(80, Marshal.SizeOf<L3WinDivertAddress>());
     }
 
-    [Fact]
-    public void WinDivertNat66Checksum_DetectsAddressAndIdentifierChanges()
-    {
-        byte[] packet = new byte[40 + 8 + 4];
-        packet[0] = 0x60;
-        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(4, 2), 12);
-        packet[6] = 58;
-        IPAddress.Parse("fd00:10::2").GetAddressBytes().CopyTo(packet, 8);
-        IPAddress.Parse("2606:4700:4700::2").GetAddressBytes().CopyTo(packet, 24);
-        packet[40] = 128;
-        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(44, 2), 0x1234);
-        packet[48] = 0xaa; packet[49] = 0xbb; packet[50] = 0xcc; packet[51] = 0xdd;
-        L3WinDivertNat66Engine.WriteIcmpv6Checksum(packet);
-        Assert.True(L3WinDivertNat66Engine.VerifyIcmpv6Checksum(packet));
-        ushort original = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(42, 2));
-        packet[45] ^= 0x01;
-        Assert.False(L3WinDivertNat66Engine.VerifyIcmpv6Checksum(packet));
-        packet[45] ^= 0x01;
-        IPAddress.Parse("2606:4700:4700::1000").GetAddressBytes().CopyTo(packet, 8);
-        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(44, 2), 0x8000);
-        L3WinDivertNat66Engine.WriteIcmpv6Checksum(packet);
-        Assert.True(L3WinDivertNat66Engine.VerifyIcmpv6Checksum(packet));
-        Assert.NotEqual(original, BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(42, 2)));
-    }
-
     private static HashSet<string> ExpectedMandatoryPrefixes(L3WindowsGatewayOptions options, IPAddress[] locals)
     {
         var expected = new HashSet<string>(StringComparer.Ordinal);

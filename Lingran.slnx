@@ -1,10 +1,8 @@
 <Solution>
   <Project Path="src/Lingran.Client.Net/Lingran.Client.Net.csproj" />
   <Project Path="src/Lingran.Dns/Lingran.Dns.csproj" />
-  <Project Path="src/Lingran.NetemBench/Lingran.NetemBench.csproj" />
   <Project Path="src/Lingran.TcpStack/Lingran.TcpStack.csproj" />
   <Project Path="src/Lingran.Tun.Primitives/Lingran.Tun.Primitives.csproj" />
-  <Project Path="src/Lingran.UdpIoBench/Lingran.UdpIoBench.csproj" />
   <Project Path="src/Lingran.Acme/Lingran.Acme.csproj" />
   <Project Path="src/Lingran.Auth/Lingran.Auth.csproj" />
   <Project Path="src/Lingran.Cover/Lingran.Cover.csproj" />
@@ -73,7 +71,6 @@
   <Project Path="src/Lingran.QuicStreams/Lingran.QuicStreams.csproj" />
   <Project Path="tests/Lingran.QuicStreams.Tests/Lingran.QuicStreams.Tests.csproj" />
   <Project Path="src/Lingran.QuicLook/Lingran.QuicLook.csproj" />
-  <Project Path="src/Lingran.QuicLook.Probe/Lingran.QuicLook.Probe.csproj" />
   <Project Path="tests/Lingran.QuicLook.Tests/Lingran.QuicLook.Tests.csproj" />
   <Project Path="src/Lingran.SystemTuning/Lingran.SystemTuning.csproj" />
   <Project Path="tests/Lingran.SystemTuning.Tests/Lingran.SystemTuning.Tests.csproj" />
@@ -88,15 +85,11 @@
   <Project Path="src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
   <Project Path="src/Lingran.StreamCore.Client/Lingran.StreamCore.Client.csproj" />
   <Project Path="tests/Lingran.StreamCore.Tests/Lingran.StreamCore.Tests.csproj" />
-  <Project Path="tests/Lingran.StreamCore.Bench/Lingran.StreamCore.Bench.csproj" />
-  <Project Path="tests/Lingran.FairBench/Lingran.FairBench.csproj" />
-  <Project Path="tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj" />
   <Project Path="tests/Lingran.StreamCore.Blackbox.Tests/Lingran.StreamCore.Blackbox.Tests.csproj" />
   <Project Path="tests/Lingran.StreamCore.Carrier.Tests/Lingran.StreamCore.Carrier.Tests.csproj" />
   <Project Path="tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj" />
   <Project Path="src/Lingran.FastTcp/Lingran.FastTcp.csproj" />
   <Project Path="tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj" />
-  <Project Path="tests/Lingran.FastTcp.Experiment/Lingran.FastTcp.Experiment.csproj" />
   <Project Path="src/Lingran.TlsPortable/Lingran.TlsPortable.csproj" />
   <Project Path="tests/Lingran.TlsPortable.Tests/Lingran.TlsPortable.Tests.csproj" />
   <Project Path="src/Lingran.TlsTcp/Lingran.TlsTcp.csproj" />

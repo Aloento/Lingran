@@ -219,15 +219,15 @@ public sealed record ServerConfig
 
 
     /// <summary>
-    /// Opt-in QUIC-STREAM/1 TCP exit listener beside the cover host. When null, no thin QUIC
-    /// listener is started. When present, the listener requires its own bind endpoint, real
-    /// bearer token store and explicit TCP destination allowlist.
+    /// Optional carrier exit listener configuration (StreamCoreV1, T1/TLS-TCP or explicit http3Exit).
+    /// When null, no carrier-specific listener is started. When present, the listener requires its own
+    /// bind endpoint, real bearer token store and explicit TCP destination allowlist.
     /// </summary>
     public ServerQuicStreamConfig? QuicStream { get; init; }
 
     /// <summary>
-    /// Opt-in QUIC-L3/1 raw-IP listener and platform kernel gateway deployment. Null leaves the existing
-    /// cover / QUIC-STREAM host unchanged. Mutually exclusive with <see cref="QuicStream"/>.
+    /// Opt-in QUIC-L3/1 raw-IP listener and platform kernel gateway deployment. Null leaves the ordinary
+    /// server host unchanged. Mutually exclusive with <see cref="QuicStream"/>.
     /// </summary>
     public ServerL3Config? L3 { get; init; }
 

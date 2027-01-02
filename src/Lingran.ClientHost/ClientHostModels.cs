@@ -95,7 +95,7 @@ public sealed class ClientHostOptions
 }
 
 /// <summary>
-/// Direct TCP-exit transport owned by one configured node (for example the QUIC-STREAM/1 profile).
+/// Direct TCP-exit transport owned by one configured node (for example StreamCoreV1 or T1/TLS-TCP).
 /// ClientHost consults it only after the same plan, policy and runtime-health checks; it carries
 /// no hidden fallback and never exposes a path around policy, domain resolution or exit selection.
 /// </summary>
@@ -122,7 +122,7 @@ public interface IClientHostDirectTcpExitProbe
 
 /// <summary>
 /// Optional UDP capability implemented by a direct exit that can open best-effort UDP associations
-/// (for example QUIC-STREAM/1 with RFC 9221 DATAGRAM negotiated). ClientHost consults it only after
+/// (for example a carrier that negotiated UDP datagrams). ClientHost consults it only after
 /// the same plan, policy and runtime-health checks as TCP flows.
 /// </summary>
 public interface IClientHostDirectUdpExit
@@ -141,7 +141,7 @@ public interface IClientHostDirectUdpExit
 /// </summary>
 public sealed class ClientHostExit
 {
-    /// <summary>Wires a direct TCP-exit transport (for example QUIC-STREAM/1) for one node.</summary>
+    /// <summary>Wires a direct TCP-exit transport (for example StreamCoreV1 or T1/TLS-TCP) for one node.</summary>
     public ClientHostExit(string nodeId, IClientHostDirectTcpExit directTcpExit)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);

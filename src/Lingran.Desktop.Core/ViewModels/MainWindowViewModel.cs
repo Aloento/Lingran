@@ -197,7 +197,7 @@ public sealed class MainWindowViewModel : ObservableObject
     /// <summary>Local-only promise.</summary>
     public string LocalOnlyText => _text["app.localOnly"];
 
-    /// <summary>Honest scope note.</summary>
+    /// <summary>Scope note.</summary>
     public string SliceNote => _text["app.sliceNote"];
 
     /// <summary>Host-runtime absence banner.</summary>
@@ -209,7 +209,7 @@ public sealed class MainWindowViewModel : ObservableObject
     /// <summary>Accessible name for the module navigation list.</summary>
     public string NavigationListName => _text["a11y.navigation"];
 
-    /// <summary>Footer honesty note.</summary>
+    /// <summary>Footer note.</summary>
     public string Footer => _text["app.footer"];
 
     /// <summary>Label for the language switch.</summary>

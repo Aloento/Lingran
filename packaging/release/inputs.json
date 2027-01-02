@@ -7,7 +7,7 @@
     "selfContained": true,
     "dotnetSdk": "11.0.101",
     "kind": "portable-release-archive",
-    "description": "Unsigned portable archives for the self-contained CLI, ServerHost and Desktop preview"
+    "description": "Unsigned portable archives for the self-contained CLI, ServerHost and Desktop applications"
   },
   "platforms": {
     "win-x64": {
@@ -78,7 +78,7 @@
       "executable": "Lingran.Desktop",
       "depsFile": "Lingran.Desktop.deps.json",
       "runtimeConfigFile": "Lingran.Desktop.runtimeconfig.json",
-      "description": "Lingran Desktop preview (Avalonia GUI; same client runtime as CLI)",
+      "description": "Lingran Desktop client (Avalonia GUI; same client runtime as CLI)",
       "requiredManagedFiles": [
         "Lingran.RuleSets.Tool.dll"
       ]
@@ -114,7 +114,7 @@
       "target": "licenses/Lingran-LICENSE.txt"
     },
     {
-      "source": "THIRD-PARTY-NOTICES.md",
+      "source": "docs/legal/THIRD-PARTY-NOTICES.md",
       "target": "licenses/THIRD-PARTY-NOTICES.md"
     },
     {
@@ -164,12 +164,12 @@
       ]
     },
     {
-      "source": "packaging/release/service/README.md",
+      "source": "packaging/release/service/service-readme.template",
       "target": "service/README.md"
     }
   ],
   "bundleReadme": {
-    "template": "packaging/release/BUNDLE_README.md",
+    "template": "packaging/release/bundle-readme.template",
     "target": "README.md"
   }
 }

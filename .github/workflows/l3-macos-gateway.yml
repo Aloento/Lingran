@@ -9,7 +9,7 @@ name: L3 macOS gateway
 # The live slice runs the real L3GatewayHost + L3MacOsGatewayBackend (real utun/PF/NAT/forwarding) with the real
 # L3QuicServer and L3QuicClientSession over pinned MsQuic, driven by raw packets on a separate real client utun
 # adapter. It is not the L3TunHost routed client platform: a single XNU FIB cannot simultaneously hold the client
-# capture routes/lease and the server gateway's pool route/forwarding (documented in src/Lingran.L3.Hosts/README.md).
+# capture routes/lease and the server gateway's pool route/forwarding.
 
 on:
   push:

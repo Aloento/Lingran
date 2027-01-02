@@ -15,7 +15,7 @@
 #   ANDROID_MSQUIC_OFFLINE=1, PYTHON, PERL.
 #
 # On Windows run from Git for Windows Bash (with Git's Perl and PERL5LIB pure-Perl modules
-# as described in native/msquic/PROVENANCE.md). CI runs this on Linux.
+# as described in docs/legal/msquic-PROVENANCE.md). CI runs this on Linux.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -110,7 +110,7 @@ export ANDROID_NDK_ROOT="$(to_msys "$NDK_NATIVE")"
 # from the same sources and toolchain produce byte-identical libmsquic.so files.
 export SOURCE_DATE_EPOCH=1735689600
 if [ "$HOST_TAG" = "windows-x86_64" ] && [ -d "$WORK_ABS/perl5lib" ] && [ -z "${PERL5LIB:-}" ]; then
-  # Git for Windows Perl resolves a relative PERL5LIB from build/openssl-<abi>; see PROVENANCE.md.
+  # Git for Windows Perl resolves a relative PERL5LIB from build/openssl-<abi>; see docs/legal/msquic-PROVENANCE.md.
   export PERL5LIB=../../perl5lib
 fi
 
@@ -252,7 +252,7 @@ PY
   echo "unstripped $abi: bytes=$UNSTRIPPED_BYTES sha256=$UNSTRIPPED_SHA"
   # --remove-section=.comment keeps the file independent of which clang driver
   # host built it (the Linux and Windows NDK drivers emit different .comment
-  # identification strings); compiler build metadata is recorded in PROVENANCE.
+  # identification strings); compiler build metadata is recorded in docs/legal/msquic-PROVENANCE.md.
   "$LLVM_STRIP" --strip-unneeded --remove-section=.comment "$BUILT_SO"
   STRIPPED_BYTES="$(wc -c < "$BUILT_SO" | tr -d '[:space:]')"
   STRIPPED_SHA="$(sha256sum "$BUILT_SO" | awk '{print $1}')"

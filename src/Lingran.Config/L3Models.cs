@@ -33,8 +33,8 @@ public sealed record L3ClientCaptureConfig
 }
 
 /// <summary>
-/// Opt-in client QUIC-L3/1 (ALPN ts1-quic-l3/1) host configuration. Omitting this section keeps the existing
-/// QUIC-STREAM/1 / HTTP3 / UDP TCP-edge client paths unchanged. The referenced node supplies the remote host,
+/// Opt-in client QUIC-L3/1 (ALPN ts1-quic-l3/1) host configuration. Omitting this section keeps the ordinary
+/// client carrier paths unchanged. The referenced node supplies the remote host,
 /// server name and bearer-token credential; <see cref="Port"/> is the dedicated L3 UDP port. The L3 host never
 /// changes OS DNS or system-proxy settings.
 /// </summary>

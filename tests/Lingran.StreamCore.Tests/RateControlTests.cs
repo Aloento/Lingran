@@ -1,6 +1,3 @@
-using System.Text.Json;
-using Lingran.StreamCore.Bench;
-
 namespace Lingran.StreamCore.Tests;
 
 public sealed class RateControlTests
@@ -1045,37 +1042,4 @@ public sealed class RateControlTests
         Assert.True(c.PacingRateBps >= 50e6, $"pacing collapsed: {c.PacingRateBps / 1e6:F1} Mbps");
     }
 
-    [Fact]
-    public async Task WeakNetBench_RunsManagedAndAutoBatchConfigurations()
-    {
-        string dir = Path.Combine(Path.GetTempPath(), "lingran-weaknet-tests", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        try
-        {
-            foreach (string batchIo in new[] { "off", "auto" })
-            {
-                string json = Path.Combine(dir, batchIo + ".json");
-                int exit = await WeakNetBench.RunAsync(new[]
-                {
-                    "--weaknet", "--mode", "brutal", "--rate-mbps", "200", "--link-mbps", "200", "--rtt-ms", "20",
-                    "--loss-pct", "0", "--bytes-mib", "2", "--warmup-mib", "1", "--timeout-seconds", "20",
-                    "--runs", "1", "--batch-io", batchIo, "--json", json,
-                });
-                Assert.Equal(0, exit);
-                using JsonDocument doc = JsonDocument.Parse(await File.ReadAllTextAsync(json));
-                JsonElement r = doc.RootElement[0];
-                Assert.True(r.GetProperty("valid").GetBoolean(), r.GetProperty("error").GetString());
-                Assert.True(r.GetProperty("sha256Match").GetBoolean());
-                Assert.Equal(2L << 20, r.GetProperty("bytesRead").GetInt64());
-                // WeakNetBench uses an in-process shaper transport, so the session always takes the managed send loop
-                // even when EnableLinuxBatchIo is true; real-socket batch counters are covered by LoopbackIoMode tests.
-                Assert.Equal("managed", r.GetProperty("client").GetProperty("IoMode").GetString());
-                Assert.Equal("managed", r.GetProperty("server").GetProperty("IoMode").GetString());
-            }
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
 }

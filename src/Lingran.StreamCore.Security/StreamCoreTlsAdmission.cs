@@ -6,11 +6,10 @@ using Lingran.Auth;
 namespace Lingran.StreamCore.Security;
 
 /// <summary>
-/// TS1Q v1 bearer admission codec and in-band admission exchange. The wire format matches the existing
-/// product TS1Q admission used by QUIC-STREAM/1: an 8-byte header (ASCII "TS1Q", version 1, reserved 0,
-/// big-endian uint16 token length), the ASCII token body, and a one-byte response (0 Accepted, 1 Rejected).
-/// These helpers carry no transport security of their own; callers must run them only inside an
-/// authenticated TLS 1.3 <see cref="System.Net.Security.SslStream"/> session and never put credentials in plaintext.
+/// TS1Q v1 bearer admission codec and in-band admission exchange: an 8-byte header (ASCII "TS1Q",
+/// version 1, reserved 0, big-endian uint16 token length), the ASCII token body, and a one-byte
+/// response (0 Accepted, 1 Rejected). Callers must run these helpers inside an authenticated TLS 1.3
+/// <see cref="System.Net.Security.SslStream"/> session and never put credentials in plaintext.
 /// </summary>
 public static class StreamCoreTlsAdmission
 {

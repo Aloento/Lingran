@@ -114,7 +114,7 @@ public sealed class StreamCoreCliEndToEndTests
         using var pki = CliSyntheticPki.Create(ServerName, ServerName, "127.0.0.1");
         string certificatePath = temp.WriteText("server-cert.pem", pki.CertificatePem);
         string keyPath = temp.WriteText("server-key.pem", pki.PrivateKeyPem);
-        string trustRootPath = CliThinTestSupport.WriteTrustRoot(temp, pki.Root);
+        string trustRootPath = CliNativeTestSupport.WriteTrustRoot(temp, pki.Root);
 
         string storeDirectory = Path.Combine(temp.Root, "streamcore-token-store");
         _ = new JsonFileBearerTokenStore(storeDirectory);

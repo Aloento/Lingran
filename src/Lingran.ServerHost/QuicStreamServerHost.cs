@@ -11,12 +11,9 @@ using ServerHostType = Lingran.ServerHost.ServerHost;
 namespace Lingran.QuicStreams;
 
 /// <summary>
-/// Explicit opt-in host-level composition of the real <see cref="ServerHost"/> with the HTTP/3 exit
-/// cover/anti-detection tunnel handler on the public cover listener (ALPN <c>h3</c>). The former
-/// QUIC-STREAM/1 dedicated MsQuic listener, QUIC-FEC/QUIC-UDP-FEC and legacy T1 fallback have been
-/// removed. This profile is never the default data plane and is never a speed candidate. The supplied
-/// <see cref="QuicStreamServerOptions"/> are validated before the cover host is started, so an invalid
-/// configuration fails closed at startup.
+/// Host-level composition of <see cref="ServerHost"/> with the HTTP/3 exit tunnel handler on the
+/// public cover listener (ALPN <c>h3</c>). The supplied <see cref="QuicStreamServerOptions"/> are
+/// validated before the cover host starts; invalid configuration fails closed.
 /// </summary>
 public sealed class QuicStreamServerHost : IAsyncDisposable
 {

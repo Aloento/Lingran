@@ -221,7 +221,7 @@ public sealed class CliTrustRootTests
         Assert.DoesNotContain("invalid-trust-root.pem", result.AllOutput);
     }
 
-    [ThinQuicFact]
+    [Fact]
     public async Task Check_secrets_accepts_a_valid_trust_root_without_opening_sockets()
     {
         using var directory = new CliTempDirectory();

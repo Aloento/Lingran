@@ -236,8 +236,7 @@ exit flows with bounded credit windows; quicStream.tlsTcpFlowWindowBytes is the 
 window. It is TCP-exit only, never falls back to DIRECT and never uses a custom TCP header or
 per-frame ACK/retransmit.
 Setting quicStream.profile to http3Exit explicitly selects the opt-in HTTP/3 cover exit; it is not a
-default or speed candidate. LegacyV0/thin QUIC-STREAM/1, QUIC-FEC/1, QUIC-UDP-FEC/1 and LUC/1 were
-removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains.
+default or speed candidate.
 """;
 
     internal static async Task<int> RunAsync(
@@ -613,7 +612,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             ProtocolConfig? protocolConfig = null;
             if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
             {
-                // Diagnostic env overrides for local/A1 single-variable sweeps; unset reproduces product defaults.
+                // Diagnostic environment overrides; unset reproduces product defaults.
                 string? diagSymbolRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_SYMBOL");
                 int? diagSymbol = int.TryParse(diagSymbolRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSymbol) ? parsedSymbol : null;
                 string? diagFactorRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_FLOW_FACTOR");

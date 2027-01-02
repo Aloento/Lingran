@@ -27,5 +27,5 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
-  <Import Project="..\..\eng\MsQuicNative.targets" />
+  <Import Project="..\..\native\msquic\MsQuicNative.targets" />
 </Project>

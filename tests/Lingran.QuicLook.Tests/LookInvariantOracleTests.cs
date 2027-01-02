@@ -42,7 +42,7 @@ public sealed class LookInvariantOracleTests
             ("signature algorithms", b => b.SignatureAlgorithms = [0x0403, 0x0401]),
             ("key share length", b => b.KeyShares[0] = new DecodedKeyShare(0x11ec, new byte[1215])),
             ("key share group", b => b.KeyShares[1] = new DecodedKeyShare(0x0017, new byte[32])),
-            ("ALPN", b => b.Alpn = ["ts1-quic-stream/1"]),
+            ("ALPN", b => b.Alpn = ["h2"]),
             ("SNI", b => b.Sni = "other.invalid"),
             ("legacy extension", b => { b.ExtOrder = [.. b.ExtOrder, 0x0016]; b.ExtensionOverrides[0x0016] = [1, 2, 3]; }),
             ("ECH length", b => b.SetEch(new byte[187])),

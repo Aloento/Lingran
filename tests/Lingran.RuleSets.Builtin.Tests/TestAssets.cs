@@ -10,7 +10,7 @@ internal static class TestAssets
     internal const string ResourcePrefix = "Lingran.RuleSets.Builtin.Content.v20261227.";
     internal const string ManifestResourceName = ResourcePrefix + "manifest.json";
     internal const string LicenseResourceName = ResourcePrefix + "LICENSE";
-    internal const string NoticeResourceName = ResourcePrefix + "NOTICE.md";
+    internal const string NoticeResourceName = ResourcePrefix + "NOTICE.txt";
 
     internal static Assembly ProductAssembly => typeof(BuiltinRuleSets).Assembly;
 

@@ -13,7 +13,7 @@ namespace Lingran.L3.Quic;
 
 /// <summary>
 /// QUIC-L3/1 server endpoint: strict ALPN/TLS 1.3, TS1Q admission on stream 0, L3C/1 lease control
-/// on stream 4 and RFC 9221 datagrams carrying 16-byte L3 fragments. M1 forwards complete inner IP
+/// on stream 4 and RFC 9221 datagrams carrying 16-byte L3 fragments. The server forwards complete inner IP
 /// packets to/from an <see cref="IL3TunDevice"/>: <see cref="StartAsync"/> uses <see cref="L3MemoryTun"/>
 /// and the internal <see cref="StartWithTunAsync"/> seam accepts another device for integration tests.
 /// Platform kernel routing/NAT/ICMP is intentionally out of scope here.
@@ -326,7 +326,7 @@ public sealed class L3QuicServer : IAsyncDisposable
     /// <summary>True once shutdown has been requested (DisposeAsync/lifecycle owner stop).</summary>
     public bool ShutdownRequested => _cts.IsCancellationRequested;
 
-    /// <summary>In-memory exit TUN used by M1 when the server was started through <see cref="StartAsync"/>.</summary>
+    /// <summary>In-memory exit TUN used when the server was started through <see cref="StartAsync"/>.</summary>
     public L3MemoryTun Tun => _tun as L3MemoryTun ?? throw new InvalidOperationException("This server uses a custom TUN device.");
 
     /// <summary>The TUN device owned by this server (memory TUN by default, or the injected test device).</summary>

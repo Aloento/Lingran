@@ -25,9 +25,9 @@ public sealed class FastTcpRawPacketTests
         var network = new InMemoryFastTcpPacketNetwork();
         InMemoryFastTcpPacketDevice client = network.CreateDevice(ClientV4);
         InMemoryFastTcpPacketDevice server = network.CreateDevice(ServerV4.Address);
-        byte[] first = FakeTcpAppearanceCodec.BuildPacket(new IPEndPoint(ClientV4, 40100), ServerV4, 1, 0,
+        byte[] first = FastTcpAppearanceCodec.BuildPacket(new IPEndPoint(ClientV4, 40100), ServerV4, 1, 0,
             FastTcpFlags.Ack, default, 64240);
-        byte[] second = FakeTcpAppearanceCodec.BuildPacket(new IPEndPoint(ClientV4, 40101), ServerV4, 2, 0,
+        byte[] second = FastTcpAppearanceCodec.BuildPacket(new IPEndPoint(ClientV4, 40101), ServerV4, 2, 0,
             FastTcpFlags.Ack, default, 64240);
         var firstMetadata = new FastTcpRawPacketMetadata(Loopback: true, Outbound: true, IsIpv6: false, Truncated: false,
             InterfaceIndex: 7, OriginalLength: first.Length, ProviderTimestamp: 123456, ProviderFlags: 0x42);
@@ -54,7 +54,7 @@ public sealed class FastTcpRawPacketTests
         IPAddress server6Address = IPAddress.Parse("fd00::2");
         InMemoryFastTcpPacketDevice client6 = network6.CreateDevice(client6Address);
         InMemoryFastTcpPacketDevice server6 = network6.CreateDevice(server6Address);
-        byte[] v6 = FakeTcpAppearanceCodec.BuildPacket(new IPEndPoint(client6Address, 40100),
+        byte[] v6 = FastTcpAppearanceCodec.BuildPacket(new IPEndPoint(client6Address, 40100),
             new IPEndPoint(server6Address, 18443), 3, 0, FastTcpFlags.Ack, default, 64240);
         await client6.SendBatchAsync(new FastTcpRawPacket[] { new(v6, FastTcpRawPacketMetadata.FromPacket(v6)) });
         var v6Destination = new FastTcpRawPacket[1];
@@ -63,7 +63,7 @@ public sealed class FastTcpRawPacketTests
         Assert.True(v6Destination[0].Metadata.IsIpv6);
 
         // No matching destination is dropped, never delivered to a wrong endpoint.
-        byte[] stranger = FakeTcpAppearanceCodec.BuildPacket(new IPEndPoint(ClientV4, 40100),
+        byte[] stranger = FastTcpAppearanceCodec.BuildPacket(new IPEndPoint(ClientV4, 40100),
             new IPEndPoint(IPAddress.Parse("10.77.0.99"), 18443), 4, 0, FastTcpFlags.Ack, default, 64240);
         await client.SendBatchAsync(new FastTcpRawPacket[] { new(stranger, default) });
         Assert.Equal(1, network.DroppedPackets);
@@ -82,14 +82,14 @@ public sealed class FastTcpRawPacketTests
         using IssuedBearerToken issued = await tokens.IssueAsync("fasttcp-raw-device", TimeSpan.FromMinutes(10));
         string bearer = issued.RevealSecret();
         byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
-        var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
-        FakeTcpBootstrapTokenIssueResult ticket = authority.Issue(ClientV4, ServerV4.Port);
-        Assert.Equal(FakeTcpBootstrapTokenIssueStatus.Issued, ticket.Status);
+        var authority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        FastTcpBootstrapTokenIssueResult ticket = authority.Issue(ClientV4, ServerV4.Port);
+        Assert.Equal(FastTcpBootstrapTokenIssueStatus.Issued, ticket.Status);
         var coverBackend = new HoldingCoverBackend();
-        FakeTcpAppearanceServerOptions appearanceServer = FakeTcpAppearancePublicProfile.CreateServerOptions(
-            ServerV4, admissionKey, coverBackend, FakeTcpAppearanceOsTemplate.Windows, bootstrapTokens: authority);
-        FakeTcpAppearanceClientOptions appearanceClient = FakeTcpAppearancePublicProfile.CreateClientOptions(
-            ClientV4, ServerV4, admissionKey, FakeTcpAppearanceOsTemplate.Windows, bootstrapToken: ticket.Ticket!.Token);
+        FastTcpAppearanceServerOptions appearanceServer = FastTcpAppearancePublicProfile.CreateServerOptions(
+            ServerV4, admissionKey, coverBackend, FastTcpAppearanceOsTemplate.Windows, bootstrapTokens: authority);
+        FastTcpAppearanceClientOptions appearanceClient = FastTcpAppearancePublicProfile.CreateClientOptions(
+            ClientV4, ServerV4, admissionKey, FastTcpAppearanceOsTemplate.Windows, bootstrapToken: ticket.Ticket!.Token);
         ProtocolConfig BuildProtocol(int symbolBytes) => new()
         {
             K = 16, SymbolBytes = symbolBytes, MtuBytes = 1500, AdaptiveMaxBaseParityRows = 8,
@@ -163,8 +163,8 @@ public sealed class FastTcpRawPacketTests
         List<FastTcpPacket> clientAppearance = [];
         foreach (FastTcpRawPacket raw in observedClientOutbound.SentSnapshot)
         {
-            if (FakeTcpAppearanceCodec.TryParse(raw.Data, out FastTcpPacket packet, out _)
-                && FakeTcpAppearanceCodec.IsAppearanceData(packet))
+            if (FastTcpAppearanceCodec.TryParse(raw.Data, out FastTcpPacket packet, out _)
+                && FastTcpAppearanceCodec.IsAppearanceData(packet))
                 clientAppearance.Add(packet);
         }
         Assert.NotEmpty(clientAppearance);
@@ -187,13 +187,13 @@ public sealed class FastTcpRawPacketTests
         using IssuedBearerToken issued = await tokens.IssueAsync("fasttcp-raw-replay", TimeSpan.FromMinutes(10));
         string bearer = issued.RevealSecret();
         byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
-        var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
-        FakeTcpBootstrapTokenIssueResult ticket = authority.Issue(ClientV4, ServerV4.Port);
+        var authority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        FastTcpBootstrapTokenIssueResult ticket = authority.Issue(ClientV4, ServerV4.Port);
         var coverBackend = new HoldingCoverBackend();
-        FakeTcpAppearanceServerOptions appearanceServer = FakeTcpAppearancePublicProfile.CreateServerOptions(
-            ServerV4, admissionKey, coverBackend, FakeTcpAppearanceOsTemplate.Linux, bootstrapTokens: authority);
-        FakeTcpAppearanceClientOptions appearanceClient = FakeTcpAppearancePublicProfile.CreateClientOptions(
-            ClientV4, ServerV4, admissionKey, FakeTcpAppearanceOsTemplate.Linux, bootstrapToken: ticket.Ticket!.Token);
+        FastTcpAppearanceServerOptions appearanceServer = FastTcpAppearancePublicProfile.CreateServerOptions(
+            ServerV4, admissionKey, coverBackend, FastTcpAppearanceOsTemplate.Linux, bootstrapTokens: authority);
+        FastTcpAppearanceClientOptions appearanceClient = FastTcpAppearancePublicProfile.CreateClientOptions(
+            ClientV4, ServerV4, admissionKey, FastTcpAppearanceOsTemplate.Linux, bootstrapToken: ticket.Ticket!.Token);
         ProtocolConfig BuildProtocol(int symbolBytes) => new()
         {
             K = 16, SymbolBytes = symbolBytes, MtuBytes = 1500, AdaptiveMaxBaseParityRows = 8,
@@ -227,17 +227,17 @@ public sealed class FastTcpRawPacketTests
         byte[] hello = new byte[64];
         hello[0] = (byte)'T'; hello[1] = (byte)'S'; hello[2] = 3; hello[3] = 1;
         RandomNumberGenerator.Fill(hello.AsSpan(4));
-        FakeTcpAppearanceSessionTransport replayTransport = await carrier.ConnectAsync(0, cts.Token);
+        FastTcpAppearanceSessionTransport replayTransport = await carrier.ConnectAsync(0, cts.Token);
         await replayTransport.SendAsync(hello, cts.Token);
         DateTime deadline = DateTime.UtcNow.AddSeconds(5);
-        while ((listener.Appearance.CoverBackendConnections == 0 || coverBackend.SentBytes < FakeTcpBootstrapWire.FrameBytes || listener.Appearance.BootstrapTokenRejections == 0)
+        while ((listener.Appearance.CoverBackendConnections == 0 || coverBackend.SentBytes < FastTcpBootstrapWire.FrameBytes || listener.Appearance.BootstrapTokenRejections == 0)
             && DateTime.UtcNow < deadline) await Task.Delay(5);
         Assert.Equal(1, authority.RedeemedTokenCount);
         Assert.Equal(1, listener.Appearance.BootstrapTokensAccepted);
         Assert.True(listener.Appearance.BootstrapTokenRejections >= 1);
         Assert.True(listener.Appearance.CoverBackendConnections >= 1);
         Assert.True(coverBackend.ConnectCount >= 1);
-        Assert.True(coverBackend.SentBytes >= FakeTcpBootstrapWire.FrameBytes + hello.Length);
+        Assert.True(coverBackend.SentBytes >= FastTcpBootstrapWire.FrameBytes + hello.Length);
         Assert.Equal(1, listener.Appearance.AcceptedSessions);
         Assert.Equal(0, listener.Appearance.CoverResponses);
         await replayTransport.DisposeAsync();
@@ -247,9 +247,9 @@ public sealed class FastTcpRawPacketTests
     [Fact]
     public async Task NativeProviderAdapter_PreservesMetadataAndForwardsBatches()
     {
-        byte[] first = FakeTcpAppearanceCodec.BuildPacket(new IPEndPoint(ClientV4, 40200), ServerV4, 1, 0,
+        byte[] first = FastTcpAppearanceCodec.BuildPacket(new IPEndPoint(ClientV4, 40200), ServerV4, 1, 0,
             FastTcpFlags.Ack, default, 64240);
-        byte[] second = FakeTcpAppearanceCodec.BuildPacket(new IPEndPoint(ClientV4, 40201), ServerV4, 2, 0,
+        byte[] second = FastTcpAppearanceCodec.BuildPacket(new IPEndPoint(ClientV4, 40201), ServerV4, 2, 0,
             FastTcpFlags.Ack, default, 64240);
         var nativeMetadata = new NativePacketMetadata
         {

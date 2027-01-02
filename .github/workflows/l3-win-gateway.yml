@@ -1,13 +1,10 @@
 name: Windows L3 gateway real gates
 
-# Scoped validation for the Windows L3 server gateway backend (branch v1/agent/l3-win-gateway).
+# Scoped validation for the Windows L3 server gateway backend.
 # windows-latest runs elevated, so these tests create real Wintun/WFP/WinNAT/forwarding/route state,
 # verify kernel readback, and roll everything back. Gated tests do nothing unless the gate variable is 1.
 
 on:
-  push:
-    branches:
-      - v1/agent/l3-win-gateway
   workflow_dispatch:
 
 permissions:

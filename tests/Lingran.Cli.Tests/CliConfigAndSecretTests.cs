@@ -70,7 +70,7 @@ public sealed class CliConfigAndSecretTests
         using var directory = new CliTempDirectory();
         using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, null);
         string path = directory.WriteConfig(CliTestConfig.SingleNode());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
@@ -82,21 +82,21 @@ public sealed class CliConfigAndSecretTests
         Assert.DoesNotContain(CliTestConfig.EnvironmentNameA, result.AllOutput);
     }
 
-    [ThinQuicFact]
-    public async Task Check_secrets_resolves_environment_and_validates_real_thin_quic_composition()
+    [Fact]
+    public async Task Check_secrets_resolves_environment_and_validates_streamcore_composition()
     {
         using var directory = new CliTempDirectory();
         string token = ClientHostTestData.CreateSyntheticToken();
         using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         string path = directory.WriteConfig(CliTestConfig.SingleNode());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("check-config: accepted", result.StandardOutput);
-        Assert.Contains("carrier: QUIC-STREAM/1", result.StandardOutput);
+        Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)", result.StandardOutput);
         Assert.Contains("secrets: resolved", result.StandardOutput);
         Assert.Contains("composition: accepted", result.StandardOutput);
         Assert.DoesNotContain(token, result.AllOutput);
@@ -111,7 +111,7 @@ public sealed class CliConfigAndSecretTests
         string invalidToken = new('q', 42);
         using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, invalidToken);
         string path = directory.WriteConfig(CliTestConfig.SingleNode());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
@@ -123,7 +123,7 @@ public sealed class CliConfigAndSecretTests
         Assert.DoesNotContain(invalidToken, result.AllOutput);
     }
 
-    [ThinQuicFact]
+    [Fact]
     public async Task Check_config_with_two_nodes_resolves_both_and_reports_a_nonfirst_default_pool()
     {
         using var directory = new CliTempDirectory();
@@ -133,7 +133,7 @@ public sealed class CliConfigAndSecretTests
         JsonObject document = CliTestConfig.TwoNodes();
         document["policy"]!["defaultPool"] = "secondary";
         string path = directory.WriteConfig(document);
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
@@ -144,12 +144,12 @@ public sealed class CliConfigAndSecretTests
         Assert.Contains("default-pool: secondary", result.StandardOutput);
         Assert.Contains("secrets: resolved", result.StandardOutput);
         Assert.Contains("composition: accepted", result.StandardOutput);
-        Assert.Contains("carrier: QUIC-STREAM/1", result.StandardOutput);
+        Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)", result.StandardOutput);
         Assert.DoesNotContain(token, result.AllOutput);
         Assert.DoesNotContain("error:", result.StandardError);
     }
 
-    [ThinQuicFact]
+    [Fact]
     public async Task Check_secrets_accepts_an_owner_only_file_secret_and_trims_line_endings()
     {
         using var directory = new CliTempDirectory();
@@ -157,7 +157,7 @@ public sealed class CliConfigAndSecretTests
         directory.WriteText("edge-a.token", token + "\r\n");
         JsonObject document = WithFileCredential("edge-a.token");
         string path = directory.WriteConfig(document);
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--secret-file-root", directory.Root, "--check-secrets", "--trust-root", trustRoot]);
@@ -173,7 +173,7 @@ public sealed class CliConfigAndSecretTests
     {
         using var directory = new CliTempDirectory();
         string path = directory.WriteConfig(WithFileCredential("edge-a.token"));
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult withoutRoot = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
@@ -192,7 +192,7 @@ public sealed class CliConfigAndSecretTests
     {
         using var directory = new CliTempDirectory();
         string token = ClientHostTestData.CreateSyntheticToken();
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         string missingPath = directory.WriteConfig(WithFileCredential("missing.token"));
         CliHarnessResult missing = await CliHarness.RunAsync(
@@ -329,7 +329,7 @@ public sealed class CliConfigAndSecretTests
         int port = ClientHostTestData.ReserveLoopbackPort();
         using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, null);
         string path = directory.WriteConfig(CliTestConfig.SingleNode(port: port));
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         CliHarnessResult result = await CliHarness.RunAsync(["run", "--config", path, "--trust-root", trustRoot], timeout.Token);

@@ -197,7 +197,7 @@ public static class FastTcpPacketCodec
                 return false;
             }
 
-            // Fragmented IPv4 datagrams are not reassembled by this prototype.
+            // Fragmented IPv4 datagrams are not reassembled.
             if ((BinaryPrimitives.ReadUInt16BigEndian(data.Slice(6, 2)) & 0x3FFF) != 0)
             {
                 error = FastTcpParseError.BadHeader;

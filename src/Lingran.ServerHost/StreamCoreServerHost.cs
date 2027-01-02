@@ -173,12 +173,11 @@ internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
 }
 
 /// <summary>
-/// Explicit opt-in host composition of the real <see cref="ServerHostType"/> with a shared-UDP StreamCoreV1 TCP-exit
-/// listener (ALPN <c>ts1-streamcore/1</c>, TLS 1.3 with TS1Q admission inside TLS). The listener is separate from
-/// the cover HTTPS endpoint: it has no HTTP/3 cover, no mux, no UDP exit, DATAGRAM, QUIC-FEC/1 or QUIC-UDP-FEC/1,
-/// and starts only when this wrapper is constructed. Each admitted StreamCore session maps to exactly one proxied
-/// TCP flow using the existing TcpExit protocol, bearer authentication, destination allow-list and TCP connector.
-/// The default is off: nothing in the ordinary server host starts this listener.
+/// Host composition of <see cref="ServerHostType"/> with a shared-UDP StreamCoreV1 TCP-exit listener
+/// (ALPN <c>ts1-streamcore/1</c>, TLS 1.3 with TS1Q admission inside TLS). The listener is separate
+/// from the cover HTTPS endpoint and starts only when this wrapper is constructed. Each admitted
+/// StreamCore session maps to one proxied TCP flow using the existing TcpExit protocol, bearer
+/// authentication, destination allow-list and TCP connector.
 /// </summary>
 public sealed class StreamCoreServerHost : IAsyncDisposable
 {
@@ -322,9 +321,9 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawStartFailed, "$.fastTcpRaw",
                         "The real Cover front door has no bound TCP port for raw FastTCP cover relay."));
                 }
-                FakeTcpAppearanceServerOptions appearanceOptions = FakeTcpAppearancePublicProfile.CreateServerOptions(
+                FastTcpAppearanceServerOptions appearanceOptions = FastTcpAppearancePublicProfile.CreateServerOptions(
                     rawEndPoint, rawOptions.AdmissionKey,
-                    new TcpFakeTcpCoverBackend(coverHost, coverPort),
+                    new TcpFastTcpCoverBackend(coverHost, coverPort),
                     osTemplate: rawOptions.OsTemplate,
                     mtuBytes: rawOptions.MtuBytes,
                     enableTcpTimestamps: rawOptions.EnableTcpTimestamps,

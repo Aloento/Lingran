@@ -566,7 +566,7 @@ public sealed class RuntimeVisibilityTests
             {
                 State = DesktopRuntimeState.Connected,
                 Revision = 3,
-                Carrier = new DesktopRuntimeCarrier { Name = "quic-stream", TlsVersion = "tls1.3" },
+                Carrier = new DesktopRuntimeCarrier { Name = "streamcore-v1", TlsVersion = "tls1.3" },
                 LocalProxy = new DesktopRuntimeLocalProxy { Address = "127.0.0.1", Port = 7890 },
             });
             Assert.True(shell.IsRuntimeConnected);

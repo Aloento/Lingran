@@ -50,7 +50,7 @@ public sealed record QuicStreamServerOptions
     {
         _ = requireCertificate;
         if (Profile != QuicStreamProfile.Http3Exit)
-            throw new ArgumentException("The QUIC-STREAM/1 MsQuic data plane has been removed. QuicStreamServerOptions only supports the explicit http3Exit cover/anti-detection profile; use StreamCoreServerHost or TlsTcpServerHost for product carriers.", nameof(Profile));
+            throw new ArgumentException("QuicStreamServerOptions only supports the http3Exit profile; use StreamCoreServerHost or TlsTcpServerHost for product carriers.", nameof(Profile));
         ArgumentNullException.ThrowIfNull(ListenEndPoint);
         if (Authenticator is null) throw new ArgumentException("A real BearerTokenService authenticator is required.", nameof(Authenticator));
         if (Authorizer is null) throw new ArgumentException("A TCP exit authorizer is required.", nameof(Authorizer));

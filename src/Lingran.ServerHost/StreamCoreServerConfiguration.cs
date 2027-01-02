@@ -40,10 +40,9 @@ internal sealed record StreamCoreConfiguredSettings(
 }
 
 /// <summary>
-/// Maps the explicit server quicStream profile streamCoreV1 to the shared UDP StreamCore listener. The
-/// token store must already exist and be readable; bearer admission, destination allow-list and TCP
-/// exit connector are the existing unchanged services. QUIC-only opt-ins (UDP exit, DATAGRAM, QUIC-FEC/1,
-/// QUIC-UDP-FEC/1, HTTP/3 cover, u2 look, TLS 1.2) are rejected fail-closed. Diagnostics are value-free.
+/// Maps the server quicStream profile streamCoreV1 to the shared UDP StreamCore listener. The token
+/// store must exist and be readable; bearer admission, destination allow-list and TCP exit connector
+/// are the existing services. Unsupported options are rejected fail-closed; diagnostics are value-free.
 /// </summary>
 internal static class StreamCoreServerConfiguration
 {
@@ -163,7 +162,7 @@ internal static class StreamCoreServerConfiguration
                 return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.rateControl",
                     "The StreamCoreV1 fixed rate requires rate-control mode brutal.");
             }
-            // Diagnostic env overrides for local/A1 single-variable sweeps; unset reproduces product defaults.
+                // Diagnostic environment overrides; unset reproduces product defaults.
             string? diagSymbolRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_SYMBOL");
             int? diagSymbol = int.TryParse(diagSymbolRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSymbol) ? parsedSymbol : null;
             string? diagFactorRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_FLOW_FACTOR");

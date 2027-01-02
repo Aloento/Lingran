@@ -16,7 +16,7 @@ using Lingran.SplitTun.Routing;
 
 namespace Lingran.ServerHost.Tests;
 
-[Collection(ThinQuicServerHostNativeCollection.Name)]
+[Collection(NativeServerHostCollection.Name)]
 public sealed class ServerHostL3Tests
 {
     private static JsonObject WithL3(JsonObject document, string tokenStore, string stateDirectory, int port = 4433)
@@ -439,7 +439,7 @@ public sealed class ServerHostL3Tests
         Check(await L3ServerConfiguration.CreateAsync(windows, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task L3_server_host_composes_injected_macos_gateway_factory_over_real_msquic()
     {
         using var workspace = new TestDirectory();
@@ -482,7 +482,7 @@ public sealed class ServerHostL3Tests
         Assert.True(source.Disposed);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task L3_windows_gateway_fault_stops_quic_l3_server_until_host_dispose()
     {
         using var workspace = new TestDirectory();
@@ -526,7 +526,7 @@ public sealed class ServerHostL3Tests
         Assert.True(source.Disposed);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task L3_server_host_and_client_host_compose_over_real_msquic_loopback_from_real_offers()
     {
         using var workspace = new TestDirectory();
@@ -633,7 +633,7 @@ public sealed class ServerHostL3Tests
     Assert.True(source.Disposed);
 }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task L3_client_host_production_start_exposes_retained_host_after_double_rollback_failure()
     {
         using var workspace = new TestDirectory();
@@ -748,7 +748,7 @@ public sealed class ServerHostL3Tests
         Assert.Equal(1, wrongPolicy.DisposeCount);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task L3_server_host_rejects_factory_backend_with_mismatched_lease_before_gateway_start()
     {
         using var workspace = new TestDirectory();

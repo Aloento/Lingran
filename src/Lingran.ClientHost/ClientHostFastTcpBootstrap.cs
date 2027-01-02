@@ -7,7 +7,7 @@ namespace Lingran.ClientHost;
 /// <summary>
 /// Client-side FastTCP bootstrap configuration. The bearer credential is used only for the HTTPS request to the
 /// cover front door; the returned short-lived bootstrap token is placed in the first appearance payload by
-/// <see cref="FakeTcpAppearanceClientOptions.BootstrapToken"/>. Raw carrier implementations receive the fully
+/// <see cref="FastTcpAppearanceClientOptions.BootstrapToken"/>. Raw carrier implementations receive the fully
 /// populated appearance options through <see cref="IClientHostFastTcpCarrier"/>.
 /// </summary>
 public sealed class ClientHostFastTcpBootstrapOptions
@@ -22,7 +22,7 @@ public sealed class ClientHostFastTcpBootstrapOptions
     public int TargetPort { get; init; }
 
     /// <summary>Absolute bootstrap route; defaults to /api/fasttcp/bootstrap.</summary>
-    public string BootstrapPath { get; init; } = FakeTcpBootstrapHttpClient.DefaultPath;
+    public string BootstrapPath { get; init; } = FastTcpBootstrapHttpClient.DefaultPath;
 
     /// <summary>Optional HTTP handler injection for tests or a custom TLS 1.3 transport. Null uses the built-in TLS 1.3-only handler.</summary>
     public HttpMessageHandler? HttpHandler { get; init; }
@@ -37,10 +37,10 @@ public sealed class ClientHostFastTcpBootstrapOptions
     public byte[] AdmissionKey { get; init; } = null!;
 
     /// <summary>Optional OS appearance template; null selects the current platform's template.</summary>
-    public FakeTcpAppearanceOsTemplate? OsTemplate { get; init; }
+    public FastTcpAppearanceOsTemplate? OsTemplate { get; init; }
 
     /// <summary>Path MTU used by the appearance carrier.</summary>
-    public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
+    public int MtuBytes { get; init; } = FastTcpTlsRecordLook.StandardMtuBytes;
 
     /// <summary>Offer TCP timestamps in SYN and later segments (reduces the IPv6 record-look budget to 1396).</summary>
     public bool EnableTcpTimestamps { get; init; }
@@ -69,7 +69,7 @@ public sealed class ClientHostFastTcpBootstrapOptions
 
 /// <summary>One acquired bootstrap lease and the exact appearance client options that carry its token.</summary>
 public sealed record ClientHostFastTcpBootstrapContext(
-    FakeTcpBootstrapLease Lease, FakeTcpAppearanceClientOptions AppearanceOptions)
+    FastTcpBootstrapLease Lease, FastTcpAppearanceClientOptions AppearanceOptions)
 {
     /// <summary>The bootstrap source options (cover URI, bearer credential, endpoints/key). Carriers can retain
     /// this to acquire a fresh one-time bootstrap token per raw TCP flow without re-supplying credentials.</summary>
@@ -79,7 +79,7 @@ public sealed record ClientHostFastTcpBootstrapContext(
 /// <summary>
 /// Raw-packet carrier extension point. Implementations (WinDivert/TUN adapters) receive the acquired appearance
 /// options before <see cref="IClientHostDirectTcpExit.StartAsync"/> runs and must use
-/// <see cref="FakeTcpAppearanceClientOptions.BootstrapToken"/> unchanged. ClientHost never opens a raw channel itself.
+/// <see cref="FastTcpAppearanceClientOptions.BootstrapToken"/> unchanged. ClientHost never opens a raw channel itself.
 /// </summary>
 public interface IClientHostFastTcpCarrier : IClientHostDirectTcpExit
 {
@@ -96,10 +96,10 @@ public static class ClientHostFastTcpBootstrap
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
-        using var client = new FakeTcpBootstrapHttpClient(options.CoverBaseUri, options.BearerToken, options.TargetPort,
+        using var client = new FastTcpBootstrapHttpClient(options.CoverBaseUri, options.BearerToken, options.TargetPort,
             options.HttpHandler, options.BootstrapPath);
-        FakeTcpBootstrapLease lease = await client.FetchAsync(cancellationToken).ConfigureAwait(false);
-        FakeTcpAppearanceClientOptions appearance = FakeTcpAppearancePublicProfile.CreateClientOptions(
+        FastTcpBootstrapLease lease = await client.FetchAsync(cancellationToken).ConfigureAwait(false);
+        FastTcpAppearanceClientOptions appearance = FastTcpAppearancePublicProfile.CreateClientOptions(
             options.LocalAddress, options.ServerEndPoint, options.AdmissionKey, options.OsTemplate,
             options.MtuBytes, options.EnableTcpTimestamps, options.TimeProvider, lease.Token);
         return new ClientHostFastTcpBootstrapContext(lease, appearance) { BootstrapOptions = options };

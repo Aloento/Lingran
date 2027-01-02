@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -16,6 +17,43 @@ HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 SEPARATOR_CELL = re.compile(r"^:?-{3,}:?$")
 FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 OVER_ESCAPED_DRIVE = re.compile(r"[A-Za-z]:\\\\\\\\")
+
+EXPECTED_PAIRED_PAGES = frozenset({
+    "index.md", "quick-start.md", "install.md", "cli.md", "client.md", "server.md",
+    "protocols.md", "security.md", "troubleshooting.md", "l3-host.md", "windows-tun.md",
+    "android-client.md", "ios-client.md", "release-notes.md",
+})
+EXPECTED_LEGAL_DOCS = frozenset({
+    "THIRD-PARTY-NOTICES.md", "MsQuic-THIRD-PARTY-NOTICES.md", "MsQuic-Hosting-THIRD-PARTY-NOTICES.md",
+    "msquic-PROVENANCE.md", "native-PROVENANCE.md",
+})
+SKIP_DIRECTORIES = {".git", "tmp", "t2-opt", "node_modules", "bin", "obj", "artifacts", ".vs", ".idea", ".venv"}
+
+
+def expected_pages() -> frozenset[str] | None:
+    """Return the required user-documentation pairs; regression tests may relax this."""
+    return EXPECTED_PAIRED_PAGES
+
+
+def stray_markdown_files() -> list[str]:
+    """List tracked (or, outside Git, on-disk) Markdown files outside the allowed locations."""
+    if (ROOT / ".git").exists():
+        result = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.md"],
+                                capture_output=True, check=False)
+        if result.returncode == 0:
+            names = [name for name in result.stdout.decode("utf-8", errors="replace").split("\0") if name]
+            return sorted(name for name in names
+                          if name not in ("README.md", "README.zh-CN.md") and not name.startswith("docs/"))
+    stray: list[str] = []
+    for path in ROOT.rglob("*.md"):
+        relative = path.relative_to(ROOT)
+        if any(part in SKIP_DIRECTORIES for part in relative.parts[:-1]):
+            continue
+        name = relative.as_posix()
+        if name in ("README.md", "README.zh-CN.md") or name.startswith("docs/"):
+            continue
+        stray.append(name)
+    return sorted(stray)
 
 
 def markdown_files() -> list[Path]:
@@ -432,6 +470,12 @@ def main() -> int:
     failures: list[str] = []
     scans: dict[Path, dict] = {}
 
+    for required in ("README.md", "README.zh-CN.md"):
+        if not (ROOT / required).is_file():
+            failures.append(f"missing required documentation file: {required}")
+    for stray in stray_markdown_files():
+        failures.append(f"Markdown documentation is only allowed in docs/ and the root README pair: {stray}")
+
     def scan(path: Path) -> dict:
         key = path.resolve()
         if key not in scans:
@@ -474,6 +518,20 @@ def main() -> int:
     zh = {p.relative_to(zh_dir) for p in zh_dir.rglob("*.md")} if zh_dir.is_dir() else set()
     if en != zh:
         failures.append(f"documentation page sets differ: en-only={sorted(map(str, en - zh))} zh-only={sorted(map(str, zh - en))}")
+    required_pages = expected_pages()
+    if required_pages is not None:
+        for language, actual in (("docs/en", en), ("docs/zh-CN", zh)):
+            names = {path.as_posix() for path in actual}
+            missing = sorted(set(required_pages) - names)
+            unexpected = sorted(names - set(required_pages))
+            if missing:
+                failures.append(f"missing required {language} documentation pages: {missing}")
+            if unexpected:
+                failures.append(f"unexpected {language} documentation pages: {unexpected}")
+        legal_dir = ROOT / "docs" / "legal"
+        legal = {p.name for p in legal_dir.rglob("*.md")} if legal_dir.is_dir() else set()
+        if legal != set(EXPECTED_LEGAL_DOCS):
+            failures.append(f"unexpected docs/legal documents: missing={sorted(set(EXPECTED_LEGAL_DOCS) - legal)} extra={sorted(legal - set(EXPECTED_LEGAL_DOCS))}")
 
     def check_structure(label: str, en_path: Path, zh_path: Path) -> None:
         if not en_path.is_file() or not zh_path.is_file():

@@ -16,7 +16,7 @@ using Xunit.Sdk;
 namespace Lingran.L3.Hosts.Tests;
 
 /// <summary>
-/// Phase-2 Model R elevated gates (stage B): stateful TCP/UDP NAT44/NAT66 with port allocation, ICMP error / PTB
+/// Elevated gates: stateful TCP/UDP NAT44/NAT66 with port allocation, ICMP error / PTB
 /// translation with embedded headers, mandatory denies beating the allowlist, fragment / extension-header handling,
 /// kernel PMTU at WAN MTU 1280, flow idle expiry, lease cleanup and rollback. Real Wintun TUNs + WinDivert on an
 /// elevated windows-latest runner; peers are raw packets written into the WAN TUN so nothing leaves the runner.
@@ -1258,7 +1258,6 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
         }
     }
 }
-
 
 
 

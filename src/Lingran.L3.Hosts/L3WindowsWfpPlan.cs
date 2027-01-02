@@ -123,8 +123,8 @@ internal static class L3WindowsWfpPlan
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(localAddresses);
-        // In WinDivert phase-2 mode the allowlist is enforced in the kernel-bound callout data plane; the static WFP
-        // filters remain a deny-only backstop for when the engine dies, so the static-only policy gate is skipped.
+        // In WinDivert mode the allowlist is enforced in the kernel-bound callout data plane; static WFP filters
+        // remain a deny-only backstop for when the engine dies, so the static-only policy gate is skipped.
         if (!policyEnforcedByEngine) L3WindowsPolicyGate.EnsureEnforceable(options.Policy);
         if (tunInterfaceIndex == 0) throw new ArgumentOutOfRangeException(nameof(tunInterfaceIndex));
         if (egressInterfaceIndex == 0) throw new ArgumentOutOfRangeException(nameof(egressInterfaceIndex));

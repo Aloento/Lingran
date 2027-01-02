@@ -2,7 +2,7 @@ name: Build pinned MsQuic 2.6.5 (macOS)
 
 # Produces the two macOS MsQuic 2.6.5 OpenSSL dylibs from pinned source archives.
 # Run manually; the hashes of the uploaded artifacts are then pinned in
-# native/msquic/manifest.json and documented in native/msquic/PROVENANCE.md.
+# native/msquic/manifest.json and documented in docs/legal/msquic-PROVENANCE.md.
 # This workflow does not publish a release.
 
 on:

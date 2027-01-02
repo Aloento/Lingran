@@ -1,139 +1,157 @@
 # CLI reference
 
-**English** | [简体中文](../zh-CN/cli.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
+**English** | [简体中文](../zh-CN/cli.md) · [Documentation index](index.md)
 
-This page lists the command-line surfaces implemented by `lingran` (client) and `Lingran.ServerHost` (server). Flags come from the current parsers; configuration is described in [Client](client.md), [Server](server.md) and [Protocols and modes](protocols.md).
-
-## Conventions
-
-- Both CLIs reject unknown options and invalid values. JSON configuration files must be UTF-8 version-1 documents; paths that are required to be absolute remain absolute.
-- `<file>`, `<directory>` and `<name>` are placeholders. Quote paths containing spaces.
-- `lingran` exits `0` for success or clean shutdown, `1` for configuration/runtime failures and `2` for usage errors. ServerHost `token` rejects a relative `--store` with exit `2`. Failures print an `error: ...` line to stderr.
-- `--help` / `-h` prints usage. Missing required arguments or incompatible combinations fail before work starts.
+`lingran` is the client CLI; `Lingran.ServerHost` is the exit and cover server. Both are foreground hosts: they do not install, start or supervise an operating-system service unless you explicitly use the documented `service` command. All flags are strict: unknown options, duplicates, missing values and conflicting modes fail closed with a nonzero exit code. Run `lingran --help` or `Lingran.ServerHost --help` for the authoritative built-in text.
 
 ## Client commands
 
 ```text
-lingran help
-lingran check-config --config <file> [options]
-lingran simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
-lingran run --config <file> [options]
-lingran system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]
-lingran system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]
-lingran rule-sets-bootstrap --store <directory>
+lingran check-config --config <file> [--secret-file-root <dir>] [--check-secrets] [--trust-root <file>] [--dns-trust-root <file>] [--l3 --l3-state-dir <dir>] [--rule-set-store <dir>] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]]
+lingran simulate-policy --config <file> --facts <file> [--rule-set-store <dir>]
+lingran run --config <file> [--secret-file-root <dir>] [--trust-root <file>] [--dns-trust-root <file>] [--rule-set-store <dir>] [--streamcore-rate-control fate|brutal|bbr] [--streamcore-rate-mbps <n>] [--streamcore-udp-offload] [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]] [--tun-adapter <name> --tun-state-dir <dir> [--tun-create] [--tun-wintun-dll <file>]] [--l3 --l3-state-dir <dir>]
+lingran system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+lingran system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+lingran rule-sets-bootstrap --store <dir>
 lingran network-tuning status
 lingran network-tuning apply --consent [--persist]
 lingran network-tuning restore --consent
+lingran help
 ```
 
-| Command | Purpose |
-| :--- | :--- |
-| `help` | Print client usage. |
-| `check-config` | Parse and validate configuration and policy. With `--check-secrets` it resolves credentials and composes the real host without binding a proxy socket. |
-| `simulate-policy` | Evaluate strict synthetic flow facts against policy without network, DNS or secret access. |
-| `run` | Start the foreground loopback proxy, or an explicitly enabled TUN or L3 path. StreamCoreV1/T1 require `--trust-root`; L3 requires `--l3 --l3-state-dir`. |
-| `system-proxy-restore` / `system-proxy-recover` | Restore or recover an explicit/interrupted OS proxy transaction using the same consent identity. |
-| `rule-sets-bootstrap` | Initialize a local rule-set store offline from the embedded catalog. |
-| `network-tuning` | Linux-only status/apply/restore for TCP memory maxima with consent. |
+### check-config
+
+Parse and validate the JSON document, absolute paths and default route policy without opening sockets. `--check-secrets` additionally resolves credentials and validates host composition (certificate/key, listeners and carrier configuration); it requires `--trust-root`. Exit codes: `0` accepted, `1` runtime or policy failure, `2` usage error, `3` check-config rejection.
+
+### simulate-policy
+
+Offline what-if evaluation only: evaluates caller-supplied synthetic flow facts against the compiled policy and prints the decision with its ordered explanation. It assumes all exits are healthy, reads no secrets, opens no sockets or listeners, sends no DNS or feed request and never connects. `--facts` is a strict synthetic JSON document (RFC 6901 escape sequences supported):
+
+```json
+{ "version": 1, "flows": [{
+  "domain": "api.example.com",
+  "destinationAddress": "203.0.113.10",
+  "sourceAddress": "127.0.0.1",
+  "destinationPort": 443, "sourcePort": 52144, "transport": "tcp"
+}] }
+```
+
+Omitted flow fields stay unknown. The result is one of `block`, `reject` or `route` with the matching rule and pool. `ruleSet` matches are not expanded; compile a store first or supply explicit rules. For example `lingran simulate-policy --config client.json --facts facts.json`.
+
+### run
+
+Composes the configured client host, starts the loopback SOCKS5/HTTP CONNECT listener and waits for Ctrl+C. Default `streamCoreV1` uses StreamCoreV1 over UDP with same-port T1 fallback; `tlsTcpV1` selects T1 directly; `http3Exit` selects the HTTP/3 cover profile. `--trust-root` is required (1–64 PEM CERTIFICATE blocks) and replaces platform trust for all `quicStream` carriers. `--l3 --l3-state-dir <dir>` is a separate explicit mode and requires an `l3` section plus `--trust-root`.
+
+StreamCoreV1 options: `--streamcore-rate-control fate|brutal|bbr` (default `fate`), `--streamcore-rate-mbps <n>` (only with `brutal`, `0 < n <= 100000`), and `--streamcore-udp-offload` (Linux GSO/GRO, default off; unsupported kernels fall back to the managed path). Requesting `--streamcore-udp-offload` on non-Linux or for a non-StreamCoreV1 profile is rejected. `--tls12-compatibility` is a ServerHost option and is rejected for QUIC.
+
+### system-proxy-restore and system-proxy-recover
+
+`systemProxy.enabled` requires per-run `--system-proxy-consent <windows|linux-gnome|macos>` and `--system-proxy-app-data <existing absolute directory>` on every run of `check-config` and `run`. On macOS use `--system-proxy-service <name>` to select one `networksetup` service (one value; multiple values are rejected). These options are invalid when `systemProxy.enabled` is false, except for the two explicit journal commands. `system-proxy-restore` writes captured values back from the journal and returns; `system-proxy-recover` recovers the journal from an interrupted session. Normal exit restores values before releasing the listener; a failed restore retains the journal and exits nonzero. There is no crash auto-restore or watchdog.
+
+### rule-sets-bootstrap
+
+`rule-sets-bootstrap --store <new-empty-or-initialized-dir>` validates the embedded `v20261227` canonical rule sets offline, writes an app-owned update manifest and makes it the initial active bundle. It reads no config or secrets and makes no network request. Afterwards `--rule-set-store <dir>` on `check-config` validates the active bundle offline; `simulate-policy` loads it read-only; `run` also checks the configured public GitHub feed when due and compiles a successful update into the store for the next run (no hot reload).
+
+### network-tuning
+
+Linux-only and never automatic. `status` is read-only. `apply --consent` requires effective root, raises only the `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` maximums to at most 32 MiB, verifies both write-backs and journals the previous values. `apply --consent --persist` also installs `/etc/sysctl.d/90-lingran-tcp-autotune.conf`; without it the change is runtime-only. `restore --consent` requires root and restores the baseline plus removes the owned drop-in. It never writes `net.core.*`; set `net.core.rmem_max >= 32 MiB` yourself for high UDP throughput.
 
 ## Client options
 
-| Option | Used by | Meaning |
-| :--- | :--- | :--- |
-| `--config <file>` | `check-config`, `simulate-policy`, `run` | Explicit client JSON file; there is no implicit default path. |
-| `--facts <file>` | `simulate-policy` | Strict synthetic flow-facts JSON version 1, 1–256 flows. |
-| `--secret-file-root <dir>` | `check-config`, `run` | Owner-only root for `credential` references with `kind: "file"`. |
-| `--check-secrets` | `check-config` | Resolve credentials and validate real host composition; requires `--trust-root`. |
-| `--trust-root <file>` | `check-config --check-secrets`, `run` | PEM trust bundle with 1–64 `CERTIFICATE` blocks, at most 1 MiB, replacing platform trust for StreamCoreV1/T1/http3Exit. |
-| `--dns-trust-root <file>` | `check-config --check-secrets`, `run` | Separate PEM trust bundle for encrypted DoH/DoT upstreams. |
-| `--rule-set-store <dir>` | `check-config`, `simulate-policy`, `run` | Use the active bundle of an initialized local rule-set store instead of the embedded catalog. |
-| `--streamcore-rate-control <fate\|brutal\|bbr>` | `check-config --check-secrets`, `run` | Explicit StreamCoreV1 rate-control mode, default `fate`; rejected for non-StreamCore profiles. |
-| `--streamcore-rate-mbps <n>` | `check-config --check-secrets`, `run` | Fixed Brutal send rate, `0 < n <= 100000`; valid only with `brutal`. |
-| `--streamcore-udp-offload` | `check-config --check-secrets`, `run` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on owned StreamCoreV1 connected UDP sockets; default off; unsupported kernels fall back. Rejected for non-StreamCore profiles. |
-| `--store <dir>` | `rule-sets-bootstrap` | Destination for offline initialization. |
-| `--consent` / `--persist` | `network-tuning` | Required acknowledgement for host-global TCP memory changes; `--persist` installs a sysctl.d file. |
-| `-h`, `--help` | All client commands | Print usage. |
-
-### System proxy options
-
-| Option | Meaning |
+| Option | Notes |
 | :--- | :--- |
-| `--system-proxy-consent <windows\|linux-gnome\|macos>` | Explicit consent platform; valid only when `systemProxy.enabled` is true or for restore/recover commands. |
-| `--system-proxy-app-data <directory>` | Existing absolute directory for system-proxy transaction journals; required with consent. |
-| `--system-proxy-service <name>` | macOS `networksetup` service name; only with `macos` consent. |
-
-### Windows TUN options
-
-| Option | Meaning |
-| :--- | :--- |
-| `--tun-adapter <name>` | `run` only. Open an existing Wintun adapter, or the name to create with `--tun-create`; needs a `tun` section and `--tun-state-dir`. |
-| `--tun-state-dir <dir>` | Absolute non-reparse state directory for the exclusive TUN lock and route-transaction journal. |
-| `--tun-create` | Create the Wintun adapter with elevation; valid only with `--tun-adapter`. |
-| `--tun-wintun-dll <file>` | Absolute path to official `wintun.dll`; if omitted, only the DLL next to the executable is loaded. |
-
-### L3 options
-
-| Option | Meaning |
-| :--- | :--- |
-| `--l3` | Explicit opt-in to QUIC-L3/1 for a config with an `l3` section; requires `--l3-state-dir` and `--trust-root`; mutually exclusive with `--tun-*`, legacy `tun`, `systemProxy.enabled`, custom DNS and `--rule-set-store`. |
-| `--l3-state-dir <dir>` | Absolute non-reparse state directory for the exclusive L3 client TUN lock and route journal. |
-
-## StreamCoreV1 and T1 behavior
-
-`run` defaults to `quicStream.profile: streamCoreV1` with `tcpFallback: true` unless configuration says otherwise. `check-config` prints the selected carrier. StreamCoreV1 requires `--trust-root` (1–64 PEM anchors) for `run` and `check-config --check-secrets`; trust roots, HTTPS endpoints, strict server names and credentials are checked offline. The CLI says which profiles are supported and rejects removed LUC/1, QUIC-FEC/1, QUIC-UDP-FEC/1, LegacyV0 and thin-QUIC options; there are no `--quic-fec-*` or `--quic-udp-fec-*` overrides. `tlsTcpV1` selects T1 directly; `tcpFallback=false` disables fallback and `profile: http3Exit` selects the explicit cover. StreamCore rate-control flags apply only to `streamCoreV1` and are rejected by `tlsTcpV1`/`http3Exit`.
+| `--config <file>` | Required for `check-config`, `simulate-policy`, `run`. Strict version-1 JSON. |
+| `--facts <file>` | `simulate-policy` only. Strict synthetic flow-facts JSON. |
+| `--secret-file-root <dir>` | Owner-only directory containing file credential references (`kind: file`). |
+| `--check-secrets` | `check-config` only: resolve credentials and validate host composition; requires `--trust-root`. |
+| `--trust-root <file>` | PEM CERTIFICATE bundle (1–64 anchors) replacing platform trust for StreamCoreV1, T1/TLS-TCP and http3Exit; required by `run` and `check-config --check-secrets`. |
+| `--dns-trust-root <file>` | PEM CERTIFICATE bundle (1–64 anchors) for DoH/DoT DNS upstreams; required when custom DNS uses either encrypted upstream. |
+| `--rule-set-store <dir>` | Use the active bundle of an initialized local update store instead of embedded rule sets. Rejected with `tun` or `l3`. |
+| `--streamcore-rate-control <mode>` | `fate` (default), `brutal` or `bbr` for `streamCoreV1` flows. |
+| `--streamcore-rate-mbps <n>` | Fixed send rate for `brutal` only; `0 < n <= 100000`. |
+| `--streamcore-udp-offload` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on owned StreamCoreV1 UDP sockets. Default off. |
+| `--system-proxy-consent <os>` | `windows`, `linux-gnome` or `macos`; explicit per-run consent for managed OS proxy changes. |
+| `--system-proxy-app-data <dir>` | Existing absolute non-reparse directory for the system-proxy journal. |
+| `--system-proxy-service <name>` | macOS `networksetup` service name; valid only with `macos` consent. |
+| `--store <dir>` | `rule-sets-bootstrap` only: new empty directory or already initialized store. |
+| `--consent` | Required for `network-tuning apply` and `restore`; never implied by config or `run`. |
+| `--persist` | `network-tuning apply` only: install the owned `sysctl.d` drop-in for reboot persistence. |
+| `--tun-adapter <name>` | Windows TUN opt-in for `run`; requires a `tun` section and `--tun-state-dir`. Mutually exclusive with `--l3`. |
+| `--tun-state-dir <dir>` | Absolute, non-reparse directory for the exclusive TUN host lock and durable route journals. |
+| `--tun-create` | Create the Wintun adapter with the official Wintun driver; only valid with `--tun-adapter`. |
+| `--tun-wintun-dll <file>` | Absolute path to the official `wintun.dll`; without it only the DLL next to the executable is loaded. |
+| `--l3` | Explicit opt-in to the QUIC-L3/1 raw-IP TUN host for a config with an `l3` section. Requires `--l3-state-dir` and `--trust-root`; rejects `--tun-*`, `tun`, `systemProxy.enabled`, custom DNS and `--rule-set-store`. |
+| `--l3-state-dir <dir>` | Absolute, non-reparse state directory for the exclusive L3 TUN lock and route-transaction journal. |
+| `-h`, `--help` | Print help and exit 0. |
 
 ## ServerHost commands
 
 ```text
 Lingran.ServerHost serve --config <file> [options]
 Lingran.ServerHost check-config --config <file> [options]
-Lingran.ServerHost token <issue|list|revoke|rotate> --store <absolute-directory> [options]
-Lingran.ServerHost token issue --store <absolute-directory> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
-Lingran.ServerHost token list --store <absolute-directory>
-Lingran.ServerHost token revoke --store <absolute-directory> --id <guid>
-Lingran.ServerHost token rotate --store <absolute-directory> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token <issue|list|revoke|rotate> --store <dir> [options]
+Lingran.ServerHost service install|uninstall|status [options]
+Lingran.ServerHost service render|install|status|uninstall [options]   # macOS L3 LaunchDaemon helper
 ```
 
-| Command | Purpose |
-| :--- | :--- |
-| `check-config --config <file> [options]` | Validate strict schema, certificate material, token-store existence, cover settings and `quicStream` or `l3` profile rules without binding listeners. |
-| `serve --config <file> [options]` | Start cover listeners and the optional exit service in the foreground; stop with Ctrl+C. With default `streamCoreV1` + fallback, bind UDP StreamCoreV1 and TCP T1 on the same bind IP/numeric port. |
-| `token issue` | Create a bearer credential, print its descriptor and plaintext once, or write plaintext to a new protected file with `--output`. |
-| `token list` | List stored credential descriptors without plaintext. |
-| `token revoke --id <guid>` | Disable that credential. |
-| `token rotate --id <guid>` | Replace that credential's token with a new one. |
+`serve` validates the strict document and starts the cover/exit listeners; `check-config` validates without binding. `--config` and `--store` must be absolute where documented. Token management:
+
+```text
+Lingran.ServerHost token issue  --store <absolute-dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token list   --store <absolute-dir>
+Lingran.ServerHost token revoke --store <absolute-dir> --id <guid>
+Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
+```
+
+`issue` creates the store if needed and prints the descriptor and plaintext token once (or writes the token to a new protected file under `--output`). `list` prints descriptors only. `revoke` deletes a token by id. `rotate` atomically replaces the digest for the same id and token directory, so old tokens stop authenticating; authorization values expire after 1–90 days (default 30). Missing stores for list/revoke/rotate fail closed.
 
 ### ServerHost options
 
-| Option | Meaning |
+| Option | Notes |
 | :--- | :--- |
-| `--config <file>` | Explicit server JSON file, required by `check-config` and `serve`. |
-| `--allow-external-certificate-files` | Allow `manualPem`/`manualPfx` material from paths or secret references; required by both `check-config` and `serve`. |
-| `--secret-file-root <dir>` | Root for `SecretReference` with `kind: "file"`; not used for certificate/key path references. |
-| `--tls12-compatibility` | Enable TLS 1.2 for legacy/test use; rejected with `quicStream` or `l3` and not anti-detection eligible. |
-| `--ephemeral-ports-for-testing` | Bind public listeners to unused test ports; testing only. |
-| `--streamcore-rate-control <fate\|brutal\|bbr>` | Explicit StreamCoreV1 rate-control mode, default `fate`; rejected for other profiles. |
-| `--streamcore-rate-mbps <n>` | Brutal send rate in Mbps, `0 < n <= 100000`; only with `brutal`. |
-| `--streamcore-udp-offload` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on the shared StreamCoreV1 listener; default off, unsupported kernels fall back. |
-| `--help` / `-h` | Print server usage. |
+| `--config <file>` | Explicit ServerConfig JSON; required for `serve` and `check-config`. |
+| `--allow-external-certificate-files` | Allow manual PEM/PFX material from paths or secrets; required for `manualPem` and `manualPfx` on both commands. |
+| `--secret-file-root <dir>` | Root directory for `SecretReference` of `kind: file`. |
+| `--tls12-compatibility` | Enable TLS 1.2 for legacy/test use; rejected when the document contains `quicStream` or `l3`. |
+| `--ephemeral-ports-for-testing` | Bind public listeners to unused test ports (testing only). |
+| `--streamcore-rate-control <mode>` | `fate` (default), `brutal` or `bbr`; explicit StreamCoreV1 pacing/congestion strategy. |
+| `--streamcore-rate-mbps <n>` | Fixed send rate in Mbps for `brutal`; `0 < n <= 100000`. |
+| `--streamcore-udp-offload` | Opt in to Linux GSO/GRO on the shared StreamCoreV1 listener (default off). |
+| `--fasttcp-bootstrap-port <port>` | Optional explicit bootstrap target port; raw FastTCP auto-mounts it when omitted. |
+| `--fasttcp-bootstrap-key-env <name>` | Optional bootstrap HMAC key environment variable (base64/base64url/hex, at least 32 bytes). |
+| `--fasttcp-bootstrap-token-store <dir>` | Durable bearer-token directory shared with `token` (optional; explicit mode defaults to in-memory). |
+| `--fasttcp-raw-linux-tun <if>` | Opt in to the raw FastTCP listener on an existing Linux TUN interface (root or CAP_NET_ADMIN). |
+| `--fasttcp-raw-windivert-dir <path>` | Opt in to raw FastTCP via an operator-supplied WinDivert directory (Administrator). |
+| `--fasttcp-raw-windivert-filter <expr>` | Explicit WinDivert network-layer filter; required with `--fasttcp-raw-windivert-dir`. |
+| `--fasttcp-raw-key-env <name>` | Environment variable with the raw FastTCP admission key (base64/base64url/hex, at least 16 bytes). |
+| `--fasttcp-raw-port <port>` | Dedicated raw FastTCP listen port; distinct from `quicStream.port` and required for three-tier fallback. |
+| `--fasttcp-raw-protocol-profile <default\|lossy-wan>` | Raw FastTCP profile; `lossy-wan` selects BBR and lossy FEC tuning and must match the client. |
+| `--windows-service <name>`, `--windows-service-log <file>` | Windows launcher options before `serve`; run under the Service Control Manager and append stdout/stderr to the absolute file. |
 
-### Token commands
+Service management (see [Server configuration](server.md#service-management) and [macOS L3 helper](l3-host.md)):
 
-| Command | Required and optional arguments |
-| :--- | :--- |
-| `token issue` | `--store <absolute-dir> --label <label>`; optional `--lifetime-days 1-90` and `--output <absolute-new-file>`. |
-| `token list` | `--store <absolute-dir>`. |
-| `token revoke` | `--store <absolute-dir> --id <guid>`. |
-| `token rotate` | `--store <absolute-dir> --id <guid>`; optional `--lifetime-days 1-90` and `--output <absolute-new-file>`. |
+```text
+Lingran.ServerHost service install --config <file> [--name <name>] [--user <user>] [--group <group>] [--dry-run]        # Linux/macOS
+Lingran.ServerHost service install --config <file> [--name <name>] [--log <file>] [--no-start] [--dry-run]        # Windows
+Lingran.ServerHost service uninstall [--name <name>]
+Lingran.ServerHost service status [--name <name>]
+Lingran.ServerHost service render    --config <file> [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>] [--server-executable <file>]   # macOS L3
+```
 
-`--store` must be absolute; `issue` creates a missing store, while `list`, `revoke` and `rotate` require an existing one. The store keeps SHA-256 token digests in `bearer-tokens.json`, not plaintext. `--output` must be a new protected file; plaintext is shown once and cannot be recovered from the store. See [Server configuration](server.md).
+Default name is `lingran-server`; `--user`/`--group` are Linux/macOS only, `--log`/`--no-start` are Windows only. The macOS L3 LaunchDaemon helper defaults to label `com.lingran.l3-gateway` and is selected by omitting generic options like `--name` on macOS (include `--label` for preview/install selection). See [Server configuration](server.md) for fail-closed behavior and platform details.
 
-## Notes and failure behavior
+## Exit codes and output
 
-- **Profile exclusivity:** `quicStream` and `l3` are mutually exclusive on the server. On the client, `l3` conflicts with configured `tun`, `systemProxy.enabled`, non-system DNS, Fake-IP and `--rule-set-store`. Removed profile names and removed FEC/DATAGRAM/UDP-exit options fail validation before binding.
-- **TUN/L3 opt-in:** Plain `check-config` and `run` reject a `tun` section. `--l3` and `--l3-state-dir` must be supplied together with an `l3` section; `run` with L3 also needs `--trust-root`.
-- **System proxy and tuning:** System-proxy mutation requires explicit consent and app-data flags. `network-tuning apply`/`restore` require root and `--consent`; they never touch `net.core.*` and are never invoked by `run` or `check-config`.
-- **No release claim:** This reference describes the current tree. See [Status and limits](status.md) for verified evidence and unqualified areas.
+- `0`: success or help displayed. `1`: runtime, validation, authentication, listener or restore failure. `2`: usage or argument error. `3`: `check-config` rejection.
+- Diagnostics go to stderr as `error: <code> [<json-path>]: <message>` where a path applies; structured validation messages may be `error: <code>: <message>`.
+- Long-running `run`, `serve` and `network-tuning status` print status lines to stdout; do not parse human prose in scripts when a JSON output is available (`check-config` printed JSON summaries in tests use `LINGRAN_EMIT_JSON=1`).
+- No command makes an implicit external request except `run` checking the configured public rule-set feed when due. `simulate-policy`, `check-config` and `rule-sets-bootstrap` are offline.
+
+## Related
+
+- [Client configuration](client.md) and [Server configuration](server.md) for JSON fields.
+- [Protocols and modes](protocols.md) for carriers and profiles.
+- [Troubleshooting](troubleshooting.md) for common error codes.
 
 ---
 

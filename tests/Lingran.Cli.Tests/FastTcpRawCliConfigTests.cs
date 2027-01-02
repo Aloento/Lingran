@@ -49,7 +49,7 @@ public sealed class FastTcpRawCliConfigTests
         using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         using var keyEnv = new CliEnvironmentScope(RawKeyEnv, admissionKey);
         string path = directory.WriteConfig(Document());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
         Assert.Equal(0, result.ExitCode);
@@ -85,7 +85,7 @@ public sealed class FastTcpRawCliConfigTests
             raw["winDivertFilter"] = "tcp";
         }
         string path = directory.WriteConfig(document);
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
         Assert.Equal(1, result.ExitCode);
@@ -101,7 +101,7 @@ public sealed class FastTcpRawCliConfigTests
         using var directory = new CliTempDirectory();
         string token = ClientHostTestData.CreateSyntheticToken();
         using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         string path = directory.WriteConfig(Document());
         using (new CliEnvironmentScope(RawKeyEnv, null))
         {

@@ -39,7 +39,7 @@ internal static class V5ManifestJson
             writer.WriteNumber("manifestFormatVersion", 1);
             writer.WriteString("generatedAt", bundle.Pin.ManifestGeneratedAt);
             WriteBinding(writer, "license", "LICENSE", bundle.Pin.LicenseSha256, bundle.LicenseBytes.LongLength);
-            WriteBinding(writer, "notice", "NOTICE.md", bundle.Pin.NoticeSha256, bundle.NoticeBytes.LongLength);
+            WriteBinding(writer, "notice", "NOTICE.txt", bundle.Pin.NoticeSha256, bundle.NoticeBytes.LongLength);
             WriteBinding(writer, "releaseMetadata", bundle.Pin.ReleaseMetadataFileName, bundle.Pin.ReleaseMetadataSha256, bundle.Pin.ReleaseMetadataLength);
             writer.WriteEndObject();
 
@@ -47,7 +47,7 @@ internal static class V5ManifestJson
             writer.WriteString("copyrightNotice", "Copyright (c) 2026 AirLane");
             writer.WriteString("licensePath", "LICENSE");
             writer.WriteString("licenseSha256", bundle.Pin.LicenseSha256);
-            writer.WriteString("noticePath", "NOTICE.md");
+            writer.WriteString("noticePath", "NOTICE.txt");
             writer.WriteString("noticeSha256", bundle.Pin.NoticeSha256);
             writer.WriteEndObject();
 

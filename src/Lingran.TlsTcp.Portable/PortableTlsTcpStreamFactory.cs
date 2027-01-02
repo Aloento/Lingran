@@ -25,7 +25,7 @@ public sealed class PortableTlsTcpStreamFactory : ITlsTcpStreamFactory
     /// </summary>
     public static ITlsTcpStreamFactory CreateForCurrentPlatform()
     {
-        // Opt-in feasibility path for T1 v3: use the system OpenSSL 3 backend (optionally with Linux kTLS).
+        // Opt-in T1 path: use the system OpenSSL 3 backend (optionally with Linux kTLS).
         // The default remains the platform SslStream / portable TLS 1.3 selection below.
         string? requested = Environment.GetEnvironmentVariable("LINGRAN_T1_TLS_BACKEND")?.Trim();
         if (string.Equals(requested, "openssl", StringComparison.OrdinalIgnoreCase))

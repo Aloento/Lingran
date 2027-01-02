@@ -77,7 +77,7 @@ public sealed class RenoCongestionControl : IFastTcpCongestionControl
 
 /// <summary>
 /// RFC 8312/9438-inspired CUBIC congestion control with a Reno-friendly estimate.
-/// Simplified for the prototype: no HyStart++, no PRR and no pacing; epoch starts when recovery exits.
+/// Simplified congestion control: no HyStart++, PRR or pacing; epoch starts when recovery exits.
 /// </summary>
 public sealed class CubicCongestionControl : IFastTcpCongestionControl
 {

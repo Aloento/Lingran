@@ -23,7 +23,7 @@ namespace Lingran.Cli.Tests;
 /// gateway kernel backend and certificate material are injected test doubles; config parsing, admission, lease
 /// negotiation, TUN pump, host lifecycle and CLI orchestration are the production code.
 /// </summary>
-[Collection(ThinQuicCliNativeCollection.Name)]
+[Collection(NativeQuicCliCollection.Name)]
 public sealed class CliL3EndToEndTests
 {
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(30);
@@ -173,7 +173,7 @@ public sealed class CliL3EndToEndTests
         return count;
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task ServerHost_serve_and_client_run_compose_l3_and_keep_tun_until_explicit_stop_after_session_fault()
     {
         using var directory = new CliTempDirectory();
@@ -354,7 +354,7 @@ public sealed class CliL3EndToEndTests
         Assert.True(source.Disposed);
     }
 
-    [ThinQuicFact]
+    [NativeRuntimeFact]
     public async Task ServerHost_serve_and_client_cli_retry_retained_host_cleanup_after_start_rollback_failures()
     {
         using var directory = new CliTempDirectory();

@@ -5,11 +5,8 @@ using Lingran.MsQuic.Hosting;
 namespace Lingran.QuicStreams;
 
 /// <summary>
-/// Explicit options for the opt-in HTTP/3 cover/anti-detection exit profile. This is the only
-/// profile composed by <see cref="QuicStreamClientHostComposer"/>; it is not the product
-/// data-plane default and is never a speed candidate (the default is StreamCoreV1 with T1 fallback).
-/// Defaults keep the platform HTTP/3 stack's fixed transport parameters, TLS 1.3 only and no
-/// 0-RTT or datagrams.
+/// Options for the opt-in http3Exit profile composed by <see cref="QuicStreamClientHostComposer"/>.
+/// Defaults keep the platform HTTP/3 stack's transport parameters, TLS 1.3 only and no 0-RTT or datagrams.
 /// </summary>
 public sealed class QuicStreamClientOptions
 {
@@ -44,7 +41,7 @@ public sealed class QuicStreamClientOptions
     public void Validate()
     {
         if (Profile != QuicStreamProfile.Http3Exit)
-            throw new ArgumentException("The QUIC-STREAM/1 MsQuic data plane has been removed. QuicStreamClientOptions only supports the explicit http3Exit cover/anti-detection profile; use StreamCoreV1 or T1 for product carriers.", nameof(Profile));
+            throw new ArgumentException("QuicStreamClientOptions only supports the http3Exit profile; use StreamCoreV1 or T1/TLS-TCP for product carriers.", nameof(Profile));
         if (!Enum.IsDefined(LookProfile))
             throw new ArgumentOutOfRangeException(nameof(LookProfile), LookProfile, "LookProfile must be Default or U2Look.");
         if (TrustRoots is null || TrustRoots.Count == 0 || TrustRoots.Count > MaxTrustRoots || TrustRoots.Any(static root => root is null))

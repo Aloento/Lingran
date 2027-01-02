@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 namespace Lingran.L3.Hosts;
 
 /// <summary>
-/// Pinned supply facts for the phase-2 WinDivert data plane. Binaries are never vendored in this repository: the
+/// Pinned supply facts for the WinDivert data plane. Binaries are never vendored in this repository: the
 /// elevated CI workflow downloads the official v2.2.2 release, and the backend re-verifies the same hashes and the
 /// driver Authenticode signature (WinVerifyTrust) from the operator-supplied directory at preflight. Shipping remains
 /// subject to releaseApproved=false in WinDivertNativeSupply.json (LGPLv3 obligations and third-party driver trust

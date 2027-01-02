@@ -18,7 +18,7 @@ public sealed class FlowTests
         });
         await using AdapterHarness harness = await AdapterHarness.StartAsync(handler);
         DuplexStreamPair pair = DuplexStreamPair.Create();
-        FakeTcpClient client = new(pair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient client = new(pair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(client);
 
         TcpFlowContext context = await contextSource.Task.WithTimeout("the handler to be invoked");
@@ -57,7 +57,7 @@ public sealed class FlowTests
             ValueTask.FromResult<Stream>(new MemoryStream(Encoding.UTF8.GetBytes("response from a MemoryStream upstream"), writable: false)));
         await using AdapterHarness harness = await AdapterHarness.StartAsync(handler);
         DuplexStreamPair pair = DuplexStreamPair.Create();
-        FakeTcpClient client = new(pair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient client = new(pair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(client);
 
         await pair.B.CompleteWritingAsync();
@@ -87,7 +87,7 @@ public sealed class FlowTests
         DelegateHandler handler = new((_, _) =>
             ValueTask.FromResult<Stream>(new MemoryStream(response, writable: false)));
         await using AdapterHarness harness = await AdapterHarness.StartAsync(handler);
-        FakeTcpClient client = new(wrappedClient, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient client = new(wrappedClient, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(client);
 
         byte[] received = await TestIo.ReadToEndAsync(pair.B).WithTimeout("the response and EOF after the fallback close");
@@ -122,7 +122,7 @@ public sealed class FlowTests
             return ValueTask.FromResult<Stream>(upstreamPair.A);
         });
         await using AdapterHarness harness = await AdapterHarness.StartAsync(handler);
-        FakeTcpClient client = new(clientPair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient client = new(clientPair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(client);
         await handlerEntered.Task.WithTimeout("the handler to be entered");
 
@@ -166,7 +166,7 @@ public sealed class FlowTests
             return ValueTask.FromResult<Stream>(upstreamPair.A);
         });
         await using AdapterHarness harness = await AdapterHarness.StartAsync(handler);
-        FakeTcpClient client = new(clientPair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient client = new(clientPair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(client);
         await handlerEntered.Task.WithTimeout("the handler to be entered");
 
@@ -214,7 +214,7 @@ public sealed class FlowTests
         await using AdapterHarness harness = await AdapterHarness.StartAsync(
             handler,
             options: new VpnHoodTcpTerminatorOptions { RelayBufferSize = 1024 });
-        FakeTcpClient client = new(clientPair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient client = new(clientPair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(client);
         await handlerEntered.Task.WithTimeout("the handler to be entered");
 
@@ -257,7 +257,7 @@ public sealed class FlowTests
         });
         await using AdapterHarness harness = await AdapterHarness.StartAsync(handler);
         DuplexStreamPair firstPair = DuplexStreamPair.Create();
-        FakeTcpClient first = new(firstPair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient first = new(firstPair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(first);
 
         await first.Disposed.WithTimeout("the failed flow's client to be closed");
@@ -269,7 +269,7 @@ public sealed class FlowTests
         Assert.False(harness.Listener.Exited.IsCompleted);
 
         DuplexStreamPair secondPair = DuplexStreamPair.Create();
-        FakeTcpClient second = new(secondPair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient second = new(secondPair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(second);
         await secondPair.B.CompleteWritingAsync();
         byte[] secondResponse = await TestIo.ReadToEndAsync(secondPair.B)
@@ -299,7 +299,7 @@ public sealed class FlowTests
         DelegateHandler handler = new(static (_, _) => ValueTask.FromResult<Stream>(null!));
         await using AdapterHarness harness = await AdapterHarness.StartAsync(handler);
         DuplexStreamPair pair = DuplexStreamPair.Create();
-        FakeTcpClient client = new(pair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient client = new(pair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(client);
 
         await client.Disposed.WithTimeout("the null-returning handler's flow to be closed");
@@ -323,7 +323,7 @@ public sealed class FlowTests
         DelegateHandler handler = new(static (context, _) => ValueTask.FromResult(context.ClientStream));
         await using AdapterHarness harness = await AdapterHarness.StartAsync(handler);
         DuplexStreamPair pair = DuplexStreamPair.Create();
-        FakeTcpClient client = new(pair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient client = new(pair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(client);
 
         await client.Disposed.WithTimeout("the flow returning its own client stream to be closed");
@@ -362,7 +362,7 @@ public sealed class FlowTests
             handler,
             options: new VpnHoodTcpTerminatorOptions { HandlerTimeout = TimeSpan.FromMilliseconds(100) });
         DuplexStreamPair slowPair = DuplexStreamPair.Create();
-        FakeTcpClient slow = new(slowPair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient slow = new(slowPair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(slow);
 
         await slow.Disposed.WithTimeout("the slow handler's flow to be closed after its timeout");
@@ -375,7 +375,7 @@ public sealed class FlowTests
         Assert.False(harness.Listener.Exited.IsCompleted);
 
         DuplexStreamPair nextPair = DuplexStreamPair.Create();
-        FakeTcpClient next = new(nextPair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient next = new(nextPair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(next);
         await nextPair.B.CompleteWritingAsync();
         byte[] received = await TestIo.ReadToEndAsync(nextPair.B)
@@ -431,7 +431,7 @@ public sealed class FlowTests
             options: new VpnHoodTcpTerminatorOptions { MaxConcurrentConnections = 1 });
 
         DuplexStreamPair firstClientPair = DuplexStreamPair.Create();
-        FakeTcpClient first = new(firstClientPair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient first = new(firstClientPair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(first);
         Assert.Equal(1, await handlerCalls.Reader.ReadAsync().AsTask().WithTimeout("the first handler call"));
         Assert.True(upstreamStreams.TryDequeue(out DuplexStreamPair? firstUpstream));
@@ -440,7 +440,7 @@ public sealed class FlowTests
             "the first flow to occupy the only slot");
 
         DuplexStreamPair rejectedPair = DuplexStreamPair.Create();
-        FakeTcpClient rejected = new(rejectedPair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient rejected = new(rejectedPair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(rejected);
         await rejected.Disposed.WithTimeout("the excess client to be rejected and disposed");
 
@@ -468,7 +468,7 @@ public sealed class FlowTests
             "the first flow to release its slot");
 
         DuplexStreamPair nextClientPair = DuplexStreamPair.Create();
-        FakeTcpClient next = new(nextClientPair.A, TestEndpoints.Destination, TestEndpoints.Source);
+        TestTcpClient next = new(nextClientPair.A, TestEndpoints.Destination, TestEndpoints.Source);
         harness.Listener.Enqueue(next);
         Assert.Equal(2, await handlerCalls.Reader.ReadAsync().AsTask().WithTimeout("the handler call after a slot freed"));
         Assert.True(upstreamStreams.TryDequeue(out DuplexStreamPair? nextUpstream));

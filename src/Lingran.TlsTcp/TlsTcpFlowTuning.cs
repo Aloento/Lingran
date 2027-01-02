@@ -23,7 +23,7 @@ internal static class TlsTcpFlowTuning
     {
         ArgumentNullException.ThrowIfNull(environment);
         string? configured = environment(WindowUpdateThresholdVariable)?.Trim();
-        // Default-best calibration (A1 ce34a3a1): return flow credit every 256 KiB instead of window/4.
+        // Return flow credit every 256 KiB, capped by the flow window.
         int fallback = flowWindowBytes > 0 ? Math.Min(DefaultThresholdBytes, flowWindowBytes) : DefaultThresholdBytes;
         if (string.IsNullOrEmpty(configured)) return fallback;
         if (!int.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out int bytes)

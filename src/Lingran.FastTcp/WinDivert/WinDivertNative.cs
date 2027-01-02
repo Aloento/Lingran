@@ -272,7 +272,7 @@ public sealed class WinDivertHandle : IDisposable
 /// WinDivert network-layer channel used by <see cref="TransparentTcpFrontEnd"/>. A dedicated background thread keeps
 /// WinDivertRecv blocked; received packets enter an unbounded channel (and are NOT reinjected, so the kernel TCP stack
 /// never answers the intercepted flow). Engine replies are injected as outbound packets, preserving WinDivert's
-/// Loopback hint. Callers must scope the filter to the prototype's own target address/port.
+/// Loopback hint. Callers must scope the filter to the configured target address/port.
 /// </summary>
 public sealed class WinDivertDivertChannel : IPacketChannel
 {

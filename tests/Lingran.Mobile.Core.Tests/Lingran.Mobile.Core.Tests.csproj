@@ -11,5 +11,5 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Lingran.Mobile.Core/Lingran.Mobile.Core.csproj" />
   </ItemGroup>
-  <Import Project="..\..\eng\MsQuicNative.targets" />
+  <Import Project="..\..\native\msquic\MsQuicNative.targets" />
 </Project>

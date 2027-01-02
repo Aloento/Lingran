@@ -11,7 +11,7 @@ public sealed class RuntimeInspectionTests
     public void Refresh_assessment_requires_a_running_host_entry_and_verified_connected_exit()
     {
         var local = new DesktopRuntimeLocalProxy { Address = "127.0.0.1", Port = 7890 };
-        var carrier = new DesktopRuntimeCarrier { Name = "quic-stream", TlsVersion = "tls1.3" };
+        var carrier = new DesktopRuntimeCarrier { Name = "streamcore-v1", TlsVersion = "tls1.3" };
         var connected = new DesktopRuntimeExitSnapshot
         {
             NodeId = "edge-a",

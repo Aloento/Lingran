@@ -1,17 +1,12 @@
-name: Windows L3 WinDivert gateway phase-2 real gates
+name: Windows L3 WinDivert gateway real gates
 
-# Elevated windows-latest gates for the phase-2 Model R WinDivert data plane on branch
-# v1/agent/l3-win-gateway-phase2. The official WinDivert 2.2.2 release is downloaded at run time (never vendored),
-# its archive/child hashes and driver Authenticode signature are verified, and the gated integration test exercises
-# real Wintun TUNs, the WFP deny-only backstop at sublayer weight 32768, and WinDivert forward + inbound handles.
-# Stage A covers ICMP echo, host reinjection, engine-death fail-closed and rollback; Stage B covers stateful TCP/UDP
-# NAT44/NAT66 ports, translated ICMP error/PTB embedded headers, fragments/extension headers, kernel PMTU at MTU 1280,
-# mandatory deny precedence, idle expiry and lease cleanup.
+# Elevated windows-latest gates for the WinDivert data plane. The official WinDivert 2.2.2 release is downloaded
+# at run time (never vendored), its archive/child hashes and driver Authenticode signature are verified, and the
+# integration test exercises real Wintun TUNs, the WFP deny-only backstop at sublayer weight 32768, and WinDivert
+# forward + inbound handles: ICMP echo, host reinjection, engine-death fail-closed, rollback, stateful TCP/UDP
+# NAT44/NAT66, translated ICMP errors, fragments/extension headers, PMTU, deny precedence, idle expiry and lease cleanup.
 
 on:
-  push:
-    branches:
-      - v1/agent/l3-win-gateway-phase2
   workflow_dispatch:
 
 permissions:
@@ -29,7 +24,7 @@ env:
 
 jobs:
   windows-windivert-gateway:
-    name: WinDivert phase-2 Model R gateway gates (windows-latest, elevated)
+    name: WinDivert gateway gates (windows-latest, elevated)
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -85,7 +80,7 @@ jobs:
           if ($sig.Status -ne 'Valid') { throw "WinDivert64.sys signature is not Valid: $($sig.Status)" }
           Get-ChildItem $dir | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
 
-      - name: Real phase-2 WinDivert gateway gates (elevated runner)
+      - name: WinDivert gateway gates (elevated runner)
         shell: pwsh
         env:
           LINGRAN_L3_WINDOWS_WINDIVERT_TEST: "1"
@@ -119,9 +114,9 @@ jobs:
           foreach ($marker in $markers) {
             if ($evidence -notmatch [regex]::Escape($marker)) { Write-Error "Missing WinDivert gateway real-gate evidence marker: $marker"; exit 1 }
           }
-          Write-Host 'All required WinDivert phase-2 gateway evidence markers present.'
+          Write-Host 'All required WinDivert gateway markers present.'
 
-      - name: Upload phase-2 logs and evidence
+      - name: Upload gateway logs and evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:

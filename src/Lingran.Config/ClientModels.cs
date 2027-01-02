@@ -404,15 +404,11 @@ public sealed record ClientConfig
 
     public LanShareConfig LanShare { get; init; } = new();
 
-    /// <summary>
-    /// Optional QUIC-STREAM/1 tuning for the v1 client path. Null keeps the measured
-    /// defaults; QUIC-STREAM/1 is always selected by the shipped CLI.
-    /// </summary>
+    /// <summary>Optional carrier selection and tuning. Omitted selects StreamCoreV1 with T1/TLS-TCP fallback.</summary>
     public ClientQuicStreamConfig? QuicStream { get; init; }
 
     /// <summary>
-    /// Opt-in QUIC-L3/1 raw-IP client host configuration. Null keeps the existing QUIC-STREAM/1,
-    /// HTTP/3 and TCP-edge TUN paths unchanged.
+    /// Opt-in QUIC-L3/1 raw-IP client host configuration. Null keeps the ordinary carrier paths unchanged.
     /// </summary>
     public ClientL3Config? L3 { get; init; }
 

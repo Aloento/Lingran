@@ -22,8 +22,7 @@ internal struct OutgoingPacket
 /// </summary>
 internal sealed class StreamSender
 {
-    // Diagnostic override for local/A1 single-variable sweeps (removed once the winning quantum becomes the
-    // documented default): LINGRAN_STREAMCORE_DIAG_PACING_MS selects the pacer quantum in milliseconds.
+    // Diagnostic override: LINGRAN_STREAMCORE_DIAG_PACING_MS selects the pacer quantum in milliseconds.
     private static readonly double DiagnosticPacingQuantumMs = ParseDiagnosticPacingQuantumMs();
 
     private static double ParseDiagnosticPacingQuantumMs()
@@ -192,19 +191,16 @@ internal sealed class StreamSender
     public long FlowWindowBlockedCount => _flowWindowBlockedCount;
     public int CurrentBaseParityRows => _adaptiveBaseRows;
     public double AdaptiveLossEwma => _adaptiveLossEwma;
-    // On confirmed low-RTT high-loss paths keep the legacy repair pacing (watermark updates and the 0.75*SRTT
-    // retry interval); on other paths use the fixed edffa355 behavior. Minimum RTT is stable across congestion
-    // bursts and HasRtt prevents classifying a high-RTT path before its first RTT sample arrives.
+    // On confirmed low-RTT high-loss paths keep the repair pacing to watermark updates and the 0.75*SRTT retry
+    // interval; elsewhere use the fixed interval. Minimum RTT is stable across congestion bursts, and HasRtt
+    // avoids classifying a path before its first RTT sample arrives.
     private bool UseLegacyLowRttHighLossRepairPacing => _controller is FateRateController fate
         && fate.HasRtt && fate.MinRttUs > 0 && fate.MinRttUs < 80_000 && _adaptiveLossEwma >= _cfg.AdaptiveMidLossBelow;
 
-    // BBR's recovery path uses the shorter hybrid repair retry interval (high-RTT SRTT + one report interval + 5ms,
-    // low-RTT 0.75*SRTT) while keeping the fixed edffa355 watermark behavior. Fate keeps the cond2 rules above
-    // (legacy low-RTT high-loss pacing, full-RTT feedback timeout elsewhere); the two controllers must not share
-    // the same retry interval blindly. Require an observed BBR loss baseline >= 1%: pure zero-loss startup queue
-    // drops (raw 0%/120 reports a baseline of 0.36-0.57%) must keep the full-RTT interval, while 5%/120 random
-    // loss (~2%) and low30 high loss (>=4%) use the shorter BBR interval. This prevents reintroducing the hybrid
-    // HARQ amplification on 0%/120 without affecting Fate.
+    // BBR's recovery path uses the shorter hybrid repair retry interval (high-RTT SRTT + one report interval + 5 ms,
+    // low-RTT 0.75*SRTT) with fixed watermark behavior. Fate keeps the rules above. Require an observed loss
+    // baseline >= 1% so zero-loss startup queue drops keep the full-RTT interval while random loss uses the
+    // shorter interval.
     private const double BbrHybridRetryMinLossBaseline = 0.01;
     private bool BbrUsesShortHybridRepairRetry => _controller is BbrRateController bbr
         && bbr.HasLossBaseline && bbr.LossBaseline >= BbrHybridRetryMinLossBaseline;
@@ -760,9 +756,7 @@ internal sealed class StreamSender
                 if (deltaL >= _cfg.AdaptiveMinDeltaPackets)
                 {
                     // Keep the adaptive loss window anchored at its previous evaluated boundary until enough sequence
-                    // progress accumulated. Resetting it every report made deltaL the per-report packet count (about
-                    // 8 packets at 100 Mbps / 5 ms), so at steady cadence this branch never ran and parity stayed at
-                    // the initial 8 rows forever on A1 even with zero observed loss.
+                    // progress accumulates; resetting every report can leave parity at its initial rows even with no loss.
                     long lost = deltaL - (recvPackets - _prevLossRecvPackets);
                     if (lost < 0) lost = 0;
                     if (lost > deltaL) lost = deltaL;

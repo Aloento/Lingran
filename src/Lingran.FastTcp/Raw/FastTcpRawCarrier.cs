@@ -12,12 +12,12 @@ namespace Lingran.FastTcp.Raw;
 /// </summary>
 public sealed class FastTcpRawCarrier : IAsyncDisposable
 {
-    private readonly FakeTcpAppearanceClient _client;
+    private readonly FastTcpAppearanceClient _client;
     private readonly FastTcpRawDevicePump _pump;
-    private readonly FakeTcpAppearanceClientOptions _options;
+    private readonly FastTcpAppearanceClientOptions _options;
     private int _disposed;
 
-    public FastTcpRawCarrier(IFastTcpPacketDevice device, FakeTcpAppearanceClientOptions options,
+    public FastTcpRawCarrier(IFastTcpPacketDevice device, FastTcpAppearanceClientOptions options,
         int receiveBatchSize = 32, int sendBatchSize = 32, int outboundCapacity = 4096)
     {
         ArgumentNullException.ThrowIfNull(device);
@@ -26,7 +26,7 @@ public sealed class FastTcpRawCarrier : IAsyncDisposable
         _pump = new FastTcpRawDevicePump(device, OnPacket, receiveBatchSize, sendBatchSize, outboundCapacity);
         try
         {
-            _client = new FakeTcpAppearanceClient(options, raw => _pump.Enqueue(raw));
+            _client = new FastTcpAppearanceClient(options, raw => _pump.Enqueue(raw));
             _pump.Start();
         }
         catch
@@ -36,8 +36,8 @@ public sealed class FastTcpRawCarrier : IAsyncDisposable
         }
     }
 
-    public FakeTcpAppearanceClient Client => _client;
-    public FakeTcpAppearanceClientOptions Options => _options;
+    public FastTcpAppearanceClient Client => _client;
+    public FastTcpAppearanceClientOptions Options => _options;
     public long PacketsReceived => _pump.PacketsReceived;
     public long PacketsSent => _pump.PacketsSent;
     public long BytesReceived => _pump.BytesReceived;
@@ -54,14 +54,14 @@ public sealed class FastTcpRawCarrier : IAsyncDisposable
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
     /// <summary>Opens one appearance transport (SYN/SYN-ACK and optional BootstrapToken frame) over the raw device.</summary>
-    public ValueTask<FakeTcpAppearanceSessionTransport> ConnectAsync(ushort localPort = 0, CancellationToken cancellationToken = default)
+    public ValueTask<FastTcpAppearanceSessionTransport> ConnectAsync(ushort localPort = 0, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
         return _client.ConnectAsync(localPort, cancellationToken);
     }
 
     /// <summary>Opens one appearance transport carrying an explicit per-flow bootstrap token (null sends none).</summary>
-    public ValueTask<FakeTcpAppearanceSessionTransport> ConnectWithBootstrapTokenAsync(
+    public ValueTask<FastTcpAppearanceSessionTransport> ConnectWithBootstrapTokenAsync(
         ushort localPort, string? bootstrapToken, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();

@@ -38,7 +38,7 @@ public sealed class FastTcpBootstrapFrontDoorHostTests
         var store = new InMemoryBearerTokenStore();
         using IssuedBearerToken issued = await new BearerTokenService(store).IssueAsync("bootstrap-test-device", TimeSpan.FromMinutes(5));
         string bearer = issued.RevealSecret();
-        var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        var authority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
         var options = new ServerHostOptions
         {
             AllowTls12Compatibility = true,
@@ -71,7 +71,7 @@ public sealed class FastTcpBootstrapFrontDoorHostTests
         var store = new InMemoryBearerTokenStore();
         using IssuedBearerToken issued = await new BearerTokenService(store).IssueAsync("bootstrap-test-device", TimeSpan.FromMinutes(5));
         string bearer = issued.RevealSecret();
-        var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        var authority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
         var options = new ServerHostOptions
         {
             UseEphemeralPortsForTesting = true,
@@ -116,9 +116,9 @@ public sealed class FastTcpBootstrapFrontDoorHostTests
             using JsonDocument document = JsonDocument.Parse(bootstrap.Body);
             string token = document.RootElement.GetProperty("token").GetString()!;
             Assert.Equal(18443, document.RootElement.GetProperty("targetPort").GetInt32());
-            Assert.True(FakeTcpBootstrapWire.IsValidEncodedToken(token));
-            Assert.Equal(FakeTcpBootstrapTokenRedeemStatus.Redeemed, authority.Redeem(token, IPAddress.Loopback, 18443));
-            Assert.Equal(FakeTcpBootstrapTokenRedeemStatus.Replayed, authority.Redeem(token, IPAddress.Loopback, 18443));
+            Assert.True(FastTcpBootstrapWire.IsValidEncodedToken(token));
+            Assert.Equal(FastTcpBootstrapTokenRedeemStatus.Redeemed, authority.Redeem(token, IPAddress.Loopback, 18443));
+            Assert.Equal(FastTcpBootstrapTokenRedeemStatus.Replayed, authority.Redeem(token, IPAddress.Loopback, 18443));
         }
         await host.StopAsync();
     }
@@ -140,7 +140,7 @@ public sealed class FastTcpBootstrapFrontDoorHostTests
         document["quicStream"]!["profile"] = "streamCoreV1";
         document["quicStream"]!["tcpFallback"] = false;
         ServerConfig config = HostConfigJson.Parse(document);
-        var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        var authority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
         // No FastTcpBootstrap option: the plan must mount the bootstrap front door automatically using the
         // quicStream bearer store and bind the issued token to quicStream.port.
         var options = new ServerHostOptions
@@ -200,8 +200,8 @@ public sealed class FastTcpBootstrapFrontDoorHostTests
             using JsonDocument response = JsonDocument.Parse(bootstrap.Body);
             string token = response.RootElement.GetProperty("token").GetString()!;
             Assert.Equal(rawPort, response.RootElement.GetProperty("targetPort").GetInt32());
-            Assert.Equal(FakeTcpBootstrapTokenRedeemStatus.Redeemed, authority.Redeem(token, IPAddress.Loopback, rawPort));
-            Assert.Equal(FakeTcpBootstrapTokenRedeemStatus.Replayed, authority.Redeem(token, IPAddress.Loopback, rawPort));
+            Assert.Equal(FastTcpBootstrapTokenRedeemStatus.Redeemed, authority.Redeem(token, IPAddress.Loopback, rawPort));
+            Assert.Equal(FastTcpBootstrapTokenRedeemStatus.Replayed, authority.Redeem(token, IPAddress.Loopback, rawPort));
         }
         await host.StopAsync();
     }

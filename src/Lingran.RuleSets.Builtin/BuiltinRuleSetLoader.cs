@@ -11,12 +11,12 @@ namespace Lingran.RuleSets.Builtin;
 /// </summary>
 internal static class BuiltinRuleSetLoader
 {
-    internal const string ReleaseId = "v20261227";
-    internal const string ManifestSha256 = "c8a6dea347b96fe02196e850d97b8e0d7670d613bbb6b9a2d86a370e63399061";
-    internal const string ResourcePrefix = "Lingran.RuleSets.Builtin.Content.v20261227.";
-    internal const string ManifestResourceName = ResourcePrefix + "manifest.json";
-    internal const string LicenseResourceName = ResourcePrefix + "LICENSE";
-    internal const string NoticeResourceName = ResourcePrefix + "NOTICE.md";
+   internal const string ReleaseId = "v20261227";
+   internal const string ManifestSha256 = "600d4839684af46d671d226766d070f01f6737b76866c3baa4c87999e3840794";
+   internal const string ResourcePrefix = "Lingran.RuleSets.Builtin.Content.v20261227.";
+   internal const string ManifestResourceName = ResourcePrefix + "manifest.json";
+   internal const string LicenseResourceName = ResourcePrefix + "LICENSE";
+    internal const string NoticeResourceName = ResourcePrefix + "NOTICE.txt";
     internal const string EncodingProfile = "lingran.rules-v5-canonical/1";
 
     internal static readonly string[] ExpectedSetIds =
@@ -349,7 +349,7 @@ internal static class BuiltinRuleSetLoader
         RequiredCount(sourceLicense.Bytes, "source.license.bytes", 1);
 
         ArtifactDocument sourceNotice = Required(source.Notice, "source.notice");
-        Require(sourceNotice.Path == "NOTICE.md", "source.notice.path", "unexpected notice resource path.");
+        Require(sourceNotice.Path == "NOTICE.txt", "source.notice.path", "unexpected notice resource path.");
         Require(IsSha256Hex(sourceNotice.Sha256), "source.notice.sha256", "expected a lower-case SHA-256.");
         RequiredCount(sourceNotice.Bytes, "source.notice.bytes", 1);
 

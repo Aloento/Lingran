@@ -18,11 +18,10 @@ using Lingran.Nodes;
 namespace Lingran.QuicStreams;
 
 /// <summary>
-/// HTTP/3 exit-profile client. It owns one pooled HTTP/3 connection to the public cover endpoint,
-/// performs an unauthenticated cover GET to establish and verify TLS/HTTP/3 (no bearer is sent
-/// before the server proves possession of a trusted certificate and negotiates h3), and opens one
-/// authenticated HTTP/3 POST per TCP exit flow. Request body writes and response body reads are
-/// duplex streams; status bytes and half-close semantics match the frozen LegacyV0 profile.
+/// HTTP/3 exit client. It owns one pooled HTTP/3 connection to the public cover endpoint, verifies
+/// TLS/HTTP/3 with an unauthenticated GET before sending a bearer token, and opens one authenticated
+/// HTTP/3 POST per TCP exit flow. Request and response bodies are duplex streams with status bytes
+/// and half-close semantics.
 /// </summary>
 internal sealed class Http3ExitClient : IAsyncDisposable
 {

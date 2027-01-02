@@ -773,9 +773,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             ReceiveLoopSharedBatches(batchTransport);
             return;
         }
-        // Synchronous queued receive is deliberately NOT used on any product path: with it the full product stack
-        // dropped from ~83 to ~50 Mbps with ~2.1 s p95 on both A1 Linux and Windows, server CPU fell ~40% and the
-        // receive thread stalled in Monitor.Wait. Use ReceiveBlocking only for owned connected sockets, else ReceiveAsync.
+        // Synchronous queued receive is not used on product paths: it reduced throughput and stalled the receive
+        // thread in Monitor.Wait. Use ReceiveBlocking only for owned connected sockets, else ReceiveAsync.
         while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
         {
             int length;
@@ -847,8 +846,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     /// <summary>Shared-listener batch receive path: one synchronous wait drains up to 32 queued datagrams as pooled-buffer
     /// leases (no copy into _recvBuffer, no per-datagram async wait). Dispatch of the whole batch takes the session
     /// gate and timestamp once; each lease is released back to the carrier after dispatch. A single Monitor.Wait per
-    /// empty queue avoids the per-packet PulseAll/futex wakeup stall measured with the old synchronous single-packet
-    /// receive path (A1 Linux and Windows product A dropped ~83->50 Mbps with p95 ~2.1 s).</summary>
+    /// empty queue avoids the per-packet PulseAll/futex wakeup stall of synchronous single-packet receive.</summary>
     private void ReceiveLoopSharedBatches(IStreamCoreSyncBatchReceiveTransport transport)
     {
         while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)

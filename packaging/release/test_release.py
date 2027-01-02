@@ -191,14 +191,14 @@ class ConvergedCarrierPackagingTests(unittest.TestCase):
 
     def test_smoke_and_release_index_use_current_carrier_names(self) -> None:
         for relative in ("packaging/release/smoke.py", "packaging/release/release_index.py",
-                         "packaging/release/BUNDLE_README.md", "packaging/release/templates/server.example.json"):
+                         "packaging/release/bundle-readme.template", "packaging/release/templates/server.example.json"):
             text = (REPO_ROOT / relative).read_text(encoding="utf-8")
             self.assertNotIn("QUIC-STREAM/1", text, relative)
             for field in self.REMOVED_QUICSTREAM_FIELDS:
                 self.assertNotIn(field, text, f"{relative} still references removed field {field}")
         self.assertIn("StreamCoreV1", (REPO_ROOT / "packaging/release/smoke.py").read_text(encoding="utf-8"))
         self.assertIn("StreamCoreV1", (REPO_ROOT / "packaging/release/release_index.py").read_text(encoding="utf-8"))
-        self.assertIn("StreamCoreV1", (REPO_ROOT / "packaging/release/BUNDLE_README.md").read_text(encoding="utf-8"))
+        self.assertIn("StreamCoreV1", (REPO_ROOT / "packaging/release/bundle-readme.template").read_text(encoding="utf-8"))
 
     def test_streamcore_port_parser_reads_current_serverhost_lines(self) -> None:
         startup = ("serve: listening\n"
@@ -274,11 +274,11 @@ class ServicePackagingTests(unittest.TestCase):
         services = [item for item in inputs["bundleTools"] if item["target"].startswith("service/")]
         self.assertEqual([item["target"] for item in services], ["service/README.md"])
         readme = services[0]
-        self.assertEqual(readme["source"], "packaging/release/service/README.md")
+        self.assertEqual(readme["source"], "packaging/release/service/service-readme.template")
         self.assertNotIn("platforms", readme)
         self.assertFalse(readme.get("executable", False))
-        self.assertEqual(sorted(path.name for path in (PACKAGING_DIR / "service").iterdir()), ["README.md"])
-        text = (PACKAGING_DIR / "service" / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(sorted(path.name for path in (PACKAGING_DIR / "service").iterdir()), ["service-readme.template"])
+        text = (PACKAGING_DIR / "service" / "service-readme.template").read_text(encoding="utf-8")
         for needle in ("service install", "service uninstall", "service status", "systemctl", "launchctl",
                        "sc.exe", "C#", "fail-closed"):
             self.assertIn(needle, text)

@@ -4,10 +4,8 @@
     "projects": [
       "src/Lingran.Client.Net/Lingran.Client.Net.csproj",
       "src/Lingran.Dns/Lingran.Dns.csproj",
-      "src/Lingran.NetemBench/Lingran.NetemBench.csproj",
       "src/Lingran.TcpStack/Lingran.TcpStack.csproj",
       "src/Lingran.Tun.Primitives/Lingran.Tun.Primitives.csproj",
-      "src/Lingran.UdpIoBench/Lingran.UdpIoBench.csproj",
       "src/Lingran.Acme/Lingran.Acme.csproj",
       "src/Lingran.Auth/Lingran.Auth.csproj",
       "src/Lingran.Cover/Lingran.Cover.csproj",
@@ -74,7 +72,6 @@
       "src/Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj",
       "src/Lingran.MsQuic.Hosting/Lingran.MsQuic.Hosting.csproj",
       "src/Lingran.QuicLook/Lingran.QuicLook.csproj",
-      "src/Lingran.QuicLook.Probe/Lingran.QuicLook.Probe.csproj",
       "tests/Lingran.QuicLook.Tests/Lingran.QuicLook.Tests.csproj",
       "src/Lingran.QuicStreams/Lingran.QuicStreams.csproj",
       "tests/Lingran.QuicStreams.Tests/Lingran.QuicStreams.Tests.csproj",
@@ -90,9 +87,6 @@
       "src/Lingran.StreamCore.Carrier/Lingran.StreamCore.Carrier.csproj",
       "src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj",
       "src/Lingran.StreamCore.Client/Lingran.StreamCore.Client.csproj",
-      "tests/Lingran.StreamCore.Bench/Lingran.StreamCore.Bench.csproj",
-      "tests/Lingran.FairBench/Lingran.FairBench.csproj",
-      "tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj",
       "tests/Lingran.StreamCore.Blackbox.Tests/Lingran.StreamCore.Blackbox.Tests.csproj",
       "tests/Lingran.StreamCore.Carrier.Tests/Lingran.StreamCore.Carrier.Tests.csproj",
       "tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj",
@@ -104,7 +98,6 @@
       "tests/Lingran.TlsTcp.Tests/Lingran.TlsTcp.Tests.csproj",
       "src/Lingran.FastTcp/Lingran.FastTcp.csproj",
       "tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj",
-      "tests/Lingran.FastTcp.Experiment/Lingran.FastTcp.Experiment.csproj",
       "src/Lingran.TlsPortable/Lingran.TlsPortable.csproj",
       "tests/Lingran.TlsPortable.Tests/Lingran.TlsPortable.Tests.csproj"
     ]

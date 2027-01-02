@@ -1,0 +1,13 @@
+<Project>
+  <!-- Copies an app-local MsQuic library beside the test assembly when MsQuicNativeDll is set. Relative paths resolve from the repository root. -->
+  <PropertyGroup Condition="'$(MsQuicNativeDll)' != ''">
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <_MsQuicNativePath>$([System.IO.Path]::GetFullPath('$(MsQuicNativeDll)'))</_MsQuicNativePath>
+    <_MsQuicNativePath Condition="!$([System.IO.Path]::IsPathRooted('$(MsQuicNativeDll)'))">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../$(MsQuicNativeDll)'))</_MsQuicNativePath>
+  </PropertyGroup>
+  <Target Name="CopyMsQuicNativeRuntime" AfterTargets="Build" Condition="'$(MsQuicNativeDll)' != ''">
+    <Error Condition="!Exists('$(_MsQuicNativePath)')" Text="MsQuicNativeDll '$(_MsQuicNativePath)' does not exist. Stage it with scripts/ci/stage-msquic.py or pass an existing MsQuic 2.6.5 OpenSSL library (relative paths resolve from the repository root)." />
+    <Copy SourceFiles="$(_MsQuicNativePath)" DestinationFolder="$(OutDir)" OverwriteReadOnlyFiles="true" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

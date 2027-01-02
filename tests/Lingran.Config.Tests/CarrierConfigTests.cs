@@ -147,7 +147,7 @@ public sealed class CarrierConfigTests
     [InlineData("connectionFlowControlWindowBytes", "1048576")]
     [InlineData("congestionControl", "\"bbr\"")]
     [InlineData("bbrInflightGain", "1.5")]
-    public void Removed_thin_quic_and_fec_fields_are_unknown(string field, string value)
+    public void Removed_carrier_fields_are_unknown(string field, string value)
     {
         string serverSection = "\"quicStream\": { \"bind\": \"127.0.0.1\", \"port\": 4433, \"tokenStoreDirectory\": \"/var/lib/lingran/example-tokens\", \"allow\": [{ \"cidr\": \"127.0.0.1/32\", \"ports\": [443] }], \"" + field + "\": " + value + " }";
         var server = ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, serverSection));
@@ -243,4 +243,3 @@ public sealed class CarrierConfigTests
         Assert.Throws<ConfigValidationException>(() => ConfigCodec.Serialize(WithQuic(StreamCoreSection() with { TlsBackend = (QuicStreamTlsBackend)99 })));
     }
 }
-

@@ -13,7 +13,7 @@ public sealed class WinDivertSupplyException : Exception
 /// <summary>
 /// Pinned supply data for the official WinDivert 2.2.2 release (basil00/WinDivert, WinDivert-2.2.2-A.zip).
 /// Binaries are never committed or packaged by this repository; operators supply the official x64 directory, and the
-/// prototype re-verifies both SHA-256 digests and the driver's Authenticode signature before loading the DLL.
+/// loader re-verifies both SHA-256 digests and the driver's Authenticode signature before loading the DLL.
 /// </summary>
 public static class WinDivertSupply
 {

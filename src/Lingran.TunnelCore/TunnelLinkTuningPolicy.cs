@@ -18,14 +18,10 @@ internal sealed record TunnelLinkTuningDecision(
 /// LINGRAN_T1_INITIAL_PROBE_MBPS value is supplied, the session is classified once from that initial probe:
 /// high bandwidth (&gt;= LINGRAN_T1_HB_THRESHOLD_MBPS, default 300 Mbps) uses LINGRAN_T1_HB_CARRIERS (2..6, default 4)
 /// carriers with a fixed 24 MiB effective send window, a 24 MiB flow receive window and at most 8 concurrent flows per
-/// endpoint (8 x 24 MiB = 192 MiB, within the 256 MiB receive-window budget); low bandwidth uses one carrier with the
-/// adaptive window and leaves configured windows/flow limits unchanged. The decision intentionally uses only the initial
-/// probe, never per-credit or reorder-time rate estimates, so a transient rate dip cannot flap carriers or window mode.
-/// A1 I closure evidence: N=4 + fixed 24 MiB + kTLS beat Xray on every seed at 1 Gbps/5% (median 2.19x), 500 Mbps/5%
-/// (1.71x) and 1 Gbps/1% (1.66x); low-bandwidth adaptive N=1 remains a known regression (100 Mbps/120 ms), so auto is
-/// opt-in and default off. Missing/invalid probe or auto disabled falls back to the existing manual env/default tuning.
-/// Explicit LINGRAN_T1_CARRIERS, EFFECTIVE_WINDOW_BYTES, ADAPTIVE_WINDOW=1 (or explicit ADAPTIVE_WINDOW=0 opt-out)
-/// always take precedence over this policy.
+/// endpoint; low bandwidth uses one carrier with the adaptive window and leaves configured windows/flow limits unchanged.
+/// The decision uses only the initial probe, so transient rate changes cannot flap carriers or window mode.
+/// Missing/invalid probe or auto disabled falls back to the manual env/default tuning. Explicit LINGRAN_T1_CARRIERS,
+/// EFFECTIVE_WINDOW_BYTES, ADAPTIVE_WINDOW=1 (or ADAPTIVE_WINDOW=0 opt-out) take precedence over this policy.
 /// </summary>
 internal static class TunnelLinkTuningPolicy
 {

@@ -1,7 +1,0 @@
-# C1 evaluation environment (pin exact versions in the approved run manifest with pip freeze)
-numpy>=2.0,<3
-scipy>=1.14,<2
-lightgbm>=4.5,<5
-cryptography>=43,<48
-# scikit-learn is used only for NON-GATE mechanics fallback when LightGBM is absent (e.g., local prep host)
-scikit-learn>=1.5,<2

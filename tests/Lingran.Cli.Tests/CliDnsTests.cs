@@ -32,8 +32,8 @@ public sealed class CliDnsTests
         ClientHostTestData.AssertLoopbackPortAvailable(port);
     }
 
-    [ThinQuicFact]
-    public async Task Check_secrets_composes_thin_quic_with_custom_dns_without_starting_a_listener_or_queries()
+    [Fact]
+    public async Task Check_secrets_composes_streamcore_with_custom_dns_without_starting_a_listener_or_queries()
     {
         await using var dnsServer = new LoopbackUdpDnsServer((_, _) => ValueTask.FromResult<DnsMessage?>(null));
         using var directory = new CliTempDirectory();
@@ -41,7 +41,7 @@ public sealed class CliDnsTests
         string token = ClientHostTestData.CreateSyntheticToken();
         using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         string path = directory.WriteConfig(CliTestConfig.WithLoopbackUdpDns(CliTestConfig.SingleNode(port: port), dnsServer.Port));
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult secrets = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
@@ -49,7 +49,7 @@ public sealed class CliDnsTests
         Assert.Equal(0, secrets.ExitCode);
         Assert.Equal("", secrets.StandardError);
         Assert.Contains("dns: custom in-process", secrets.StandardOutput);
-        Assert.Contains("carrier: QUIC-STREAM/1", secrets.StandardOutput);
+        Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)", secrets.StandardOutput);
         Assert.Contains("secrets: resolved", secrets.StandardOutput);
         Assert.Contains("composition: accepted", secrets.StandardOutput);
         Assert.DoesNotContain(token, secrets.AllOutput);

@@ -16,7 +16,7 @@ using Xunit.Sdk;
 namespace Lingran.L3.Hosts.Tests;
 
 /// <summary>
-/// Phase-2 Model R elevated gates (stage A): real Wintun TUNs, WFP deny-only backstop with lowered sublayer weight and
+/// Elevated gates: real Wintun TUNs, WFP deny-only backstop with lowered sublayer weight and
 /// WinDivert forward + inbound before-local handles. Does nothing unless LINGRAN_L3_WINDOWS_WINDIVERT_TEST=1 and the
 /// process is elevated. The WAN side is a second Wintun adapter configured as the gateway egress with on-link peers;
 /// replies are written into the WAN TUN as inbound traffic so nothing leaves the runner.

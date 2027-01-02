@@ -142,19 +142,6 @@ public sealed class MobileBrandIdentityTests
         Assert.Contains("Lingran.Mobile.iOS.Tunnel.appex", packaging);
     }
 
-    [Fact]
-    public void Mobile_brand_scope_contains_no_legacy_project_name()
-    {
-        const string LegacyBrand = "tsubasa";
-        foreach (string file in MobileBrandFiles())
-        {
-            string relative = Path.GetRelativePath(Root, file);
-            Assert.DoesNotContain(LegacyBrand, relative, StringComparison.OrdinalIgnoreCase);
-            string text = File.ReadAllText(file);
-            Assert.DoesNotContain(LegacyBrand, text, StringComparison.OrdinalIgnoreCase);
-        }
-    }
-
     private static void AssertProject(string directory, string name, string? applicationId, string? applicationTitle)
     {
         XDocument project = Xml($"src/{directory}/{directory}.csproj");
@@ -208,35 +195,4 @@ public sealed class MobileBrandIdentityTests
         throw new InvalidOperationException($"Plist key '{key}' was not found.");
     }
 
-    private static IEnumerable<string> MobileBrandFiles()
-    {
-        string[] directories =
-        [
-            "src/Lingran.Mobile.Core", "src/Lingran.Mobile.Android", "src/Lingran.Mobile.iOS",
-            "src/Lingran.Mobile.iOS.Core", "src/Lingran.Mobile.iOS.Tunnel",
-            "tests/Lingran.Mobile.Core.Tests", "tests/Lingran.Mobile.iOS.Tests",
-        ];
-        foreach (string directory in directories)
-        {
-            foreach (string file in Directory.EnumerateFiles(Path.Combine(Root, directory), "*", SearchOption.AllDirectories))
-            {
-                string relative = Path.GetRelativePath(Root, file);
-                string[] segments = relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
-                if (segments.Any(static segment => segment is "bin" or "obj")) continue;
-                if (Path.GetFileName(file) == "MobileBrandIdentityTests.cs") continue;
-                yield return file;
-            }
-        }
-        foreach (string file in new[]
-        {
-            "Lingran.Mobile.slnx",
-            "docs/en/android-client.md", "docs/en/ios-client.md",
-            "docs/zh-CN/android-client.md", "docs/zh-CN/ios-client.md",
-            "packaging/release/package_mobile.py", "packaging/release/test_release.py",
-            ".github/workflows/ci.yml",
-        })
-        {
-            yield return Path.Combine(Root, file.Replace('/', Path.DirectorySeparatorChar));
-        }
-    }
 }

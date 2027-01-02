@@ -305,7 +305,7 @@ public static class CertificateBundleValidator
             {
                 if (publicKey is null)
                 {
-                    throw new CertificateValidationException("The leaf certificate does not contain an ECDSA public key; this prototype issues P-256 ECDSA certificates.");
+                    throw new CertificateValidationException("The leaf certificate does not contain an ECDSA public key; only P-256 ECDSA certificates are supported.");
                 }
 
                 byte[] certSpki = publicKey.ExportSubjectPublicKeyInfo();

@@ -159,9 +159,8 @@ public readonly struct StreamCoreInboundDatagram
 /// must be released exactly once (buffer pool reuse), under the same FIFO, byte accounting and close semantics as
 /// ReceiveAsync. It throws ObjectDisposedException when closed (including while a caller is blocked), and an
 /// OperationCanceledException when the token is canceled before or during the wait. A single receiver may call it while
-/// other threads send or enqueue. NOTE: not enabled on any product path yet - the blocking Monitor.Wait receive path
-/// stalled the full product stack on A1 Linux and Windows (82.8 -> 49.6 Mbps, p95 ~2.1 s) and is only exercised by
-/// tests through DuplexSession.EnableSharedReceiveFastPathForTests.
+/// other threads send or enqueue. Not enabled on product paths; tests exercise it through
+/// DuplexSession.EnableSharedReceiveFastPathForTests.
 /// </summary>
 public interface IStreamCoreSyncBatchReceiveTransport
 {

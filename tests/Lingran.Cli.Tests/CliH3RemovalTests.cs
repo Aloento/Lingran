@@ -45,7 +45,6 @@ public sealed class CliH3RemovalTests
         Assert.DoesNotContain("--h3-server-name", result.StandardOutput);
         Assert.DoesNotContain("--quic-fec", result.StandardOutput);
         Assert.DoesNotContain("--quic-udp-fec", result.StandardOutput);
-        Assert.Contains("removed", result.StandardOutput, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

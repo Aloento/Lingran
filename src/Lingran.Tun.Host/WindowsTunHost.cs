@@ -18,8 +18,8 @@ namespace Lingran.Tun.Host;
 /// Foreground Windows TUN host slice: opens Wintun, recovers stale journals, discovers local addresses,
 /// builds the split-TUN protection plan, journal-applies adapter MTU/address/metric/routes, and serves
 /// IPv4 TCP through the real Client.Net TunPipeline and VpnHood TCP stack. Every accepted TCP flow calls
-/// the injected opener (the CLI passes ClientHost.DispatchTunTcpAsync), so policy, fresh health and the
-/// single QUIC-STREAM/1 exit decision are reused without a direct fallback. UDP and DNS are rejected.
+/// the injected opener (the CLI passes ClientHost.DispatchTunTcpAsync), so policy, fresh health and
+/// the single exit decision are reused without a direct fallback. UDP and DNS are rejected.
 /// Normal Stop/Run cancellation and startup failure roll routes back while the adapter is still open;
 /// rollback failure retains the journal and surfaces faulted state. This class does not implement a
 /// Windows service, driver install, DNS proxy, UDP transport, firewall/WFP rules or reconnect logic.

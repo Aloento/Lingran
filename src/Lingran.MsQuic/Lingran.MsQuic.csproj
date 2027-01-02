@@ -3,7 +3,7 @@
     <RootNamespace>Lingran.MsQuic</RootNamespace>
     <AssemblyName>Lingran.MsQuic</AssemblyName>
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
-    <Description>Native MsQuic connection statistics snapshot used by the QUIC-STREAM/1 host.</Description>
+    <Description>Native MsQuic connection statistics snapshot used by the HTTP/3 host.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />

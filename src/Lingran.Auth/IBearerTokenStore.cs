@@ -48,7 +48,7 @@ public interface IBearerTokenStore
     ValueTask<bool> TryRotateAsync(Guid tokenId, BearerTokenRecord replacement, DateTimeOffset rotatedAt, CancellationToken cancellationToken = default);
 }
 
-/// <summary>Process-local, thread-safe reference store. It is not durable and is intended for tests, prototypes and single-process hosts.</summary>
+    /// <summary>Process-local, thread-safe reference store. It is not durable and is intended for tests and single-process hosts.</summary>
 public sealed class InMemoryBearerTokenStore : IBearerTokenStore, IBearerTokenInvalidationSource
 {
     private readonly object _gate = new();

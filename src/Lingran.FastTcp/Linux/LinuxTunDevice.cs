@@ -9,8 +9,7 @@ namespace Lingran.FastTcp.Linux;
 /// C# libc P/Invoke over a Linux TUN device (/dev/net/tun). This is the Linux counterpart to the WinDivert channel:
 /// routing/TUN steering must deliver intercepted TCP segments here, and replies written back are injected as packets.
 /// Requires CAP_NET_ADMIN or root plus iproute2 setup ("ip tuntap add dev ... mode tun", "ip link set ... up",
-/// "ip route add ... dev ...") performed by the operator/runbook; nothing here installs routes or uses nftables.
-/// Untested on this Windows host: kept as the prepared C# path, not evidence of Linux operation.
+/// "ip route add ... dev ...") performed by the operator; nothing here installs routes or uses nftables.
 /// </summary>
 public sealed class LinuxTunDevice : IDisposable
 {

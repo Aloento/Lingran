@@ -76,7 +76,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
     private readonly FastTcpRawExitOptions _options;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly CancellationToken _lifetimeToken;
-    private FakeTcpAppearanceClientOptions? _appearance;
+    private FastTcpAppearanceClientOptions? _appearance;
     private ClientHostFastTcpBootstrapOptions? _bootstrapOptions;
     private string? _initialBootstrapToken;
     private readonly object _initialTokenGate = new();
@@ -168,7 +168,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
         StreamCoreTlsFailureKind securityKind = default;
         try
         {
-            FakeTcpAppearanceClientOptions appearance = _appearance;
+            FastTcpAppearanceClientOptions appearance = _appearance;
             string? bearer = _options.BearerToken;
             string? overrideToken = null;
             bool overrideBootstrapToken = false;
@@ -205,7 +205,7 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
             ProtocolConfig protocol = appearance.CreateSessionProtocolConfig(symbolBytes =>
                 CreateRawProtocol(symbolBytes, appearance.MtuBytes, _options.ProtocolProfile, _options.ProtocolConfigFactory));
             StreamCoreTlsSession? session = null;
-            FakeTcpAppearanceSessionTransport? transport = null;
+            FastTcpAppearanceSessionTransport? transport = null;
             try
             {
                 transport = overrideBootstrapToken

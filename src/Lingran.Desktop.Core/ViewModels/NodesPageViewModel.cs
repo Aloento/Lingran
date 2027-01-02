@@ -466,7 +466,14 @@ public sealed class NodesPageViewModel : PageViewModel
         _ => Text["nodes.runtime.health.unknown"],
     };
 
-    private static string FormatCarrier(string name) => name.Equals("quic-stream", StringComparison.OrdinalIgnoreCase) ? "QUIC-STREAM/1" : name;
+    private static string FormatCarrier(string name) => name switch
+    {
+        "streamcore-v1" => "StreamCoreV1",
+        "fasttcp-raw" => "FastTCP raw",
+        "tls-tcp-t1" => "T1/TLS-TCP",
+        "http3-exit" => "HTTP/3 exit (cover)",
+        _ => name,
+    };
 
     private static string FormatTls(string version) => version.Equals("tls1.3", StringComparison.OrdinalIgnoreCase) ? "TLS 1.3" : version;
 }

@@ -101,7 +101,7 @@ public sealed class SchemaTests
 
         Ts1FormatException yaml = Assert.Throws<Ts1FormatException>(() => Ts1ManifestCodec.Parse("proxies:\n  - name: synthetic\n    server: node.example.test"));
         Assert.Equal("invalid_json", yaml.Code);
-        Ts1FormatException uri = Assert.Throws<Ts1FormatException>(() => Ts1ManifestCodec.Parse("vless://synthetic@node.example.test:443#name"));
+        Ts1FormatException uri = Assert.Throws<Ts1FormatException>(() => Ts1ManifestCodec.Parse("foreign://synthetic@node.example.test:443#name"));
         Assert.Equal("invalid_json", uri.Code);
         Assert.DoesNotContain("synthetic", uri.ToString());
     }
@@ -320,7 +320,7 @@ public sealed class SchemaTests
     [Fact]
     public void Config_RejectsOtherFormatsAndUnknownVersion()
     {
-        const string foreign = "{\"format\":\"clash\",\"proxies\":[{\"name\":\"synthetic\"}]}";
+        const string foreign = "{\"format\":\"foreign\",\"proxies\":[{\"name\":\"synthetic\"}]}";
         Ts1FormatException foreignError = Assert.Throws<Ts1FormatException>(() => Ts1ConfigCodec.Parse(foreign));
         Assert.Equal("unknown_field", foreignError.Code);
         Assert.DoesNotContain("proxies", foreignError.Message);

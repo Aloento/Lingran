@@ -1,7 +1,7 @@
 namespace Lingran.L3.Hosts;
 
 /// <summary>
-/// Phase-2 production Windows gateway backend using the WinDivert data plane behind IL3GatewayBackend. Outbound
+/// Windows gateway backend using the WinDivert data plane behind IL3GatewayBackend. Outbound
 /// pool-sourced forwarded packets are captured at NETWORK_FORWARD; returns to the external egress address are captured
 /// at NETWORK inbound before local delivery and forward-injected toward the TUN; unmatched inbound traffic is
 /// re-injected unchanged for host services. No WinNAT instance is created. Static WFP deny filters are installed at

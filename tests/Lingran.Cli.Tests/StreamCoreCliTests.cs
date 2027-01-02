@@ -24,9 +24,9 @@ public sealed class StreamCoreCliTests
         Assert.Equal(string.Empty, result.StandardError);
         Assert.Contains("check-config: accepted", result.StandardOutput);
         Assert.Contains("carrier: StreamCoreV1", result.StandardOutput);
-        Assert.DoesNotContain("carrier: QUIC-STREAM/1", result.StandardOutput);
+        Assert.DoesNotContain("carrier: HTTP/3 exit", result.StandardOutput);
         Assert.DoesNotContain("quic-fec:", result.StandardOutput);
-        Assert.DoesNotContain("quic-stream:", result.StandardOutput);
+        Assert.DoesNotContain("http3-exit:", result.StandardOutput);
         Assert.DoesNotContain("secrets: resolved", result.StandardOutput);
     }
 
@@ -37,7 +37,7 @@ public sealed class StreamCoreCliTests
         string token = ClientHostTestData.CreateSyntheticToken();
         using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         string path = directory.WriteConfig(StreamCoreClientDocument());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
@@ -48,7 +48,7 @@ public sealed class StreamCoreCliTests
         Assert.Contains("carrier: StreamCoreV1", result.StandardOutput);
         Assert.Contains("secrets: resolved", result.StandardOutput);
         Assert.Contains("composition: accepted", result.StandardOutput);
-        Assert.DoesNotContain("carrier: QUIC-STREAM/1", result.StandardOutput);
+        Assert.DoesNotContain("carrier: HTTP/3 exit", result.StandardOutput);
         Assert.DoesNotContain(token, result.AllOutput);
         Assert.DoesNotContain("quic-fec:", result.StandardOutput);
     }
@@ -76,7 +76,7 @@ public sealed class StreamCoreCliTests
         using var directory = new CliTempDirectory();
         using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, null);
         string path = directory.WriteConfig(StreamCoreClientDocument());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
@@ -108,7 +108,7 @@ public sealed class StreamCoreCliTests
         string token = ClientHostTestData.CreateSyntheticToken();
         using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         string path = directory.WriteConfig(StreamCoreClientDocument());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot, "--quic-udp-fec"]);

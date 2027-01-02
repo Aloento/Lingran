@@ -137,7 +137,7 @@ public sealed class CliL3Tests
         using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         string path = directory.WriteConfig(L3Document());
         string stateDir = directory.FilePath("l3-state");
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
 
         CliHarnessResult ok = await CliHarness.RunAsync(L3Args(path, stateDir, "--check-secrets", "--trust-root", trustRoot));
         Assert.True(ok.ExitCode == 0, ok.StandardError);

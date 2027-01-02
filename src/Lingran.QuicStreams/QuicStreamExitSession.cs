@@ -10,10 +10,8 @@ using Lingran.Nodes;
 namespace Lingran.QuicStreams;
 
 /// <summary>
-/// Client session for the explicit opt-in HTTP/3 cover/anti-detection profile (platform HTTP/3 or
-/// managed u2Look). It performs the existing cover handshake and maps authenticated HTTP/3 POSTs
-/// to TcpExitProtocol flows. The QUIC-STREAM/1 MsQuic data plane and all FEC/UDP exit paths have
-/// been removed; this class fails closed for UDP associations and never falls back to TCP.
+/// Client session for the explicit http3Exit profile (platform HTTP/3 or managed u2Look). It maps
+/// authenticated HTTP/3 POSTs to TcpExitProtocol flows and fails closed for UDP associations.
 /// </summary>
 public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IAsyncDisposable
 {

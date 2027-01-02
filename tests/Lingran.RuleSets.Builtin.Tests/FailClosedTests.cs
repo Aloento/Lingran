@@ -125,7 +125,7 @@ public class FailClosedTests
         [
             ("root format version", static manifest => manifest["formatVersion"] = 2, "formatVersion"),
             ("release label", static manifest => manifest["source"]!["releaseLabel"] = "v20261228", "source.releaseLabel"),
-            ("license path", static manifest => manifest["source"]!["license"]!["path"] = "NOTICE.md", "source.license.path"),
+            ("license path", static manifest => manifest["source"]!["license"]!["path"] = "NOTICE.txt", "source.license.path"),
             ("total rules", static manifest => manifest["totals"]!["rules"] = 39, "totals.rules"),
             ("set count", static manifest => manifest["sets"]!.AsArray().RemoveAt(15), "sets"),
             ("set id", static manifest => manifest["sets"]!.AsArray()[0]!["id"] = "airlane-other", "sets[0].id"),

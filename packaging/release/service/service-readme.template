@@ -1,0 +1,70 @@
+# ServerHost service management
+
+The portable archive contains this directory with its documentation only. Optional operating-system service management is built into the C# `ServerHost` executable as the `service install`, `service uninstall` and `service status` commands; no shell or PowerShell helper is bundled. The service references the extracted archive in place, so keep it at the same absolute path while the service is installed. These commands do not copy the archive, create users or groups, write server configuration, certificates or tokens, or add firewall rules.
+
+Uninstall is fail-closed on every platform: if stopping, unloading or deleting fails, or a status readback shows the service still running, the unit, plist or Windows service definition is kept and the command returns nonzero.
+
+## Linux (systemd)
+
+```sh
+# Preview the rendered unit without changing the host or requiring root:
+./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server --dry-run
+
+# Install, enable and start (root):
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server
+
+# Optional dedicated account (create it and grant access to config, PKI and token store first):
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --user lingran --group lingran
+
+sudo ./server/Lingran.ServerHost service status --name lingran-server
+sudo ./server/Lingran.ServerHost service uninstall --name lingran-server
+```
+
+Defaults: unit `/etc/systemd/system/<name>.service`, name and user/group `lingran-server` and `root`/`root` unless options override them. Install writes the unit atomically with mode 0644, reads it back, runs `systemctl daemon-reload`, then restarts an already-active unit (`systemctl restart`) or enables and starts an inactive one (`systemctl enable --now`). It verifies the result with `systemctl is-active`; errors or unrecognized output fail closed. Failures return nonzero with a message, and a failed restart leaves the updated unit in place for inspection.
+
+The unit passes `--allow-external-certificate-files`, restarts on failure after 5 seconds, sends `SIGINT` for graceful shutdown and logs to the systemd journal (`journalctl -u <name>.service`). Uninstall reports a missing unit without changing the host; otherwise it runs `systemctl disable --now`, verifies the unit is inactive, removes the unit file and runs `systemctl daemon-reload`. If disabling, stopping or readback fails, the unit file is kept and the command returns nonzero. Moving the archive requires rerunning install; an active unit is restarted so the updated path is used.
+
+## macOS (launchd)
+
+```sh
+./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server --dry-run
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server
+sudo ./server/Lingran.ServerHost service status --name lingran-server
+sudo ./server/Lingran.ServerHost service uninstall --name lingran-server
+```
+
+Defaults: plist `/Library/LaunchDaemons/<label>.plist`, label `lingran-server`, user `root`, and no explicit `GroupName` unless `--group` is supplied. Install writes the plist atomically (0644), verifies it reads back intact, runs `chown root:wheel`, validates it with `plutil -lint`, unloads any already-loaded job with `launchctl bootout system/<label>` and verifies it is unloaded before replacing the plist. It then runs `launchctl bootstrap system <plist>` and `launchctl enable system/<label>`, and verifies loaded state with `launchctl print system/<label>`. If unload or readback fails before the rewrite, the existing plist is left unchanged and install returns nonzero.
+
+The daemon starts at load, is kept alive on unsuccessful exit, passes `--allow-external-certificate-files` and writes output and errors to `/var/log/<label>.out.log` and `/var/log/<label>.err.log`. Uninstall reports a missing plist without changing the host; if the job is loaded it boots out and verifies unloaded state first, then removes the plist. A failed unload or readback keeps the plist and returns nonzero. Moving the archive requires rerunning install; a loaded job is unloaded, rewritten and reloaded.
+
+## Windows (Service Control Manager)
+
+```text
+# Preview the registration and start actions without changing the machine:
+.\server\Lingran.ServerHost.exe service install --config C:\ProgramData\Lingran\server.json --name lingran-server --dry-run
+
+# Elevated installation and start:
+.\server\Lingran.ServerHost.exe service install --config C:\ProgramData\Lingran\server.json --name lingran-server
+
+# Register without starting (omit --no-start to install and start):
+.\server\Lingran.ServerHost.exe service install --config C:\ProgramData\Lingran\server.json --name lingran-server --no-start
+
+# Remove the installed service or query its state:
+.\server\Lingran.ServerHost.exe service uninstall --name lingran-server
+.\server\Lingran.ServerHost.exe service status --name lingran-server
+```
+
+The C# SCM launcher mode of the same executable accepts `--windows-service <name>` and `--windows-service-log <absolute file>` before `serve`. It reports `START_PENDING`/`RUNNING`/`STOP_PENDING`/`STOPPED` to the Service Control Manager, maps stop and shutdown controls to the host cancellation token, and fails closed with `windows_service_unavailable` (Win32 error 1063) when started outside the SCM.
+
+The `service` command uses `sc.exe` with managed process arguments (no shell). Defaults: service name `lingran-server`, log file `%ProgramData%\Lingran\logs\server-service.log`, display name `Lingran ServerHost (<name>)`, automatic startup, LocalSystem, and failure recovery restarting after 5, 10 and 30 seconds. `--log <absolute file>` changes the log file and install creates its parent directory. Install refuses an existing service, runs `sc.exe create`, `sc.exe failure`, then (unless `--no-start`) `sc.exe start`, and verifies `sc.exe query` reports `RUNNING` (polling through `START_PENDING`) or confirms existence for `--no-start`. Uninstall queries service state, runs `sc.exe stop` when not already stopped, verifies `STOPPED`, deletes with `sc.exe delete`, and verifies `sc.exe query` reports error 1060 (service does not exist). A stop, delete or readback failure keeps the service definition and returns nonzero. Install and uninstall require administrator rights; `--dry-run` validates and prints the exact command line and `sc.exe` arguments without changing the host. `--user`/`--group` are Linux/macOS-only; `--log`/`--no-start` are Windows-only.
+
+## Sharing `service` on macOS
+
+On macOS the same `service` command also exposes the separate L3 LaunchDaemon helper (`service render`, `--label`, `--secret-file-root`, `--server-executable`, and bare `service install|status|uninstall` without generic options). Pass `--name <name>` (or another generic option such as `--user`, `--group`, `--dry-run`, `--log`, `--no-start`) to select the generic launchd service management documented above; the examples in this README include `--name lingran-server` for that reason. Keep `--name` when omitting `--dry-run` so the dry run and install select the same service manager.
+
+## Limits
+
+- Service management is built into the portable ServerHost executable. It is not a signed MSI/DEB/RPM/PKG package and does not enroll the service in auto-update.
+- Keep the extracted archive directory and the configured certificate, token-store and secret files readable by the configured service account. Moving the archive requires reinstalling.
+- Firewall rules, OS proxy changes, DNS changes and TUN/L3 host prerequisites are separate operator actions and are not created by these commands.
+- On Linux, the MsQuic runtime dependencies (`libssl3t64` and `libnuma1` on Ubuntu 24.04) must be installed separately.

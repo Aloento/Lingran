@@ -323,7 +323,7 @@ public sealed class RuntimeExitMappingTests
         Assert.Equal(DesktopRuntimeValidationState.Unknown, DesktopClientRuntime.MapHealth((ExitHealth)999));
 
     [Fact]
-    public void CarrierAndEntryContract_AreExplicitlyLoopbackAndThinQuicOnly()
+    public void CarrierAndEntryContract_AreExplicitlyLoopbackAndStreamCoreOnly()
     {
         var local = new DesktopRuntimeLocalProxy { Address = "127.0.0.1", Port = 7890 };
         Assert.True(local.IsLoopback);
@@ -332,7 +332,7 @@ public sealed class RuntimeExitMappingTests
         Assert.False(local.Socks5UdpAssociate);
         Assert.True(local.HttpConnect);
         Assert.False(new DesktopRuntimeLocalProxy { Address = "0.0.0.0", Port = 7890 }.IsLoopback);
-        var carrier = new DesktopRuntimeCarrier { Name = "quic-stream", TlsVersion = "tls1.3" };
-        Assert.Equal("quic-stream + tls1.3", carrier.ToString());
+        var carrier = new DesktopRuntimeCarrier { Name = "streamcore-v1", TlsVersion = "tls1.3" };
+        Assert.Equal("streamcore-v1 + tls1.3", carrier.ToString());
     }
 }

@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/server.md) · [文档索引](index.md) · [快速开始](quick-start.md)
 
-`Lingran.ServerHost` 是参考出口服务器。它始终提供 HTTPS **cover** 站点，并可提供 `quicStream` TCP 出口服务或原始 IP 的 QUIC-L3/1 出口（`l3`）。两段互斥；都不配置时服务器仅提供 cover。默认前台运行，不会自动安装服务，也没有签名安装器。可选的 C# `service install|uninstall|status` 命令管理 systemd、launchd 或 Windows SCM，另有未签名、显式启用的 macOS L3 LaunchDaemon 辅助功能（见 `service/README.md`）；除 [L3 宿主](l3-host.md) 记录的受控门禁外，真实服务管理器运行时未做资格验证。
+`Lingran.ServerHost` 是参考出口服务器。它始终提供 HTTPS **cover** 站点，并可提供 `quicStream` TCP 出口服务或原始 IP 的 QUIC-L3/1 出口（`l3`）。两段互斥；都不配置时服务器仅提供 cover。默认前台运行，不会自动安装服务，也没有签名安装器。可选的 C# `service install|uninstall|status` 命令管理 systemd、launchd 或 Windows SCM，另有显式启用的 macOS L3 LaunchDaemon 辅助功能（见[服务管理](#服务管理)与 [L3 宿主](l3-host.md)）。
 
 参数与退出码见 [CLI 参考](cli.md)；原始 IP 路由见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 
@@ -66,9 +66,9 @@
 | `manualPem` | `certificate`、`privateKey`、可选 `privateKeyPassword` 密钥引用 | 实用 CLI 路径；`check-config` 与 `serve` 都需要 `--allow-external-certificate-files`。 |
 | `manualPfx` | `file`、可选 `password` 密钥引用 | 同样的参数与权限检查。 |
 | `selfSigned` | `acknowledgeRisk: true` | 每次启动生成新的临时证书；高风险，不适用于固定信任根的客户端。 |
-| `acme` | 账户、目录、状态、挑战与续期字段 | 显式同意字段包含 `termsOfServiceAgreed: true`、`allowIssuance: true`、账户密钥引用、HTTPS `directoryUrl`、私有 `stateDirectory`、挑战与续期设置。公共 CA 签发/真实 DNS 验证未做资格验证；没有专用 ACME CLI。 |
+| `acme` | 账户、目录、状态、挑战与续期字段 | 显式同意字段包含 `termsOfServiceAgreed: true`、`allowIssuance: true`、账户密钥引用、HTTPS `directoryUrl`、私有 `stateDirectory`、挑战与续期设置。公共 CA 签发与实时 DNS 验证需要你自行配置并验证；没有专用 ACME CLI。 |
 
-文件引用是 `{ "path": "<absolute path>" }`，不会在 `--secret-file-root` 下解析。密钥引用是 `{ "kind": "environment|file", "name": "..." }`；密码字段总是使用它。CLI 解析 environment/file 并拒绝 `store`。对于文件密钥，`--secret-file-root <dir>` 下必须是仅属主文件且不超过 4096 字节。证书和密钥文件都必须仅属主可访问（Windows ACL 只允许当前用户、`SYSTEM`、`Administrators`；Unix 清除 group/other 位）。无效权限产生 `host.certificate_preflight_failed`。证书必须对客户端使用的主机名有效，带 SAN 与 `serverAuth` EKU。`check-config` 打印链信任状态；若主机 OS 不信任会警告。警告不阻止启动，但浏览器/探针可能拒绝，且这不是抗检测声明。
+文件引用是 `{ "path": "<absolute path>" }`，不会在 `--secret-file-root` 下解析。密钥引用是 `{ "kind": "environment|file", "name": "..." }`；密码字段总是使用它。CLI 解析 environment/file 并拒绝 `store`。对于文件密钥，`--secret-file-root <dir>` 下必须是仅属主文件且不超过 4096 字节。证书和密钥文件都必须仅属主可访问（Windows ACL 只允许当前用户、`SYSTEM`、`Administrators`；Unix 清除 group/other 位）。无效权限产生 `host.certificate_preflight_failed`。证书必须对客户端使用的主机名有效，带 SAN 与 `serverAuth` EKU。`check-config` 打印链信任状态；若主机 OS 不信任会警告。警告不阻止启动，但浏览器与探针可能拒绝该证书。
 
 ## cover 模式
 
@@ -97,13 +97,13 @@
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256。 |
 | `maxConcurrentFlows` | 64 | 1–4096；`streamCoreV1` 为 1–1024。 |
 
-已移除字段如 `udpExit`、`enableDatagrams`、`fec`、`udpFec` 与旧 thin-QUIC 调优会被当前配置校验拒绝；没有 DATAGRAM 或 FEC 开关。`http3Exit` 的 cover Kestrel 监听器拥有 QUIC 传输参数；省略 `congestionControl` 解析为 `cubic`，冲突的 QUIC 传输调优会导致校验失败。
+不支持的字段会被配置校验拒绝；DATAGRAM 与 FEC 开关不属于当前 schema。`http3Exit` 的 cover Kestrel 监听器拥有 QUIC 传输参数；省略 `congestionControl` 解析为 `cubic`，冲突的 QUIC 传输调优会导致校验失败。
 
 ## 配置
 
 **StreamCoreV1 与 T1 回退（默认）。** 共享 UDP 监听器按远端端点与会话 ID 严格解复用。每条准入流映射到一个 StreamCore 会话，由 TLS 1.3 保护（ALPN `ts1-streamcore/1`、TLS 内 TS1Q bearer 准入、cover 证书），随后复用已有 TcpExit open 头、数值允许列表与连接器。StreamCore 上没有流 mux。启用回退时服务器在同一绑定 IP 与数值端口启动 T1 TLS/TCP 监听器。客户端执行真实 UDP 就绪探测，并在 UDP 失败或失联时以有界退避/熔断器把新流切到 T1；已有流不迁移。`tcpFallback=false` 禁用 TCP 监听器。TLS 1.3 为强制项；Windows 10 Schannel 不支持，因此 `auto`/`portable` 在那里选择纯 C# 后端。`check-config` 打印所选载体/TLS 后端但不绑定端口。服务器默认 `fate` 速率控制；`--streamcore-rate-control fate|brutal|bbr` 与 `--streamcore-rate-mbps`（仅 Brutal）可按次覆盖，其他配置拒绝。
 
-**直接 T1/TLS-TCP（`tlsTcpV1`）。** 在 `bind:port` 启动一个真实 TCP 监听器，使用 cover 证书做 TLS 1.3（ALPN `ts1-tls-tcp/1`），在 TLS 内做 TS1Q 准入，然后承载按 credit 窗口复用的 TCP 流（默认每流 4 MiB）。拒绝 QUIC 专用调优、look 配置、HTTP/3 共绑、DATAGRAM/FEC 与 `tcpFallback`。见 [T1/TLS-TCP](tls-tcp.md)。
+**直接 T1/TLS-TCP（`tlsTcpV1`）。** 在 `bind:port` 启动一个真实 TCP 监听器，使用 cover 证书做 TLS 1.3（ALPN `ts1-tls-tcp/1`），在 TLS 内做 TS1Q 准入，然后承载按 credit 窗口复用的 TCP 流（默认每流 4 MiB）。拒绝仅适用于其他配置的选项，包括 QUIC 专用调优、look 配置、HTTP/3 共绑与 `tcpFallback`。见[协议与模式](protocols.md)。
 
 **HTTP/3 cover（`http3Exit`）。** 把 `bind`/`port` 设成与一个 `listeners` 条目相同；该监听器在 TCP 提供 HTTP/1.1+HTTP/2，在 UDP 提供 HTTP/3。仅 TCP 出口；无 WebTransport、0-RTT 或 HTTP/3 数据报；不得与 `--tls12-compatibility` 或已移除的 UDP/FEC 设置组合。见[协议与模式](protocols.md)。
 
@@ -134,11 +134,11 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | :--- | :--- |
 | `check-config --config <file> [options]` | 严格的 schema/证书/令牌存储/配置校验；不绑定套接字。接受返回 0，拒绝返回 1。 |
 | `serve --config <file> [options]` | 前台启动 cover 监听器与可选出口；Ctrl+C 停止。 |
-| `service install\|uninstall\|status [options]` | 可选 C# 服务管理（systemd、launchd、Windows SCM）；`--dry-run` 渲染预览。见 `service/README.md`；运行时未普遍资格验证。 |
+| `service install\|uninstall\|status [options]` | 可选 C# 服务管理（systemd、launchd、Windows SCM）；`--dry-run` 渲染预览。见[服务管理](#服务管理)。 |
 | `token issue\|list\|revoke\|rotate --store <absolute-dir>` | 管理 bearer 凭据。 |
 | `--allow-external-certificate-files` | `manualPem`/`manualPfx` 材料必需。 |
 | `--secret-file-root <dir>` | 仅用于 `kind: "file"` 密钥引用；不用于证书/密钥路径引用。 |
-| `--tls12-compatibility` | 仅 cover 的兼容开关；对 `quicStream` 或 `l3` 拒绝；不可用于抗检测资格。 |
+| `--tls12-compatibility` | 仅 cover 的兼容开关；对 `quicStream` 或 `l3` 拒绝。 |
 | `--streamcore-rate-control`、`--streamcore-rate-mbps` | 按次 StreamCoreV1 速率控制模式与 Brutal 速率；其他配置拒绝。 |
 | `--streamcore-udp-offload` | 在共享 StreamCoreV1 UDP 监听器上显式启用 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`；默认关闭，不支持的内核回退。 |
 | `--ephemeral-ports-for-testing` | 仅测试。 |
@@ -148,8 +148,48 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 
 - **端口：** 默认 StreamCoreV1 加回退需要 cover TCP 端口（例如 443）以及 `quicStream` 的 UDP+TCP 端口（例如 8443）；主机防火墙要放行两种协议。`http3Exit` 在匹配的 cover 端口上同时提供 cover 与出口。`tlsTcpV1` 出口只需要 TCP。
 - **无出口 DNS：** 客户端发送数值目标；服务器授权并连接这些数值。需要名称解析时在客户端通过自定义 DNS 完成。
-- **默认前台：** 解压归档不会安装服务。可选 C# 服务命令见 `service/README.md`；Windows 在 `serve` 前接受 `--windows-service <name>` 与 `--windows-service-log <absolute file>`，在 SCM 之外以 `windows_service_unavailable` 失败关闭。只有配置的服务管理器/监督器会重启进程。未签名、显式启用的 macOS L3 LaunchDaemon 辅助功能有受控生命周期门禁记录；它不是通用服务管理器或签名安装器。
-- **失败关闭：** 缺少/拒绝允许规则、无效证书或令牌存储会拒绝启动或流。没有开放中继或直连回退。证据与未满足发布门禁见[状态与限制](status.md)。
+- **默认前台：** 解压归档不会安装服务。可选 C# 服务命令见[服务管理](#服务管理)；Windows 在 `serve` 前接受 `--windows-service <name>` 与 `--windows-service-log <absolute file>`，在 SCM 之外以 `windows_service_unavailable` 失败关闭。只有配置的服务管理器或监督器会重启进程。macOS L3 LaunchDaemon 辅助功能不是通用服务管理器或签名安装器。
+- **失败关闭：** 缺少或拒绝允许规则、无效证书或令牌存储会拒绝启动或流。没有开放中继或直连回退。见[安全与信任](security.md)与[故障排查](troubleshooting.md)。
+
+
+## 服务管理
+
+`ServerHost service install|uninstall|status` 通过显式参数向量调用操作系统服务管理器；解压时不会安装任何东西，`smoke.py` 只检查服务命令帮助。该命令原地引用解压归档与配置：服务安装期间不要改变它们的绝对路径。它不创建用户、组、配置、证书、令牌或防火墙规则。`--dry-run` 打印渲染后的 unit、plist 或 Windows 注册预览后退出，不修改主机。卸载失败关闭：如果停止/卸载失败或回读显示服务仍在运行，定义会被保留且命令返回非零。
+
+### Linux（systemd）
+
+```sh
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server --dry-run
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server
+sudo ./server/Lingran.ServerHost service status --name lingran-server
+sudo ./server/Lingran.ServerHost service uninstall --name lingran-server
+```
+
+默认：unit 为 `/etc/systemd/system/<name>.service`，名称为 `lingran-server`，用户与组为 `root`。安装以原子方式写入 unit（模式 0644）、回读、运行 `systemctl daemon-reload`，然后重启已活动的 unit，或启用并启动未活动的 unit，并验证其处于活动状态。unit 传入 `--allow-external-certificate-files`，失败 5 秒后重启，并发送 `SIGINT` 以便优雅关闭；日志进入 systemd journal（`journalctl -u <name>.service`）。`--user <user>` 与 `--group <group>` 选择专用账户，需要你先创建该账户并授予配置文件、PKI 与令牌存储的访问权限。卸载会禁用并停止 unit、验证其不活动、移除 unit 并重载 systemd；缺失的 unit 会被报告且不修改主机。
+
+### macOS（launchd）
+
+```sh
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server --dry-run
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server
+sudo ./server/Lingran.ServerHost service status --name lingran-server
+sudo ./server/Lingran.ServerHost service uninstall --name lingran-server
+```
+
+默认：plist 为 `/Library/LaunchDaemons/<label>.plist`，标签为 `lingran-server`，用户为 `root`；`--group` 可选。安装以原子方式写入 plist（模式 0644）、校验回读、设置 `root:wheel` 属主、用 `plutil -lint` 校验，在替换 plist 前先 bootout 已加载的任务，然后 bootstrap、enable 并验证加载状态。守护进程在加载时启动，非成功退出时保持存活，并把日志写入 `/var/log/<label>.out.log` 与 `/var/log/<label>.err.log`。移动归档后需要重新运行安装；已加载的任务会被卸载、重写并重新加载。
+
+### Windows（服务控制管理器）
+
+```text
+.\server\Lingran.ServerHost.exe service install --config C:\ProgramData\Lingran\server.json --name lingran-server --dry-run
+.\server\Lingran.ServerHost.exe service install --config C:\ProgramData\Lingran\server.json --name lingran-server
+.\server\Lingran.ServerHost.exe service status --name lingran-server
+.\server\Lingran.ServerHost.exe service uninstall --name lingran-server
+```
+
+默认：服务名 `lingran-server`，日志文件 `%ProgramData%\Lingran\logs\server-service.log`，自动启动，`LocalSystem`，失败恢复在 5、10、30 秒后重启。`--no-start` 只注册不启动；`--log <absolute file>` 更改日志路径。安装拒绝已存在的服务，依次运行 `sc.exe create`、`sc.exe failure` 与（除非 `--no-start`）`sc.exe start`，并通过 `START_PENDING` 轮询到 `RUNNING`。卸载会先确认停止状态与不存在，再停止并删除服务。安装与卸载需要管理员权限。启动器模式在 `serve` 之前接受 `--windows-service <name>` 与 `--windows-service-log <absolute file>`，报告 SCM 状态，将停止/关闭映射到宿主取消，并在 SCM 之外以 `windows_service_unavailable` 失败关闭。
+
+macOS L3 LaunchDaemon 辅助命令（`service render|install|status|uninstall`，带 `--label`、`--allow-external-certificate-files`、`--secret-file-root` 与仅 render 的 `--server-executable`）独立于上述服务管理；见 [L3 宿主](l3-host.md)。
 
 ---
 

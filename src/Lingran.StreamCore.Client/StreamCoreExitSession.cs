@@ -15,7 +15,7 @@ namespace Lingran.StreamCore.Client;
 /// OpenTcpExitAsync opens one fresh connected UDP socket and one independent StreamCore+TLS 1.3 session
 /// per proxied TCP flow, performs TS1Q admission inside TLS, writes the existing TcpExitProtocol open
 /// header, reads the two-byte [1, TcpExitStatus] response and returns the relay flow only for Success.
-/// It never falls back to QUIC-STREAM/1, plaintext, TLS 1.2, UDP exit, DATAGRAM or FEC.
+/// It never falls back to plaintext, TLS 1.2, UDP exit, datagrams or FEC.
 /// </summary>
 public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectTcpExitProbe
 {

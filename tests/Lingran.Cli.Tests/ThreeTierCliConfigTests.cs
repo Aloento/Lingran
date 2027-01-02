@@ -56,7 +56,7 @@ public sealed class ThreeTierCliConfigTests
         using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         using var keyEnv = new CliEnvironmentScope(RawKeyEnv, admissionKey);
         string path = directory.WriteConfig(Document());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
         Assert.Equal(0, result.ExitCode);
@@ -75,7 +75,7 @@ public sealed class ThreeTierCliConfigTests
         var (token, _) = Credentials();
         using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         string path = directory.WriteConfig(Document());
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         using (new CliEnvironmentScope(RawKeyEnv, null))
         {
             CliHarnessResult missing = await CliHarness.RunAsync(
@@ -94,7 +94,7 @@ public sealed class ThreeTierCliConfigTests
         using var tokenEnv = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         // No admission key environment variable is set: the bypassed raw block must not be bound or decoded.
         string path = directory.WriteConfig(Document(threeTier: true, killSwitch: true, tcpFallback: true, serverPort: 9443));
-        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+        string trustRoot = CliNativeTestSupport.WriteTrustRoot(directory);
         using (new CliEnvironmentScope(RawKeyEnv, null))
         {
             CliHarnessResult result = await CliHarness.RunAsync(

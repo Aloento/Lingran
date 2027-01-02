@@ -12,8 +12,8 @@ internal sealed record DesktopTrustRootLoadResult(DesktopTrustRootStore? Roots, 
 }
 
 /// <summary>
-/// Owns the operator-supplied public CA anchors passed to the QUIC-STREAM/1 composer unchanged.
-/// The anchors replace platform trust for the owned QUIC connection; hostname checks and TLS 1.3 stay enforced.
+/// Owns the operator-supplied public CA anchors passed to the carrier composer unchanged.
+/// The anchors replace platform trust for owned connections; hostname checks and TLS 1.3 stay enforced.
 /// No private-key PEM blocks or arbitrary text are accepted from the trust file.
 /// </summary>
 internal sealed class DesktopTrustRootStore : IDisposable

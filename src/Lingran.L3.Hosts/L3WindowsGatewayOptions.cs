@@ -22,11 +22,11 @@ public sealed record L3WindowsGatewayOptions
     public string TunTunnelType { get; init; } = "Lingran-L3-Gateway";
     /// <summary>Optional absolute path to the official wintun.dll; null loads only the DLL next to the application.</summary>
     public string? WintunDllPath { get; init; }
-    /// <summary>Phase-2 WinDivert backend only: absolute directory holding the pinned official WinDivert.dll and WinDivert64.sys.</summary>
+    /// <summary>WinDivert backend only: absolute directory holding the pinned official WinDivert.dll and WinDivert64.sys.</summary>
     public string? WinDivertDllDirectory { get; init; }
-    /// <summary>Phase-2 WinDivert backend only: optional explicit external NAT IPv4 address on the egress interface (null = first usable egress address).</summary>
+    /// <summary>WinDivert backend only: optional explicit external NAT IPv4 address on the egress interface (null = first usable egress address).</summary>
     public IPAddress? WinDivertExternalIpv4 { get; init; }
-    /// <summary>Phase-2 WinDivert backend only: optional explicit external NAT IPv6 address on the egress interface (null = first usable egress address).</summary>
+    /// <summary>WinDivert backend only: optional explicit external NAT IPv6 address on the egress interface (null = first usable egress address).</summary>
     public IPAddress? WinDivertExternalIpv6 { get; init; }
     /// <summary>WFP sublayer weight used by the WinDivert backend (must stay below WinDivert's fixed UINT16_MAX sublayer weight).</summary>
     public ushort WinDivertWfpSublayerWeight { get; init; } = 32768;

@@ -23,11 +23,11 @@ public sealed class FastTcpBootstrapEndpoint
     /// <summary>Default exact route handled by the endpoint.</summary>
     public const string DefaultPath = "/api/fasttcp/bootstrap";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private readonly FakeTcpBootstrapTokenAuthority _authority;
+    private readonly FastTcpBootstrapTokenAuthority _authority;
     private readonly int _targetPort;
     private BearerTokenFrontDoor? _frontDoor;
 
-    private FastTcpBootstrapEndpoint(FakeTcpBootstrapTokenAuthority authority, int targetPort, string path, string method)
+    private FastTcpBootstrapEndpoint(FastTcpBootstrapTokenAuthority authority, int targetPort, string path, string method)
     {
         _authority = authority;
         _targetPort = targetPort;
@@ -41,7 +41,7 @@ public sealed class FastTcpBootstrapEndpoint
     public string Method { get; }
 
     /// <summary>Creates an endpoint backed by the application's registered opaque Bearer authentication services.</summary>
-    public static FastTcpBootstrapEndpoint Create(IServiceProvider services, FakeTcpBootstrapTokenAuthority authority,
+    public static FastTcpBootstrapEndpoint Create(IServiceProvider services, FastTcpBootstrapTokenAuthority authority,
         int targetPort, string path = DefaultPath, string? method = null, bool fallThroughWhenUnauthenticated = true)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -82,8 +82,8 @@ public sealed class FastTcpBootstrapEndpoint
             WriteEmpty(context, StatusCodes.Status400BadRequest);
             return;
         }
-        FakeTcpBootstrapTokenIssueResult result = _authority.Issue(clientAddress, _targetPort);
-        if (result.Status == FakeTcpBootstrapTokenIssueStatus.RateLimited)
+        FastTcpBootstrapTokenIssueResult result = _authority.Issue(clientAddress, _targetPort);
+        if (result.Status == FastTcpBootstrapTokenIssueStatus.RateLimited)
         {
             context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
             if (result.RetryAfter is TimeSpan retry)
@@ -92,7 +92,7 @@ public sealed class FastTcpBootstrapEndpoint
             context.Response.ContentLength = 0;
             return;
         }
-        if (result.Status != FakeTcpBootstrapTokenIssueStatus.Issued || result.Ticket is null)
+        if (result.Status != FastTcpBootstrapTokenIssueStatus.Issued || result.Ticket is null)
         {
             WriteEmpty(context, StatusCodes.Status503ServiceUnavailable);
             return;

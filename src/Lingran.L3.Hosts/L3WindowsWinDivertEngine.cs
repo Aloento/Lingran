@@ -24,7 +24,7 @@ internal sealed record L3WinDivertEngineOptions(
     uint TunMtu = 1500);
 
 /// <summary>
-/// Windows WinDivert data-plane engine (Model R). Outbound: captures pool-sourced packets at NETWORK_FORWARD,
+/// Windows WinDivert data-plane engine. Outbound: captures pool-sourced packets at NETWORK_FORWARD,
 /// enforces mandatory destination denies and the destination/protocol/port allowlist, performs stateful NAT44/NAT66 for
 /// ICMPv4/v6 echo identifiers, TCP and UDP port mappings, and translated ICMP errors/PTB, then reinjects at the forward
 /// layer. Return: captures inbound packets addressed to the external NAT address(es) at NETWORK before local delivery;

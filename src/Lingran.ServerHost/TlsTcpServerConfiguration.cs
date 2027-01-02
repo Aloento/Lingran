@@ -37,8 +37,7 @@ internal sealed record TlsTcpConfiguredSettings(
 /// <summary>
 /// Maps the explicit server quicStream profile tlsTcpV1 to the real TCP/TLS 1.3 T1 listener. The token store
 /// must already exist and be readable; TS1Q bearer admission, destination allow-list and TCP exit connector are
-/// the existing unchanged services. T1 carries TCP exit flows only and exposes no UDP data plane. The former
-/// QUIC-STREAM/1 tuning fields and FEC/UDP-exit options have been removed.
+/// the existing services. T1 carries TCP exit flows only and exposes no UDP data plane.
 /// </summary>
 internal static class TlsTcpServerConfiguration
 {

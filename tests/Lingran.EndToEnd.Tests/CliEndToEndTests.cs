@@ -5,9 +5,8 @@ using System.Text.Json.Nodes;
 namespace Lingran.EndToEnd.Tests;
 
 /// <summary>
-/// Fail-closed startup checks against the actual compiled CLI process. Carrier flows are covered
-/// by the thin QUIC-STREAM/1 end-to-end suites; these tests prove unsupported capture, DNS, and
-/// system-proxy choices are rejected before any listener starts and without echoing secrets.
+/// Fail-closed startup checks against the actual compiled CLI process. Unsupported capture, DNS,
+/// and system-proxy choices are rejected before any listener starts and without echoing secrets.
 /// </summary>
 public sealed partial class CliEndToEndTests
 {

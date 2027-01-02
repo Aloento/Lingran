@@ -1,6 +1,6 @@
 namespace Lingran.FastTcp;
 
-/// <summary>Congestion-control algorithms available to the experimental FastTCP endpoint.</summary>
+/// <summary>Congestion-control algorithms available to the FastTCP endpoint.</summary>
 public enum FastTcpCongestionControl
 {
     /// <summary>RFC 5681 NewReno-style slow start, congestion avoidance and loss response.</summary>
@@ -13,10 +13,10 @@ public enum FastTcpCongestionControl
     Unbounded,
 }
 
-/// <summary>Configuration for the experimental, standalone <see cref="FastTcpStack"/>.</summary>
+/// <summary>Configuration for the standalone <see cref="FastTcpStack"/>.</summary>
 /// <remarks>
-/// This is a research prototype for a user-space TCP terminator. It is not wired into the product,
-/// does not implement every RFC 9293 corner and has no claim of interoperability with every TCP peer.
+/// User-space TCP implementation for the FastTCP carrier. It does not implement every RFC 9293 corner
+/// and is not intended for general TCP interoperability.
 /// </remarks>
 public sealed class FastTcpOptions
 {

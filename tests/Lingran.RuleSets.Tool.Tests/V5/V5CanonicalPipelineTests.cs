@@ -104,7 +104,7 @@ public sealed class V5CanonicalPipelineTests
         var attribution = root.GetProperty("attribution");
         Assert.Equal("Copyright (c) 2026 AirLane", attribution.GetProperty("copyrightNotice").GetString());
         Assert.Equal("LICENSE", attribution.GetProperty("licensePath").GetString());
-        Assert.Equal("NOTICE.md", attribution.GetProperty("noticePath").GetString());
+        Assert.Equal("NOTICE.txt", attribution.GetProperty("noticePath").GetString());
         Assert.Equal(pin.LicenseSha256, attribution.GetProperty("licenseSha256").GetString());
         Assert.Equal(pin.NoticeSha256, attribution.GetProperty("noticeSha256").GetString());
 
@@ -156,11 +156,11 @@ public sealed class V5CanonicalPipelineTests
 
         var outputDirectory = temporary.Combine("published");
         V5CanonicalPipeline.WriteOutput(first, outputDirectory);
-        var expectedNames = new[] { "LICENSE", "NOTICE.md", "manifest.json", "set-one.srs", "set-two.srs" };
+        var expectedNames = new[] { "LICENSE", "NOTICE.txt", "manifest.json", "set-one.srs", "set-two.srs" };
         Assert.Equal(expectedNames, Directory.GetFiles(outputDirectory).Select(Path.GetFileName).OrderBy(name => name, StringComparer.Ordinal));
         Assert.Equal(first.ManifestBytes, File.ReadAllBytes(Path.Combine(outputDirectory, "manifest.json")));
         Assert.Equal(first.LicenseBytes, File.ReadAllBytes(Path.Combine(outputDirectory, "LICENSE")));
-        Assert.Equal(first.NoticeBytes, File.ReadAllBytes(Path.Combine(outputDirectory, "NOTICE.md")));
+        Assert.Equal(first.NoticeBytes, File.ReadAllBytes(Path.Combine(outputDirectory, "NOTICE.txt")));
         foreach (var set in first.Sets)
         {
             Assert.Equal(set.OutputBytes, File.ReadAllBytes(Path.Combine(outputDirectory, set.OutputPath)));
@@ -193,8 +193,8 @@ public sealed class V5CanonicalPipelineTests
     [Theory]
     [InlineData("LICENSE", "license", false)]
     [InlineData("LICENSE", "license", true)]
-    [InlineData("NOTICE.md", "notice", false)]
-    [InlineData("NOTICE.md", "notice", true)]
+    [InlineData("NOTICE.txt", "notice", false)]
+    [InlineData("NOTICE.txt", "notice", true)]
     public void Build_RejectsMissingOrAlteredLegalFiles(string fileName, string description, bool missing)
     {
         using var temporary = new TemporaryDirectory();
