@@ -1,0 +1,92 @@
+### pft-c ip addr show
+1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default qlen 1000
+    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
+    inet 127.0.0.1/8 scope host lo
+       valid_lft forever preferred_lft forever
+    inet6 ::1/128 scope host proto kernel_lo 
+       valid_lft forever preferred_lft forever
+2: pft-craw: <NO-CARRIER,POINTOPOINT,MULTICAST,NOARP,UP> mtu 1500 qdisc fq state DOWN group default qlen 500
+    link/none 
+1562: pft-cv@if1561: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc netem state UP group default qlen 1000
+    link/ether 36:e2:8f:6c:9f:5d brd ff:ff:ff:ff:ff:ff link-netns pft-s
+    inet 10.88.0.1/30 scope global pft-cv
+       valid_lft forever preferred_lft forever
+    inet6 fe80::34e2:8fff:fe6c:9f5d/64 scope link tentative proto kernel_ll 
+       valid_lft forever preferred_lft forever
+
+### pft-c ip route show
+10.66.0.1 dev pft-craw scope link linkdown 
+10.66.0.2 via 10.88.0.2 dev pft-cv 
+10.88.0.0/30 dev pft-cv proto kernel scope link src 10.88.0.1 
+
+### pft-c ip route show table 100
+Error: ipv4: FIB table does not exist.
+Dump terminated
+
+### pft-c ip -6 addr show
+1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 state UNKNOWN qlen 1000
+    inet6 ::1/128 scope host proto kernel_lo 
+       valid_lft forever preferred_lft forever
+1562: pft-cv@if1561: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP qlen 1000
+    inet6 fe80::34e2:8fff:fe6c:9f5d/64 scope link tentative proto kernel_ll 
+       valid_lft forever preferred_lft forever
+
+### pft-c ip rule show
+0:	from all lookup local
+32766:	from all lookup main
+32767:	from all lookup default
+
+### pft-s ip addr show
+1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default qlen 1000
+    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
+    inet 127.0.0.1/8 scope host lo
+       valid_lft forever preferred_lft forever
+    inet 10.66.0.2/32 scope global lo
+       valid_lft forever preferred_lft forever
+    inet 10.98.0.2/32 scope global lo
+       valid_lft forever preferred_lft forever
+    inet6 2001:db8:98::2/128 scope global nodad 
+       valid_lft forever preferred_lft forever
+    inet6 ::1/128 scope host proto kernel_lo 
+       valid_lft forever preferred_lft forever
+2: pft-sraw: <NO-CARRIER,POINTOPOINT,MULTICAST,NOARP,UP> mtu 1500 qdisc fq state DOWN group default qlen 500
+    link/none 
+1561: pft-sv@if1562: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc netem state UP group default qlen 1000
+    link/ether ba:5b:22:35:f2:de brd ff:ff:ff:ff:ff:ff link-netns pft-c
+    inet 10.88.0.2/30 scope global pft-sv
+       valid_lft forever preferred_lft forever
+    inet6 fe80::b85b:22ff:fe35:f2de/64 scope link tentative proto kernel_ll 
+       valid_lft forever preferred_lft forever
+
+### pft-s ip route show
+10.66.0.1 via 10.88.0.1 dev pft-sv 
+10.88.0.0/30 dev pft-sv proto kernel scope link src 10.88.0.2 
+
+### pft-s ip route show table 100
+10.66.0.2 dev pft-sraw scope link linkdown 
+
+### pft-s ip -6 addr show
+1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 state UNKNOWN qlen 1000
+    inet6 2001:db8:98::2/128 scope global nodad 
+       valid_lft forever preferred_lft forever
+    inet6 ::1/128 scope host proto kernel_lo 
+       valid_lft forever preferred_lft forever
+1561: pft-sv@if1562: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP qlen 1000
+    inet6 fe80::b85b:22ff:fe35:f2de/64 scope link tentative proto kernel_ll 
+       valid_lft forever preferred_lft forever
+
+### pft-s ip rule show
+10:	from all ipproto tcp dport 8444 lookup 100
+20:	from all lookup local
+32766:	from all lookup main
+32767:	from all lookup default
+
+### pft-c tc pft-cv
+qdisc netem 82e0: root refcnt 5 limit 700 delay 60ms loss 5% rate 100Mbit seed 1044692077317700560
+ Sent 0 bytes 0 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 0b 0p requeues 0
+
+### pft-s tc pft-sv
+qdisc netem 82e1: root refcnt 5 limit 700 delay 60ms rate 100Mbit seed 3559451798802522206
+ Sent 0 bytes 0 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 0b 0p requeues 0

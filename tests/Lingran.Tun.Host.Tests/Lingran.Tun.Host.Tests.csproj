@@ -13,12 +13,30 @@
   </ItemGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Lingran.Tun.Host\Lingran.Tun.Host.csproj" />
     <ProjectReference Include="..\..\src\Lingran.Client.Net\Lingran.Client.Net.csproj" />
     <ProjectReference Include="..\..\src\Lingran.TcpStack\Lingran.TcpStack.csproj" />
     <ProjectReference Include="..\..\src\Lingran.Entry\Lingran.Entry.csproj" />
     <ProjectReference Include="..\..\src\Lingran.Tun\Lingran.Tun.csproj" />
     <ProjectReference Include="..\..\src\Lingran.SplitTun\Lingran.SplitTun.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Auth\Lingran.Auth.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.ClientHost\Lingran.ClientHost.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Config\Lingran.Config.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Exit\Lingran.Exit.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Nodes\Lingran.Nodes.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Policy\Lingran.Policy.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.ServerHost\Lingran.ServerHost.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.StreamCore.Carrier\Lingran.StreamCore.Carrier.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.StreamCore.Client\Lingran.StreamCore.Client.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.StreamCore.Security\Lingran.StreamCore.Security.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.TlsTcp\Lingran.TlsTcp.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.TlsTcp.Portable\Lingran.TlsTcp.Portable.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.TunnelCore\Lingran.TunnelCore.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.FastTcp\Lingran.FastTcp.csproj" />
   </ItemGroup>
 
   <ItemGroup>

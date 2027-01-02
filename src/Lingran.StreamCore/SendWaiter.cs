@@ -22,11 +22,17 @@ internal sealed class SendWaiter : IDisposable
     private readonly AutoResetEvent _signal = new(false);
     private readonly IntPtr _timer;
     private readonly IntPtr[] _handles;
+    private readonly object _gate = new();
+    private readonly bool _coalesce;
+    private bool _pending;
+    private bool _waiting;
     private bool _disposed;
     private bool _linuxNanosleepUnavailable;
 
     public SendWaiter()
     {
+        // Diagnostic A/B switch: =0 restores an unconditional kernel event Set while keeping the same binary.
+        _coalesce = !string.Equals(Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_SENDWAITER_COALESCE"), "0", StringComparison.Ordinal);
         if (OperatingSystem.IsWindows())
         {
             try
@@ -44,7 +50,14 @@ internal sealed class SendWaiter : IDisposable
 
     public void Set()
     {
-        if (!Volatile.Read(ref _disposed)) _signal.Set();
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _pending = true;
+            // Wake the kernel event only when the send loop is actually sleeping. Signals while it is draining
+            // work coalesce in _pending and are consumed without a futex/event syscall.
+            if (_waiting || !_coalesce) _signal.Set();
+        }
     }
 
     /// <summary>Waits up to timeoutMs for a wake signal; returns true when signaled, false on timeout.</summary>
@@ -55,24 +68,77 @@ internal sealed class SendWaiter : IDisposable
     public bool WaitMicroseconds(long timeoutUs)
     {
         if (timeoutUs < 0) timeoutUs = 0;
+        lock (_gate)
+        {
+            if (ConsumePendingLocked()) return true;
+            if (timeoutUs == 0) return false;
+            _waiting = true;
+            if (ConsumePendingLocked())
+            {
+                _waiting = false;
+                return true;
+            }
+        }
+        try
+        {
+            if (_timer != IntPtr.Zero) return WaitWithTimerAndSignal(timeoutUs);
+            if (OperatingSystem.IsLinux() && !_linuxNanosleepUnavailable) return WaitLinuxNanosleep(timeoutUs);
+            return WaitWithEvent((int)Math.Min(int.MaxValue, (timeoutUs + 999L) / 1000L));
+        }
+        finally
+        {
+            lock (_gate) { _waiting = false; }
+        }
+    }
+
+    private bool ConsumePendingLocked()
+    {
+        if (!_pending) return false;
+        _pending = false;
+        // Drain an AutoResetEvent signal that Set may have raised while we were transitioning to sleep.
+        _signal.WaitOne(0);
+        return true;
+    }
+
+    private bool CompleteWait(bool signaled)
+    {
+        lock (_gate)
+        {
+            _waiting = false;
+            if (signaled)
+            {
+                _pending = false;
+                _signal.WaitOne(0);
+                return true;
+            }
+            return ConsumePendingLocked();
+        }
+    }
+
+    private bool WaitWithEvent(int timeoutMs)
+    {
+        bool signaled = _signal.WaitOne(timeoutMs);
+        return CompleteWait(signaled);
+    }
+
+    private bool WaitWithTimerAndSignal(long timeoutUs)
+    {
         int fallbackMs = (int)Math.Min(int.MaxValue, (timeoutUs + 999L) / 1000L);
-        if (timeoutUs == 0) return _signal.WaitOne(0);
         if (_timer != IntPtr.Zero)
         {
             long dueTime = -timeoutUs * 10L;
             if (SetWaitableTimer(_timer, ref dueTime, 0, IntPtr.Zero, IntPtr.Zero, false))
             {
                 uint result = WaitForMultipleObjectsEx(2, _handles, false, Infinite, false);
-                if (result == WaitObject0) return true;
-                if (result == WaitObject0 + 1 || result == WaitTimeout) return false;
+                if (result == WaitObject0) return CompleteWait(signaled: true);
+                if (result == WaitObject0 + 1 || result == WaitTimeout) return CompleteWait(signaled: false);
             }
-            return _signal.WaitOne(fallbackMs);
+            return WaitWithEvent(fallbackMs);
         }
-        if (OperatingSystem.IsLinux() && !_linuxNanosleepUnavailable) return WaitLinuxNanosleep(timeoutUs, fallbackMs);
-        return _signal.WaitOne(fallbackMs);
+        return WaitWithEvent(fallbackMs);
     }
 
-    private bool WaitLinuxNanosleep(long timeoutUs, int fallbackMs)
+    private bool WaitLinuxNanosleep(long timeoutUs)
     {
         // AutoResetEvent.WaitOne rounds the timeout up to whole milliseconds. At 100 Mbps the pacer asks for
         // roughly 0.9 ms between ~1 ms wire quanta, so each rounded wait can remove 10%+ of the configured rate
@@ -81,9 +147,12 @@ internal sealed class SendWaiter : IDisposable
         long deadline = Stopwatch.GetTimestamp() + (long)Math.Ceiling(timeoutUs * (Stopwatch.Frequency / 1_000_000.0));
         while (true)
         {
-            if (_signal.WaitOne(0)) return true;
+            lock (_gate)
+            {
+                if (ConsumePendingLocked()) return CompleteWait(signaled: true);
+            }
             long remainingTicks = deadline - Stopwatch.GetTimestamp();
-            if (remainingTicks <= 0) return false;
+            if (remainingTicks <= 0) return CompleteWait(signaled: false);
             long remainingUs = (long)Math.Ceiling(remainingTicks * 1_000_000.0 / Stopwatch.Frequency);
             long sliceUs = Math.Min(remainingUs, LinuxSliceUs);
             var request = new Timespec { Seconds = sliceUs / 1_000_000, Nanoseconds = (sliceUs % 1_000_000) * 1000 };
@@ -96,13 +165,13 @@ internal sealed class SendWaiter : IDisposable
             {
                 // Non-glibc Linux images may not expose the libc shim; keep the wait-handle fallback usable.
                 _linuxNanosleepUnavailable = true;
-                return _signal.WaitOne(fallbackMs);
+                return WaitWithEvent((int)Math.Min(int.MaxValue, (remainingUs + 999L) / 1000L));
             }
             if (rc != 0)
             {
                 int errno = Marshal.GetLastPInvokeError();
                 if (errno == Interrupted) continue;
-                return _signal.WaitOne((int)Math.Min(int.MaxValue, (remainingUs + 999L) / 1000L));
+                return WaitWithEvent((int)Math.Min(int.MaxValue, (remainingUs + 999L) / 1000L));
             }
         }
     }

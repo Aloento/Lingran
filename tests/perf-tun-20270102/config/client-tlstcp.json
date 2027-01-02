@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "localProxy": {
+    "bind": "127.0.0.1",
+    "port": 17890
+  },
+  "nodes": [
+    {
+      "id": "lab",
+      "name": "Lab",
+      "endpoint": "https://10.66.0.2:8443/",
+      "serverName": "edge.test",
+      "credential": {
+        "kind": "environment",
+        "name": "LINGRAN_TOKEN"
+      }
+    }
+  ],
+  "pools": [
+    {
+      "id": "primary",
+      "members": [
+        "lab"
+      ],
+      "selector": "failover"
+    }
+  ],
+  "policy": {
+    "defaultPool": "primary",
+    "rulesVersion": 1,
+    "rules": [
+      {
+        "id": "lab-target-v4",
+        "match": {
+          "destinationCidr": [
+            "10.98.0.0/24"
+          ]
+        },
+        "action": "route",
+        "pool": "primary"
+      },
+      {
+        "id": "lab-target-v6",
+        "match": {
+          "destinationCidr": [
+            "2001:db8:98::/64"
+          ]
+        },
+        "action": "route",
+        "pool": "primary"
+      }
+    ]
+  },
+  "tun": {
+    "mode": "split",
+    "includeIpv6": true,
+    "routes": [
+      "10.98.0.0/24",
+      "2001:db8:98::/64"
+    ]
+  },
+  "quicStream": {
+    "profile": "tlsTcp"
+  }
+}

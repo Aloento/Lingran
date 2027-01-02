@@ -495,6 +495,31 @@
       "rule": "secret.auth",
       "path": "tests/Lingran.FastTcp.Tests/FastTcpBootstrapHttpClientTrustTests.cs",
       "reason": "Synthetic bearer header assertion for a loopback-only portable TLS test server; not a credential"
+    },
+    {
+      "rule": "ip.private",
+      "path": "tests/perf-tun-20270102/*",
+      "reason": "Disposable A1 netns perf lab configs and saved results contain synthetic RFC 1918 and ULA test addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.mesh",
+      "path": "tests/perf-tun-20270102/*",
+      "reason": "Disposable A1 perf lab scripts reference the temporary test host address only; not a deployed mesh endpoint"
+    },
+    {
+      "rule": "login.ssh",
+      "path": "tests/perf-tun-20270102/*",
+      "reason": "Disposable A1 perf lab scripts reference the temporary test login; contains no credential"
+    },
+    {
+      "rule": "path.personal",
+      "path": "tests/perf-tun-20270102/*",
+      "reason": "Disposable A1 perf lab scripts and generated server fixture reference the temporary test user directory; not a personal path"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/perf-tun-20270102/*",
+      "reason": "Saved server lab configuration shows a non-secret token store directory path required by the validator; not a credential"
     }
   ]
 }
