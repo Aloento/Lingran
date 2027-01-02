@@ -69,7 +69,12 @@ public sealed class ClientHostFastTcpBootstrapOptions
 
 /// <summary>One acquired bootstrap lease and the exact appearance client options that carry its token.</summary>
 public sealed record ClientHostFastTcpBootstrapContext(
-    FakeTcpBootstrapLease Lease, FakeTcpAppearanceClientOptions AppearanceOptions);
+    FakeTcpBootstrapLease Lease, FakeTcpAppearanceClientOptions AppearanceOptions)
+{
+    /// <summary>The bootstrap source options (cover URI, bearer credential, endpoints/key). Carriers can retain
+    /// this to acquire a fresh one-time bootstrap token per raw TCP flow without re-supplying credentials.</summary>
+    public ClientHostFastTcpBootstrapOptions? BootstrapOptions { get; init; }
+}
 
 /// <summary>
 /// Raw-packet carrier extension point. Implementations (WinDivert/TUN adapters) receive the acquired appearance
@@ -97,6 +102,6 @@ public static class ClientHostFastTcpBootstrap
         FakeTcpAppearanceClientOptions appearance = FakeTcpAppearancePublicProfile.CreateClientOptions(
             options.LocalAddress, options.ServerEndPoint, options.AdmissionKey, options.OsTemplate,
             options.MtuBytes, options.EnableTcpTimestamps, options.TimeProvider, lease.Token);
-        return new ClientHostFastTcpBootstrapContext(lease, appearance);
+        return new ClientHostFastTcpBootstrapContext(lease, appearance) { BootstrapOptions = options };
     }
 }

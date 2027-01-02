@@ -60,6 +60,14 @@ public sealed class FastTcpRawCarrier : IAsyncDisposable
         return _client.ConnectAsync(localPort, cancellationToken);
     }
 
+    /// <summary>Opens one appearance transport carrying an explicit per-flow bootstrap token (null sends none).</summary>
+    public ValueTask<FakeTcpAppearanceSessionTransport> ConnectWithBootstrapTokenAsync(
+        ushort localPort, string? bootstrapToken, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        return _client.ConnectWithBootstrapTokenAsync(localPort, bootstrapToken, cancellationToken);
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;

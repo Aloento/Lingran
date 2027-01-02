@@ -3,6 +3,7 @@ using System.Security;
 using Lingran.Auth;
 using Lingran.Config;
 using Lingran.FastTcp.Appearance;
+using Lingran.FastTcp.Raw;
 using Lingran.Cover.Certificates;
 using Lingran.MsQuic.Hosting;
 using Lingran.QuicStreams;
@@ -38,6 +39,10 @@ public static class ServerHostCommandLine
         "  --fasttcp-bootstrap-port <port>      Mount the authenticated FastTCP bootstrap endpoint on the Cover TLS 1.3 front door\n" +
         "  --fasttcp-bootstrap-key-env <name>   Environment variable containing the bootstrap HMAC key (base64/base64url/hex, >=32 bytes)\n" +
         "  --fasttcp-bootstrap-token-store <dir> Durable Bearer token directory shared with the token command (optional; default in-memory)\n" +
+        "  --fasttcp-raw-linux-tun <if>        Opt in to the raw FastTCP listener on an existing Linux TUN interface (root/CAP_NET_ADMIN)\n" +
+        "  --fasttcp-raw-windivert-dir <path>  Opt in to the raw FastTCP listener via operator-supplied WinDivert.dll/directory (Administrator)\n" +
+        "  --fasttcp-raw-windivert-filter <e>  Explicit WinDivert network-layer filter (required with --fasttcp-raw-windivert-dir)\n" +
+        "  --fasttcp-raw-key-env <name>        Environment variable with the raw FastTCP admission key (base64/base64url/hex, >=16 bytes)\n" +
         "\n" +
         "Windows launcher options (before the command):\n" +
         "  --windows-service <name>            Run serve under the Windows Service Control Manager (SCM)\n" +
@@ -219,6 +224,9 @@ public static class ServerHostCommandLine
                     L3GatewayBackendFactory = suppliedOptions.L3GatewayBackendFactory,
                     L3MacOsGatewayBackendFactory = suppliedOptions.L3MacOsGatewayBackendFactory,
                     L3WindowsGatewayBackendFactory = suppliedOptions.L3WindowsGatewayBackendFactory,
+                    FastTcpBootstrap = suppliedOptions.FastTcpBootstrap,
+                    StreamCoreSessionFactory = suppliedOptions.StreamCoreSessionFactory,
+                    FastTcpRaw = suppliedOptions.FastTcpRaw,
                 };
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or SecurityException)
@@ -240,7 +248,38 @@ public static class ServerHostCommandLine
                 return 2;
             }
         }
-        if (fastTcpBootstrap is not null)
+        ServerHostFastTcpRawOptions? fastTcpRaw = options.FastTcpRaw;
+        if (parsed.FastTcpRawLinuxTun is not null || parsed.FastTcpRawWinDivertDir is not null || parsed.FastTcpRawKeyEnv is not null || parsed.FastTcpRawWinDivertFilter is not null)
+        {
+            try
+            {
+                if (fastTcpBootstrap is null)
+                    throw new ArgumentException("--fasttcp-raw-* requires --fasttcp-bootstrap-port/--fasttcp-bootstrap-key-env so the raw listener shares the Cover front-door token authority.");
+                string? keyText = Environment.GetEnvironmentVariable(parsed.FastTcpRawKeyEnv!);
+                if (!TryDecodeKey(keyText, 16, out byte[] admissionKey))
+                    throw new ArgumentException("The raw FastTCP admission key environment variable is missing or is not a valid base64/base64url/hex value of at least 16 bytes.");
+                var device = new FastTcpRawDeviceOptions
+                {
+                    LinuxTunInterface = parsed.FastTcpRawLinuxTun,
+                    WinDivertDllPath = parsed.FastTcpRawWinDivertDir,
+                    WinDivertFilter = parsed.FastTcpRawWinDivertFilter,
+                };
+                device.Validate(parsed.FastTcpRawLinuxTun is not null ? FastTcpRawPlatform.Linux : FastTcpRawPlatform.Windows);
+                fastTcpRaw = new ServerHostFastTcpRawOptions
+                {
+                    Device = device,
+                    AdmissionKey = admissionKey,
+                    Authority = fastTcpBootstrap.Authority,
+                };
+                fastTcpRaw.Validate();
+            }
+            catch (Exception exception) when (exception is ArgumentException or FastTcpRawDeviceException)
+            {
+                error.WriteLine("error: " + exception.Message);
+                return 2;
+            }
+        }
+        if (fastTcpBootstrap is not null || fastTcpRaw is not null)
         {
             if (options.AllowTls12Compatibility)
             {
@@ -266,6 +305,7 @@ public static class ServerHostCommandLine
                 StreamCoreSessionFactory = options.StreamCoreSessionFactory,
                 TlsTcpStreamFactory = options.TlsTcpStreamFactory,
                 FastTcpBootstrap = fastTcpBootstrap,
+                FastTcpRaw = fastTcpRaw,
             };
         }
 
@@ -346,6 +386,7 @@ public static class ServerHostCommandLine
         output.WriteLine("mode: " + (result.Mode?.ToString().ToLowerInvariant() ?? "unknown"));
         output.WriteLine("tls: " + string.Join(", ", result.TlsProtocols));
         WriteFastTcpBootstrapLine(output, options);
+        WriteFastTcpRawLine(output, options);
         foreach (var listener in result.Listeners)
         {
             output.WriteLine("listener: id=" + listener.Id + " address=" + listener.ListenAddress +
@@ -486,6 +527,7 @@ public static class ServerHostCommandLine
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
         WriteFastTcpBootstrapLine(output, options);
+        WriteFastTcpRawLine(output, options);
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
         foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
         Flush(output, error);
@@ -694,6 +736,7 @@ public static class ServerHostCommandLine
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
+        WriteFastTcpRawLine(output, options);
         foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
         Flush(output, error);
 
@@ -966,6 +1009,17 @@ public static class ServerHostCommandLine
             " bearerStore=" + (bootstrap.BearerTokenStore is null ? "in-memory" : "shared"));
     }
 
+    private static void WriteFastTcpRawLine(TextWriter output, ServerHostOptions options)
+    {
+        if (options.FastTcpRaw is not { } raw) return;
+        string device = raw.Device.LinuxTunInterface is not null
+            ? "linux-tun interface=" + SingleLine(raw.Device.LinuxTunInterface)
+            : "windivert supply=operator-provided filter=explicit";
+        output.WriteLine("fasttcp-raw: device=" + device + " cover=real-kestrel tls=TLS 1.3 recordLook=on" +
+            " mtu=" + raw.MtuBytes.ToString(CultureInfo.InvariantCulture) +
+            " maxSessions=" + raw.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture));
+    }
+
     private static ServerHostFastTcpBootstrapOptions CreateFastTcpBootstrapOptions(ParsedCommandLine parsed, int bootstrapPort)
     {
         string envName = parsed.FastTcpBootstrapKeyEnv ?? throw new ArgumentException("--fasttcp-bootstrap-port requires --fasttcp-bootstrap-key-env <name>.");
@@ -981,14 +1035,16 @@ public static class ServerHostCommandLine
         };
     }
 
-    private static bool TryDecodeBootstrapKey(string? text, out byte[] key)
+    private static bool TryDecodeBootstrapKey(string? text, out byte[] key) => TryDecodeKey(text, 32, out key);
+
+    private static bool TryDecodeKey(string? text, int minimumBytes, out byte[] key)
     {
         key = [];
         if (string.IsNullOrWhiteSpace(text)) return false;
         string value = text.Trim();
         if (value.StartsWith("base64:", StringComparison.OrdinalIgnoreCase)) value = value["base64:".Length..];
         if (value.StartsWith("hex:", StringComparison.OrdinalIgnoreCase)) value = value["hex:".Length..];
-        if (value.Length >= 64 && value.Length % 2 == 0)
+        if (value.Length >= minimumBytes * 2 && value.Length % 2 == 0)
         {
             bool hex = true;
             foreach (char c in value)
@@ -998,7 +1054,7 @@ public static class ServerHostCommandLine
             if (hex)
             {
                 key = Convert.FromHexString(value);
-                return key.Length >= 32;
+                return key.Length >= minimumBytes;
             }
         }
         string normalized = value.Replace('-', '+').Replace('_', '/');
@@ -1008,7 +1064,7 @@ public static class ServerHostCommandLine
         else if (remainder != 0) return false;
         try { key = Convert.FromBase64String(normalized); }
         catch (FormatException) { return false; }
-        return key.Length >= 32;
+        return key.Length >= minimumBytes;
     }
 
     private static bool TryParseOptions(ReadOnlySpan<string> args, ParsedCommandLine parsed, out string error)
@@ -1131,6 +1187,30 @@ public static class ServerHostCommandLine
                     }
                     parsed.FastTcpBootstrapKeyEnv = bootstrapKeyEnv;
                     break;
+                case "--fasttcp-raw-linux-tun":
+                    if (!TryTakeValue(args, ref index, "--fasttcp-raw-linux-tun", out var rawTun))
+                    { error = "--fasttcp-raw-linux-tun requires a TUN interface name."; return false; }
+                    if (parsed.FastTcpRawLinuxTun is not null) { error = "--fasttcp-raw-linux-tun may be specified only once."; return false; }
+                    parsed.FastTcpRawLinuxTun = rawTun;
+                    break;
+                case "--fasttcp-raw-windivert-dir":
+                    if (!TryTakeValue(args, ref index, "--fasttcp-raw-windivert-dir", out var rawWinDivert))
+                    { error = "--fasttcp-raw-windivert-dir requires a WinDivert.dll path or directory."; return false; }
+                    if (parsed.FastTcpRawWinDivertDir is not null) { error = "--fasttcp-raw-windivert-dir may be specified only once."; return false; }
+                    parsed.FastTcpRawWinDivertDir = rawWinDivert;
+                    break;
+                case "--fasttcp-raw-windivert-filter":
+                    if (!TryTakeValue(args, ref index, "--fasttcp-raw-windivert-filter", out var rawFilter))
+                    { error = "--fasttcp-raw-windivert-filter requires a non-empty WinDivert filter."; return false; }
+                    if (parsed.FastTcpRawWinDivertFilter is not null) { error = "--fasttcp-raw-windivert-filter may be specified only once."; return false; }
+                    parsed.FastTcpRawWinDivertFilter = rawFilter;
+                    break;
+                case "--fasttcp-raw-key-env":
+                    if (!TryTakeValue(args, ref index, "--fasttcp-raw-key-env", out var rawKeyEnv))
+                    { error = "--fasttcp-raw-key-env requires a non-empty environment variable name."; return false; }
+                    if (parsed.FastTcpRawKeyEnv is not null) { error = "--fasttcp-raw-key-env may be specified only once."; return false; }
+                    parsed.FastTcpRawKeyEnv = rawKeyEnv;
+                    break;
                 case "--fasttcp-bootstrap-token-store":
                     if (!TryTakeValue(args, ref index, "--fasttcp-bootstrap-token-store", out var bootstrapStore))
                     {
@@ -1174,6 +1254,33 @@ public static class ServerHostCommandLine
             error = "--fasttcp-bootstrap-port requires --fasttcp-bootstrap-key-env <name>.";
             return false;
         }
+        bool hasRawDevice = parsed.FastTcpRawLinuxTun is not null || parsed.FastTcpRawWinDivertDir is not null;
+        bool hasRawOption = hasRawDevice || parsed.FastTcpRawKeyEnv is not null || parsed.FastTcpRawWinDivertFilter is not null;
+        if (parsed.FastTcpRawLinuxTun is not null && parsed.FastTcpRawWinDivertDir is not null)
+        {
+            error = "--fasttcp-raw-linux-tun and --fasttcp-raw-windivert-dir are mutually exclusive.";
+            return false;
+        }
+        if (parsed.FastTcpRawWinDivertFilter is not null && parsed.FastTcpRawWinDivertDir is null)
+        {
+            error = "--fasttcp-raw-windivert-filter requires --fasttcp-raw-windivert-dir <path>.";
+            return false;
+        }
+        if (hasRawOption && !hasRawDevice)
+        {
+            error = "--fasttcp-raw-key-env requires --fasttcp-raw-linux-tun <if> or --fasttcp-raw-windivert-dir <path>.";
+            return false;
+        }
+        if (hasRawDevice && parsed.FastTcpRawKeyEnv is null)
+        {
+            error = "--fasttcp-raw-* requires --fasttcp-raw-key-env <name>.";
+            return false;
+        }
+        if (hasRawDevice && parsed.FastTcpBootstrapPort is null)
+        {
+            error = "--fasttcp-raw-* requires --fasttcp-bootstrap-port <port> and --fasttcp-bootstrap-key-env <name>.";
+            return false;
+        }
         return true;
     }
 
@@ -1212,6 +1319,10 @@ public static class ServerHostCommandLine
         public int? FastTcpBootstrapPort { get; set; }
         public string? FastTcpBootstrapKeyEnv { get; set; }
         public string? FastTcpBootstrapTokenStore { get; set; }
+        public string? FastTcpRawLinuxTun { get; set; }
+        public string? FastTcpRawWinDivertDir { get; set; }
+        public string? FastTcpRawWinDivertFilter { get; set; }
+        public string? FastTcpRawKeyEnv { get; set; }
         public bool HelpRequested { get; set; }
     }
 }

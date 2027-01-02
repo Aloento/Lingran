@@ -15,6 +15,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
 {
     private const int MaxLogEntries = 200;
     private static readonly DesktopRuntimeCarrier StreamCoreTls13 = new() { Name = "streamcore-v1", TlsVersion = "tls1.3" };
+    private static readonly DesktopRuntimeCarrier FastTcpRawTls13 = new() { Name = "fasttcp-raw", TlsVersion = "tls1.3" };
     private static readonly DesktopRuntimeCarrier TlsTcpTls13 = new() { Name = "tls-tcp-t1", TlsVersion = "tls1.3" };
     private static readonly DesktopRuntimeCarrier Http3Tls13 = new() { Name = "http3-exit", TlsVersion = "tls1.3" };
     private static readonly DesktopRuntimeError ConnectionLostError = DesktopRuntimeErrors.FromDiagnostic(
@@ -979,6 +980,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
         ClientCarrierKind.StreamCore => StreamCoreTls13,
         ClientCarrierKind.TlsTcp => TlsTcpTls13,
         ClientCarrierKind.QuicStream => Http3Tls13,
+        ClientCarrierKind.FastTcpRaw => FastTcpRawTls13,
         _ => null,
     };
 

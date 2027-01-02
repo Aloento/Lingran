@@ -68,6 +68,10 @@ public sealed class FastTcpRawDeviceOptions
     /// <summary>Test/embedding seam; when set it replaces the platform provider factory and no native provider is opened.</summary>
     public Func<INativePacketProvider>? NativeProviderFactory { get; init; }
 
+    /// <summary>Test/embedding seam returning a ready provider-neutral packet device (for example the in-memory device network).
+    /// When set no platform provider is opened; ownership of the returned device transfers to the caller.</summary>
+    public Func<IFastTcpPacketDevice>? PacketDeviceFactory { get; init; }
+
     public static FastTcpRawPlatform CurrentPlatform =>
         OperatingSystem.IsLinux() ? FastTcpRawPlatform.Linux :
         OperatingSystem.IsWindows() ? FastTcpRawPlatform.Windows : FastTcpRawPlatform.Unsupported;
@@ -81,7 +85,7 @@ public sealed class FastTcpRawDeviceOptions
             throw new ArgumentOutOfRangeException(nameof(PollMilliseconds), PollMilliseconds, "PollMilliseconds must be in 1..60000.");
         if (WinDivertQueueCapacity is < 1 or > 65536)
             throw new ArgumentOutOfRangeException(nameof(WinDivertQueueCapacity), WinDivertQueueCapacity, "WinDivertQueueCapacity must be in 1..65536.");
-        if (NativeProviderFactory is not null) return;
+        if (NativeProviderFactory is not null || PacketDeviceFactory is not null) return;
         FastTcpRawPlatform resolved = platform ?? CurrentPlatform;
         switch (resolved)
         {
@@ -120,6 +124,10 @@ public static class FastTcpRawDeviceFactory
         INativePacketProvider? provider = null;
         try
         {
+            if (options.PacketDeviceFactory is not null)
+            {
+                return options.PacketDeviceFactory() ?? throw new InvalidOperationException("The packet device factory returned null.");
+            }
             provider = options.NativeProviderFactory is not null
                 ? options.NativeProviderFactory() ?? throw new InvalidOperationException("The native provider factory returned null.")
                 : CreateProvider(options);

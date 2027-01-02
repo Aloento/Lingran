@@ -37,6 +37,45 @@ internal static class ServerHostPlanBuilder
         options ??= new ServerHostOptions();
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (options.FastTcpRaw is { } rawOptions)
+        {
+            try { rawOptions.Validate(); }
+            catch (ArgumentException exception)
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw", exception.Message));
+            }
+            if (options.AllowTls12Compatibility && options.FastTcpBootstrap?.AllowTls12CompatibilityForTesting != true)
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
+                    "Raw FastTCP requires TLS 1.3-only listeners; TLS 1.2 compatibility is not permitted."));
+            }
+            if (configuration.QuicStream is not { Profile: QuicStreamProfile.StreamCoreV1 })
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
+                    "Raw FastTCP requires quicStream.profile=streamCoreV1 so it can share the cover certificate, TS1Q admission and TCP exit policy."));
+            }
+            if (options.FastTcpBootstrap is null || !ReferenceEquals(options.FastTcpBootstrap.Authority, rawOptions.Authority))
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
+                    "Raw FastTCP requires the same bootstrap authority mounted on the Cover front door."));
+            }
+            if (configuration.QuicStream.TcpFallbackEnabled)
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
+                    "Raw FastTCP requires quicStream.tcpFallback=false; the raw listener and kernel T1 listener cannot share one TCP port."));
+            }
+            if (options.UseEphemeralPortsForTesting)
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
+                    "Raw FastTCP requires concrete listen and bootstrap target ports; ephemeral test ports are not supported."));
+            }
+            if (options.FastTcpBootstrap.TargetPort != configuration.QuicStream.Port)
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
+                    "The bootstrap target port must equal quicStream.port for the raw FastTCP listener."));
+            }
+        }
+
         var validation = ConfigValidator.Validate(configuration);
         if (validation.Count != 0)
         {
