@@ -348,6 +348,10 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
             AdaptiveBlockFailureTarget = 0.02,
             AdaptiveInitialLossEstimate = 0.05,
             AdaptiveLossEwmaAlpha = 0.10,
+            AdaptivePartialBlockParityScaling = true,
+            AdaptiveParitySuppressCongestionExpansion = false,
+            BbrStartupRateGuardMbps = 0.0,
+            BbrIgnoreCongestedLossBaseline = true,
         };
     }
 }
