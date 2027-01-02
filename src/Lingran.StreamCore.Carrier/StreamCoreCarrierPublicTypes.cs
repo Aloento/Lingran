@@ -46,6 +46,8 @@ public sealed record StreamCoreUdpServerStats
 
     public long HandshakeRetryResponses { get; init; }
     public long HandshakeAcceptResponses { get; init; }
+    /// <summary>Identical Accept datagrams resent for a valid-cookie Hello+cookie after the first Accept was taken; no second session is created.</summary>
+    public long HandshakeAcceptRetransmits { get; init; }
     public long HandshakeResponseFailures { get; init; }
     public long HandshakeProtocolViolations { get; init; }
     public long HandshakeProcessorErrors { get; init; }

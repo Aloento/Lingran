@@ -41,6 +41,7 @@ internal sealed class FateRateController : IRateController
     private long _startupHoldUntilUs;
     private long _startupPhaseStartUs;
     private double _startupFreshDeliveredMaxBps;
+    private double _startupPreviousReferenceBps;
     private int _drainRounds;
     private int _pendingDrainMinRounds;
     private int _pendingDrainMaxRounds;
@@ -165,6 +166,12 @@ internal sealed class FateRateController : IRateController
     private bool IsApplicationLimited(long nowUs) =>
         _lastApplicationLimitedUs >= 0 && nowUs >= _lastApplicationLimitedUs && nowUs - _lastApplicationLimitedUs <= 2 * _roundUs;
 
+    private long DeliveryWindowUs() =>
+        Math.Clamp(_hasRtt ? (long)(_srttUs * 2.0) : 100_000L, 50_000L, 500_000L);
+
+    private long StartupFreshnessUs() =>
+        DeliveryWindowUs() + (_hasRtt ? (long)(_srttUs * 0.5) : 0);
+
     public void OnDeliveryCounters(long nowUs, uint receivedPackets)
     {
         _lastSeenNowUs = nowUs;
@@ -189,7 +196,11 @@ internal sealed class FateRateController : IRateController
         _historyTimes[tail] = nowUs;
         _historyPackets[tail] = receivedPackets;
         _historyCount++;
-        long windowUs = Math.Clamp(_hasRtt ? (long)(_srttUs * 2.0) : 200_000L, 200_000L, 500_000L);
+        // Scale the delivery window with path RTT. A fixed 200 ms floor is ten RTTs on a 20 ms path and makes a
+        // Startup step (held for about one RTT) invisible until after the next round, so the controller mistakes the
+        // delayed sample for a delivery plateau and drains back to the initial rate. Keep >=50 ms of samples so the
+        // estimate still spans several 5 ms reports, and leave the 120 ms+ RTT window unchanged.
+        long windowUs = DeliveryWindowUs();
         uint chosenPackets = 0;
         long chosenTime = 0;
         bool found = false;
@@ -248,8 +259,11 @@ internal sealed class FateRateController : IRateController
         if (bps > _bestDeliveredBps) _bestDeliveredBps = bps;
         if (State == RateControlState.Startup && _hasRtt)
         {
-            long rttUs = (long)_srttUs + 5_000;
-            if (nowUs >= _startupPhaseStartUs + rttUs && bps > _startupFreshDeliveredMaxBps)
+            // The delivery sample spans the full window plus half an RTT of receiver-to-sender feedback delay.
+            // Waiting only one RTT let a sample taken after a pacing increase still average pre-increase send bursts,
+            // so Startup read its own stale rate as a plateau and drained back toward the initial rate.
+            long freshnessUs = StartupFreshnessUs();
+            if (nowUs >= _startupPhaseStartUs + freshnessUs && bps > _startupFreshDeliveredMaxBps)
                 _startupFreshDeliveredMaxBps = bps;
         }
     }
@@ -390,7 +404,18 @@ internal sealed class FateRateController : IRateController
         // otherwise the controller labels every round congested and the cooldown ramp-down collapses the rate.
         bool lossCeiling = lowSent >= _minLowRatePackets && LowLoss > _startupExtremeLossFraction && IsRttInflated();
         Congested = normalAlarm || startupExtreme || lossCeiling;
-        LossFactor = !Congested && LowLoss > 0 && LowLoss < 1.0 ? Math.Min(1.0 / (1.0 - LowLoss), _maxLossFactor) : 1.0;
+        // Random loss must be compensated on every send-time bucket, not only on packets sent in Cruise. Startup
+        // and Probe bursts are attributed to the high-rate bucket, so using LowLoss alone left LossFactor at 1.0
+        // exactly while the controller was growing or probing. On a 5-20% random-loss path the delivered counter
+        // then reads only (1-loss) of the offered rate: Startup compared that raw value against PacingRateBps *
+        // saturation and declared saturation at any rate (draining back toward the initial rate), while Cruise
+        // probes could not hold their gain. Only random loss is compensated: a congested regime or RTT inflation
+        // keeps LossFactor at 1.0.
+        long totalSent = lowSent + highSent;
+        long totalLost = lowLost + highLost;
+        double randomLoss = totalSent > 0 ? (double)totalLost / totalSent : 0.0;
+        bool compensateRandomLoss = !Congested && !IsRttInflated() && totalSent >= _minHighRatePackets && randomLoss > 0 && randomLoss < 1.0;
+        LossFactor = compensateRandomLoss ? Math.Min(1.0 / (1.0 - randomLoss), _maxLossFactor) : 1.0;
     }
 
     public void OnRound(long nowUs)
@@ -432,17 +457,40 @@ internal sealed class FateRateController : IRateController
                 // old 50 ms holds multiplied 100 -> 150 -> 225 -> 337 Mbps before any report arrived.
                 if (!_hasRtt || _srttUs <= 0 || _startupFreshDeliveredMaxBps <= 0) break;
                 double startupReference = _startupFreshDeliveredMaxBps > 0 ? _startupFreshDeliveredMaxBps : DeliveredRateMaxBps;
-                if (startupReference > 0 && PacingRateBps > 0 && startupReference < PacingRateBps * _startupSaturationRatio)
+                // Delivered counters count received wire packets, so on a random-loss path they read only
+                // offered * (1 - loss). Compensate only the saturation comparison with the bounded LossFactor
+                // (non-congested, RTT not inflated); growth and its overshoot cap stay anchored to raw delivery so a
+                // lossy high-RTT Startup cannot compound a larger pacing raise.
+                double startupSaturationReference = startupReference * (LossFactor > 1.0 ? LossFactor : 1.0);
+                if (startupSaturationReference > 0 && PacingRateBps > 0 && startupSaturationReference < PacingRateBps * _startupSaturationRatio)
                 {
                     LastTransitionReason = "drain-saturation";
                     EnterDrain(_drainMinRounds, _drainMaxRounds);
                     break;
                 }
+                // On a high-RTT path the fresh-delivery interval is hundreds of ms. Letting Startup jump from
+                // 75 to 150 Mbps and hold that rate for a full fresh window built >1.5 MiB of excess queue in a
+                // shallow 1 MiB bottleneck, causing queue loss, inflated adaptive parity and head-of-line stalls.
+                // Bound each step to the loss-adjusted delivery estimate plus a small byte budget per fresh
+                // window, and end Startup on the first reference plateau instead of dwelling at overshoot.
+                if (_startupPreviousReferenceBps > 0
+                    && startupReference <= _startupPreviousReferenceBps * 1.05
+                    && PacingRateBps > startupReference * 1.05)
+                {
+                    LastTransitionReason = "drain-startup-plateau";
+                    EnterDrain(_drainMinRounds, _drainMaxRounds);
+                    break;
+                }
+                _startupPreviousReferenceBps = startupReference;
                 _stateRounds++;
                 double fromPrevious = PacingRateBps * _startupGain;
                 double fromDelivered = startupReference > 0 ? startupReference * 1.2 : 0.0;
                 double next = Math.Max(fromPrevious, fromDelivered);
                 if (startupReference > 0) next = Math.Min(next, startupReference * _startupOvershootCapRatio);
+                double startupLoss = !IsRttInflated() && HighLoss > 0 && HighLoss < 0.5 ? HighLoss : 0.0;
+                double lossAdjustedReference = startupReference / (1.0 - startupLoss);
+                double pacingBudgetBps = 512.0 * 1024.0 * 8.0 * 1_000_000.0 / Math.Max(1L, StartupFreshnessUs());
+                next = Math.Min(next, lossAdjustedReference + pacingBudgetBps);
                 PacingRateBps = Math.Max(next, _cfg.InitialRateMbps * 1_000_000.0);
                 long holdDurationUs = Math.Max(_roundUs, (long)(_srttUs * 1.10) + 10_000);
                 _startupHoldUntilUs = nowUs + holdDurationUs;
@@ -507,6 +555,7 @@ internal sealed class FateRateController : IRateController
                     _startupHoldUntilUs = 0;
                     _startupPhaseStartUs = nowUs;
                     _startupFreshDeliveredMaxBps = 0;
+                    _startupPreviousReferenceBps = 0;
                     _cruiseRoundsSinceProbe = 0;
                     PacingRateBps = Math.Max(PacingRateBps * _startupGain, currentBps * _startupGain);
                     break;
@@ -569,6 +618,7 @@ internal sealed class FateRateController : IRateController
         _pendingDrainMinRounds = minRounds;
         _pendingDrainMaxRounds = maxRounds;
         _startupHoldUntilUs = 0;
+        _startupPreviousReferenceBps = 0;
         _rttCongestedRounds = 0;
         PacingRateBps = DrainRateBps();
     }

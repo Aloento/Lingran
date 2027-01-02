@@ -148,11 +148,12 @@ public sealed class WireAndHandshakeTests
         Assert.Equal(id, taken.SessionId);
         Assert.Equal(0, server.PendingHandshakes);
         Assert.False(server.TryTakePending(id, out _));
-        // After take, the consumed SessionId is a bounded replay tombstone: a valid-cookie Hello replay is dropped
-        // (no second Accept, no AcceptedContext, no pending allocation).
+        // After take, the consumed SessionId is a bounded replay tombstone: a valid-cookie Hello replay regenerates
+        // the identical Accept as a response-only replay (null context, no second pending allocation or session).
         StreamCoreHandshakeDecision replayAccept = server.ProcessDatagram(helloWithCookie, remote, 2000, response);
-        Assert.Equal(StreamCoreHandshakeAction.Drop, replayAccept.Action);
-        Assert.Equal(0, replayAccept.ResponseLength);
+        Assert.Equal(StreamCoreHandshakeAction.SendAccept, replayAccept.Action);
+        Assert.Equal(88, replayAccept.ResponseLength);
+        Assert.Equal(firstAccept, response.AsSpan(0, replayAccept.ResponseLength).ToArray());
         Assert.Null(replayAccept.AcceptedContext);
         Assert.Equal(0, server.PendingHandshakes);
         Assert.False(server.TryTakePending(id, out _));
@@ -162,11 +163,16 @@ public sealed class WireAndHandshakeTests
         Assert.Equal(id2, accepted2.AcceptedContext!.Value.SessionId);
         Assert.Equal(1, server.PendingHandshakes);
         Assert.True(server.TryTakePending(id2, out _));
-        Assert.Equal(StreamCoreHandshakeAction.Drop, server.ProcessDatagram(h2, remote, 2002, response).Action);
+        StreamCoreHandshakeDecision replay2 = server.ProcessDatagram(h2, remote, 2002, response);
+        Assert.Equal(StreamCoreHandshakeAction.SendAccept, replay2.Action);
+        Assert.Null(replay2.AcceptedContext);
+        Assert.Equal(0, server.PendingHandshakes);
         // Explicit cleanup reclaims consumed tombstones without needing new traffic; the first SessionId can then allocate once again.
         server.Cleanup(7000);
         StreamCoreHandshakeDecision acceptedAgain = server.ProcessDatagram(helloWithCookie, remote, 7001, response);
         Assert.Equal(StreamCoreHandshakeAction.SendAccept, acceptedAgain.Action);
+        Assert.NotNull(acceptedAgain.AcceptedContext);
+        Assert.Equal(firstAccept, response.AsSpan(0, acceptedAgain.ResponseLength).ToArray());
         Assert.Equal(1, server.PendingHandshakes);
         Assert.True(server.TryTakePending(id, out _));
         server.Cleanup(20000);

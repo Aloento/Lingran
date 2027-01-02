@@ -56,6 +56,10 @@ public sealed record StreamCoreSessionStats
     public double ControlMinSrttMs { get; init; }
     public double ControlLossEwma { get; init; }
     public double ControlLossBaseline { get; init; }
+    public double ControlLossFactor { get; init; }
+    public double ControlLowLoss { get; init; }
+    public double ControlHighLoss { get; init; }
+    public bool ControlCongested { get; init; }
     public long ControlCongestionEvents { get; init; }
     public long ControlProbes { get; init; }
     public int CurrentBaseParityRows { get; init; }
@@ -1141,6 +1145,10 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 },
                 ControlLossEwma = _controller is BbrRateController bbr2 ? bbr2.LossEwma : 0,
                 ControlLossBaseline = _controller is BbrRateController bbr3 ? bbr3.LossBaseline : 0,
+                ControlLossFactor = _controller is FateRateController fateLoss ? fateLoss.LossFactor : _controller is BbrRateController bbrLoss ? bbrLoss.LossFactor : 1.0,
+                ControlLowLoss = _controller is FateRateController fateLow ? fateLow.LowLoss : 0,
+                ControlHighLoss = _controller is FateRateController fateHigh ? fateHigh.HighLoss : 0,
+                ControlCongested = _controller is FateRateController fateCong ? fateCong.Congested : false,
                 ControlCongestionEvents = _controller is BbrRateController bbr4 ? bbr4.CongestionEvents : 0,
                 ControlProbes = _controller switch
                 {

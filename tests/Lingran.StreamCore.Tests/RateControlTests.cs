@@ -186,7 +186,10 @@ public sealed class RateControlTests
         // by 80ms/SRTT (1.1667x at 120 ms RTT for 1.25); a plateau then falls back to 1.05x instead of repeating
         // the overshoot for multiple 1.5-RTT intervals (which overflowed shallow queues at high RTT).
         Assert.InRange(maxPace, expectedPeak * 0.98, expectedPeak * 1.02);
-        Assert.InRange(overdriveSteps, 1, 5);
+        // At 120 ms RTT the startup update waits for one delivery window plus half an RTT of feedback delay
+        // (~325 ms), so the first growing interval spans about 7 rounds of 50 ms before the plateau update drops
+        // pacing to the 1.05x probe cap. It must still not repeat the 1.18x overshoot for several intervals.
+        Assert.InRange(overdriveSteps, 1, 8);
         Assert.NotEqual(RateControlState.Startup, c.State);
         Assert.True(c.PacingRateBps <= 110e6, $"pacing stayed in overshoot: {c.PacingRateBps / 1e6:F1} Mbps");
     }
@@ -423,6 +426,55 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void Fate_HighRateBucketRandomLossIsCompensatedWithoutRttInflation()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0;
+        // Both Startup and Probe attribute their losses to the high-rate bucket. With the old LowLoss-only
+        // LossFactor the controller saw HighLoss but kept LossFactor at 1.0, comparing raw delivered bytes
+        // against the loss-free saturation threshold and unable to hold a probe gain on a random-loss path.
+        for (int i = 0; i < 8; i++)
+        {
+            now += 50_000;
+            c.OnRttSample(now, 120_000);
+            c.AddLossSample(now, 1000, 200, highRate: true);
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.OnRound(now);
+        }
+        Assert.InRange(c.HighLoss, 0.15, 0.25);
+        Assert.InRange(c.LossFactor, 1.15, 1.30);
+        Assert.False(c.Congested);
+    }
+
+    [Fact]
+    public void Fate_TwentyPercentRandomLossAt120msStartupGrowsPastInitialRate()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; double maxPace = 0;
+        for (int i = 0; i < 240; i++)
+        {
+            now += 50_000;
+            double offered = Math.Min(c.PacingRateBps, 100e6);
+            double sent = offered * 0.05 / 8.0 / Wire;
+            packets += sent * 0.8;
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.AddLossSample(now, Math.Max(1, (long)Math.Round(sent)), (long)Math.Round(sent * 0.2), highRate: true);
+            c.OnRttSample(now, 120_000);
+            c.OnRound(now);
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        Assert.InRange(c.HighLoss, 0.12, 0.28);
+        Assert.InRange(c.LossFactor, 1.10, 1.50);
+        Assert.False(c.Congested);
+        Assert.True(maxPace >= 90e6, $"20% loss at 120 ms RTT never grew past {maxPace / 1e6:F1} Mbps");
+        Assert.True(c.PacingRateBps >= 70e6, $"20% loss at 120 ms RTT collapsed pacing to {c.PacingRateBps / 1e6:F1} Mbps");
+    }
+
+    [Fact]
     public void Fate_StartupDoesNotGrowBeforeFirstRttFeedback()
     {
         var cfg = FateConfig(initialMbps: 100.0);
@@ -438,6 +490,28 @@ public sealed class RateControlTests
         }
         Assert.Equal(100e6, c.PacingRateBps, 6);
         Assert.Equal(RateControlState.Startup, c.State);
+    }
+
+    [Fact]
+    public void Fate_HighRttStartupBoundsPacingGrowthAndLeavesOvershootOnPlateau()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; double maxPace = 0;
+        for (int i = 0; i < 240; i++)
+        {
+            FeedFateStep(c, ref now, ref packets, 100e6, 120_000);
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        // At 120 ms RTT the fresh-delivery window is ~300 ms. Startup must grow from 50 Mbps without a
+        // full 1.5x delivered-rate jump that would queue >1 MiB in a shallow bottleneck, and must leave the
+        // bounded overshoot as soon as fresh delivery plateaus instead of dwelling there for StartupMaxRounds.
+        Assert.InRange(maxPace, 90e6, 130e6);
+        Assert.NotEqual(RateControlState.Startup, c.State);
+        Assert.True(c.DeliveredRateMaxBps >= 85e6, $"delivery collapsed: {c.DeliveredRateMaxBps / 1e6:F1} Mbps");
+        Assert.True(c.PacingRateBps >= 80e6, $"pacing collapsed after plateau: {c.PacingRateBps / 1e6:F1} Mbps");
+        Assert.Contains(c.LastTransitionReason, new[] { "drain-startup-plateau", "cruise-drain-complete", "cruise-probe-complete", "probe" });
     }
 
     [Fact]

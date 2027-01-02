@@ -33,6 +33,7 @@ internal sealed class StreamCoreUdpCounters
     public long OutboundRejectedCanceledDatagrams;
     public long HandshakeRetryResponses;
     public long HandshakeAcceptResponses;
+    public long HandshakeAcceptRetransmits;
     public long HandshakeResponseFailures;
     public long HandshakeProtocolViolations;
     public long HandshakeProcessorErrors;

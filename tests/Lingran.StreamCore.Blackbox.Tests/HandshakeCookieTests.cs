@@ -106,9 +106,9 @@ public sealed class HandshakeCookieTests
         Assert.Equal(0, server.PendingHandshakes);
 
         StreamCoreHandshakeDecision replayDecision = server.ProcessDatagram(capture.CookieHello, capture.Remote, nowMs, response);
-        Assert.NotEqual(StreamCoreHandshakeAction.SendAccept, replayDecision.Action);
+        Assert.Equal(StreamCoreHandshakeAction.SendAccept, replayDecision.Action);
         Assert.Null(replayDecision.AcceptedContext);
-        Assert.True(replayDecision.ResponseLength >= 0);
+        Assert.Equal(acceptDecision.ResponseLength, replayDecision.ResponseLength);
         Assert.True(replayDecision.ResponseLength <= capture.CookieHello.Length * 3);
         Assert.Equal(0, server.PendingHandshakes);
         Assert.False(server.TryTakePending(capture.Info.SessionId, out _));
