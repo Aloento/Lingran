@@ -104,7 +104,8 @@ public sealed class TunnelClientSession : IAsyncDisposable
                 muxOptions,
                 openHandler: null,
                 onClosed: session.OnMuxClosed,
-                abortTransport: () => { _ = session._admittedLifetime!.DisposeQuietlyAsync(); });
+                abortTransport: () => { _ = session._admittedLifetime!.DisposeQuietlyAsync(); },
+                statsProvider: () => tlsSession.GetStreamCoreStats());
             Volatile.Write(ref session._mux, mux);
             mux.Start();
             return session;

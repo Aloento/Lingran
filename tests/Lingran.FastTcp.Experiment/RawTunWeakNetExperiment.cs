@@ -89,9 +89,13 @@ internal static class RawTunWeakNetExperiment
         }
     }
 
-    private static TunnelFlowMuxOptions CreateMuxOptions(long flowWindowBytes) => new()
+    private static TunnelFlowMuxOptions CreateMuxOptions(long flowWindowBytes, FastTcpWeakNetBench.ProtocolTuning tuning) => new()
     {
         FlowReceiveWindowBytes = (int)flowWindowBytes,
+        AdaptiveFlowWindow = tuning.AdaptiveFlowWindow,
+        AdaptiveFlowWindowMinBytes = tuning.AdaptiveFlowWindowMinBytes,
+        AdaptiveFlowWindowBdpFactor = tuning.AdaptiveFlowWindowBdpFactor,
+        AdaptiveFlowWindowUpgradeMbps = tuning.AdaptiveFlowWindowUpgradeMbps,
         MaxConcurrentFlows = 8,
         FlowOpenTimeout = TimeSpan.FromSeconds(10),
         IdleTimeout = TimeSpan.FromSeconds(30),
@@ -145,7 +149,7 @@ internal static class RawTunWeakNetExperiment
         {
             Authorizer = new AllowAllExitAuthorizer(),
             Connector = new SocketTcpExitConnector(),
-            MuxOptions = CreateMuxOptions(flowWindowBytes),
+            MuxOptions = CreateMuxOptions(flowWindowBytes, tuning),
             MaxConcurrentSessions = 2,
             MaxConcurrentFlows = 8,
             RelayBufferSize = 64 * 1024,
@@ -276,7 +280,7 @@ internal static class RawTunWeakNetExperiment
         try
         {
             tlsSession = await carrier.ConnectTlsAsync(clientTlsOptions, 0, timeout.Token).ConfigureAwait(false);
-            tunnelClient = TunnelClientSession.CreateAdmitted(tlsSession.Session, CreateMuxOptions(flowWindowBytes));
+        tunnelClient = TunnelClientSession.CreateAdmitted(tlsSession.Session, CreateMuxOptions(flowWindowBytes, tuning));
             await WaitForFileAsync(Path.Combine(runDir, "admitted"), timeoutSeconds, "server admitted marker").ConfigureAwait(false);
             flow = await tunnelClient.OpenFlowAsync(TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, backendPort)), timeout.Token).ConfigureAwait(false);
             Process process = Process.GetCurrentProcess();

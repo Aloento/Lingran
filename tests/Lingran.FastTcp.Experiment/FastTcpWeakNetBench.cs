@@ -50,7 +50,13 @@ internal static class FastTcpWeakNetBench
         public double RttAlarmMinMs = 10.0;
         public double LossSpikeFraction = 0.08;
         public int TailFlushMs = 1;
+        public double StartupRateGuardMbps = 0.0;
         public bool CongestionAwareParity = false;
+        public bool BbrIgnoreCongestedLossBaseline = false;
+        public bool AdaptiveFlowWindow = false;
+        public int AdaptiveFlowWindowMinBytes = 1024 * 1024;
+        public double AdaptiveFlowWindowBdpFactor = 2.0;
+        public double AdaptiveFlowWindowUpgradeMbps = 35.0;
     }
 
     public static async Task<int> RunAsync(string[] args)
@@ -106,7 +112,13 @@ internal static class FastTcpWeakNetBench
                 case "--rtt-alarm-min-ms": tuning.RttAlarmMinMs = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--loss-spike-fraction": tuning.LossSpikeFraction = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--tail-flush-ms": tuning.TailFlushMs = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--startup-rate-guard": tuning.StartupRateGuardMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--congestion-aware-parity": tuning.CongestionAwareParity = ParseBool(Value(), "--congestion-aware-parity"); break;
+                case "--bbr-ignore-congested-loss-baseline": tuning.BbrIgnoreCongestedLossBaseline = ParseBool(Value(), "--bbr-ignore-congested-loss-baseline"); break;
+                case "--adaptive-flow-window": tuning.AdaptiveFlowWindow = ParseBool(Value(), "--adaptive-flow-window"); break;
+                case "--adaptive-flow-window-min-bytes": tuning.AdaptiveFlowWindowMinBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--adaptive-flow-window-bdp-factor": tuning.AdaptiveFlowWindowBdpFactor = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--adaptive-flow-window-upgrade-mbps": tuning.AdaptiveFlowWindowUpgradeMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--bytes-mib": totalMib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--warmup-mib": warmupMib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--queue-kib": queueKib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
@@ -195,6 +207,10 @@ internal static class FastTcpWeakNetBench
         if (!(t.RttAlarmMinMs >= 0 && t.RttAlarmMinMs < 5000)) throw new ArgumentException("--rtt-alarm-min-ms must be in [0,5000).");
         if (!(t.LossSpikeFraction >= 0 && t.LossSpikeFraction <= 1)) throw new ArgumentException("--loss-spike-fraction must be in [0,1].");
         if (t.TailFlushMs < 0 || t.TailFlushMs > 1000) throw new ArgumentException("--tail-flush-ms must be 0..1000.");
+        if (!(t.StartupRateGuardMbps >= 0 && t.StartupRateGuardMbps < 10000)) throw new ArgumentException("--startup-rate-guard must be in [0,10000).");
+        if (t.AdaptiveFlowWindowMinBytes < 4096 || t.AdaptiveFlowWindowMinBytes > TunnelProtocol.MaxFlowWindowBytes) throw new ArgumentException("--adaptive-flow-window-min-bytes must be in 4096..16777216.");
+        if (!(t.AdaptiveFlowWindowBdpFactor >= 1.0 && t.AdaptiveFlowWindowBdpFactor <= 8.0)) throw new ArgumentException("--adaptive-flow-window-bdp-factor must be in [1,8].");
+        if (!(t.AdaptiveFlowWindowUpgradeMbps >= 1.0 && t.AdaptiveFlowWindowUpgradeMbps <= 1000.0)) throw new ArgumentException("--adaptive-flow-window-upgrade-mbps must be in [1,1000].");
     }
 
     internal static bool TrySetTuningOption(ProtocolTuning tuning, string arg, Func<string> value)
@@ -224,7 +240,13 @@ internal static class FastTcpWeakNetBench
             case "--rtt-alarm-min-ms": tuning.RttAlarmMinMs = double.Parse(value(), CultureInfo.InvariantCulture); return true;
             case "--loss-spike-fraction": tuning.LossSpikeFraction = double.Parse(value(), CultureInfo.InvariantCulture); return true;
             case "--tail-flush-ms": tuning.TailFlushMs = int.Parse(value(), CultureInfo.InvariantCulture); return true;
-            case "--congestion-aware-parity": tuning.CongestionAwareParity = value().ToLowerInvariant() is "on" or "true" or "1"; return true;
+            case "--startup-rate-guard": tuning.StartupRateGuardMbps = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+                case "--congestion-aware-parity": tuning.CongestionAwareParity = value().ToLowerInvariant() is "on" or "true" or "1"; return true;
+                case "--bbr-ignore-congested-loss-baseline": tuning.BbrIgnoreCongestedLossBaseline = ParseBool(value(), "--bbr-ignore-congested-loss-baseline"); return true;
+                case "--adaptive-flow-window": tuning.AdaptiveFlowWindow = ParseBool(value(), "--adaptive-flow-window"); return true;
+                case "--adaptive-flow-window-min-bytes": tuning.AdaptiveFlowWindowMinBytes = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+                case "--adaptive-flow-window-bdp-factor": tuning.AdaptiveFlowWindowBdpFactor = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+                case "--adaptive-flow-window-upgrade-mbps": tuning.AdaptiveFlowWindowUpgradeMbps = double.Parse(value(), CultureInfo.InvariantCulture); return true;
             default: return false;
         }
     }
@@ -255,7 +277,13 @@ internal static class FastTcpWeakNetBench
             "--rtt-alarm-min-ms", t.RttAlarmMinMs.ToString("R", CultureInfo.InvariantCulture),
             "--loss-spike-fraction", t.LossSpikeFraction.ToString("R", CultureInfo.InvariantCulture),
             "--tail-flush-ms", t.TailFlushMs.ToString(CultureInfo.InvariantCulture),
+            "--startup-rate-guard", t.StartupRateGuardMbps.ToString("R", CultureInfo.InvariantCulture),
             "--congestion-aware-parity", t.CongestionAwareParity ? "on" : "off",
+            "--bbr-ignore-congested-loss-baseline", t.BbrIgnoreCongestedLossBaseline ? "on" : "off",
+            "--adaptive-flow-window", t.AdaptiveFlowWindow ? "on" : "off",
+            "--adaptive-flow-window-min-bytes", t.AdaptiveFlowWindowMinBytes.ToString(CultureInfo.InvariantCulture),
+            "--adaptive-flow-window-bdp-factor", t.AdaptiveFlowWindowBdpFactor.ToString("R", CultureInfo.InvariantCulture),
+            "--adaptive-flow-window-upgrade-mbps", t.AdaptiveFlowWindowUpgradeMbps.ToString("R", CultureInfo.InvariantCulture),
         });
     }
 
@@ -284,7 +312,13 @@ internal static class FastTcpWeakNetBench
         ["rttAlarmMinMs"] = t.RttAlarmMinMs,
         ["lossSpikeFraction"] = t.LossSpikeFraction,
         ["tailFlushMs"] = t.TailFlushMs,
-        ["congestionAwareParity"] = t.CongestionAwareParity,
+        ["startupRateGuardMbps"] = t.StartupRateGuardMbps,
+            ["congestionAwareParity"] = t.CongestionAwareParity,
+            ["bbrIgnoreCongestedLossBaseline"] = t.BbrIgnoreCongestedLossBaseline,
+            ["adaptiveFlowWindow"] = t.AdaptiveFlowWindow,
+            ["adaptiveFlowWindowMinBytes"] = t.AdaptiveFlowWindowMinBytes,
+            ["adaptiveFlowWindowBdpFactor"] = t.AdaptiveFlowWindowBdpFactor,
+            ["adaptiveFlowWindowUpgradeMbps"] = t.AdaptiveFlowWindowUpgradeMbps,
     };
 
     internal static ProtocolConfig CreateProtocol(double rateMbps, int symbolBytes, bool recordLook, ProtocolTuning? tuning = null)
@@ -336,6 +370,8 @@ internal static class FastTcpWeakNetBench
             BbrRttAlarmMinMs = tuning.RttAlarmMinMs,
             BbrLossSpikeFraction = tuning.LossSpikeFraction,
             BbrStartupOvershootCapRatio = tuning.StartupOvershootCap,
+            BbrStartupRateGuardMbps = tuning.StartupRateGuardMbps,
+            BbrIgnoreCongestedLossBaseline = tuning.BbrIgnoreCongestedLossBaseline,
             BbrBandwidthFilterMs = 2000,
             BbrPacingMargin = tuning.PacingMargin,
             ProbeGain = tuning.ProbeGain,
@@ -400,6 +436,10 @@ internal static class FastTcpWeakNetBench
         var muxOptions = new TunnelFlowMuxOptions
         {
             FlowReceiveWindowBytes = flowWindowBytes,
+            AdaptiveFlowWindow = tuning.AdaptiveFlowWindow,
+            AdaptiveFlowWindowMinBytes = tuning.AdaptiveFlowWindowMinBytes,
+            AdaptiveFlowWindowBdpFactor = tuning.AdaptiveFlowWindowBdpFactor,
+            AdaptiveFlowWindowUpgradeMbps = tuning.AdaptiveFlowWindowUpgradeMbps,
             MaxConcurrentFlows = 8,
             FlowOpenTimeout = TimeSpan.FromSeconds(10),
             IdleTimeout = TimeSpan.FromSeconds(30),

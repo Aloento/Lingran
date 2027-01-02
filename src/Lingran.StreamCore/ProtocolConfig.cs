@@ -50,6 +50,12 @@ public sealed class ProtocolConfig
     public int ProbeIntervalRounds { get; init; } = 8;
     public int RoundMs { get; init; } = 50;
     public double InitialRateMbps { get; init; } = 50.0;
+    /// <summary>Optional BBR startup guard: when positive, Startup begins at min(InitialRateMbps, this rate) and may
+    /// climb back toward InitialRateMbps using the configured startup overshoot while feedback stays uncongested.
+    /// Zero disables the guard and preserves the historical initial-rate behavior.</summary>
+    public double BbrStartupRateGuardMbps { get; init; }
+    /// <summary>Opt-in BBR capacity guard: Startup/Drain/queue-inflated loss buckets are not learned as the random path loss baseline.</summary>
+    public bool BbrIgnoreCongestedLossBaseline { get; init; }
     public double FloorMbps { get; init; } = 1.0;
     public double LossAlarmFraction { get; init; } = 0.02;
     public double RttAlarmFraction { get; init; } = 0.25;
@@ -254,6 +260,8 @@ public sealed class ProtocolConfig
         if (ProbeIntervalRounds < 2 || ProbeIntervalRounds > 1000) throw new ArgumentOutOfRangeException(nameof(ProbeIntervalRounds));
         if (RoundMs < 5 || RoundMs > 1000) throw new ArgumentOutOfRangeException(nameof(RoundMs));
         if (!(InitialRateMbps > 0) || !(FloorMbps > 0)) throw new ArgumentOutOfRangeException(nameof(InitialRateMbps));
+        if (!double.IsFinite(BbrStartupRateGuardMbps) || BbrStartupRateGuardMbps < 0)
+            throw new ArgumentOutOfRangeException(nameof(BbrStartupRateGuardMbps));
         if (!(LossAlarmFraction > 0 && LossAlarmFraction < 1)) throw new ArgumentOutOfRangeException(nameof(LossAlarmFraction));
         if (!(RttAlarmFraction >= 0 && RttAlarmFraction < 2)) throw new ArgumentOutOfRangeException(nameof(RttAlarmFraction));
         if (!(RttAlarmMinMs >= 0)) throw new ArgumentOutOfRangeException(nameof(RttAlarmMinMs));

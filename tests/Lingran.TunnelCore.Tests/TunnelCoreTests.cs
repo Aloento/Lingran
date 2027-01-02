@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using Lingran.Auth;
 using Lingran.Entry;
 using Lingran.Exit;
+using Lingran.StreamCore;
 using Lingran.StreamCore.Security;
 using Lingran.TunnelCore;
 
@@ -236,6 +237,103 @@ public sealed class TunnelCoreSessionTests
         Exception? failure = await closed.Task.WaitAsync(timeout.Token);
         Assert.IsType<TunnelProtocolException>(failure);
         await server.Completion.WaitAsync(timeout.Token);
+    }
+
+    [Fact]
+    public void Adaptive_flow_window_options_validate_bounds_and_stay_inert_when_disabled()
+    {
+        var valid = new TunnelFlowMuxOptions
+        {
+            FlowReceiveWindowBytes = 64 * 1024,
+            AdaptiveFlowWindow = true,
+            AdaptiveFlowWindowMinBytes = 4096,
+            AdaptiveFlowWindowBdpFactor = 2.0,
+            AdaptiveFlowWindowUpgradeMbps = 35.0,
+        };
+        valid.Validate();
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TunnelFlowMuxOptions
+        {
+            FlowReceiveWindowBytes = 64 * 1024,
+            AdaptiveFlowWindow = true,
+            AdaptiveFlowWindowMinBytes = 128 * 1024,
+        }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TunnelFlowMuxOptions
+        {
+            FlowReceiveWindowBytes = 64 * 1024,
+            AdaptiveFlowWindow = true,
+            AdaptiveFlowWindowMinBytes = 4096,
+            AdaptiveFlowWindowBdpFactor = 0.5,
+        }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TunnelFlowMuxOptions
+        {
+            FlowReceiveWindowBytes = 64 * 1024,
+            AdaptiveFlowWindow = true,
+            AdaptiveFlowWindowMinBytes = 4096,
+            AdaptiveFlowWindowUpgradeMbps = 0,
+        }.Validate());
+        new TunnelFlowMuxOptions
+        {
+            FlowReceiveWindowBytes = 16 * 1024,
+            AdaptiveFlowWindow = false,
+            AdaptiveFlowWindowMinBytes = 1 << 20,
+        }.Validate();
+    }
+
+    [Fact]
+    public async Task Adaptive_flow_window_bounds_startup_in_flight_data_and_preserves_exact_bytes()
+    {
+        (Stream a, Stream b) = DuplexStream.CreatePair();
+        var options = new TunnelFlowMuxOptions
+        {
+            FlowReceiveWindowBytes = 64 * 1024,
+            AdaptiveFlowWindow = true,
+            AdaptiveFlowWindowMinBytes = 4096,
+            AdaptiveFlowWindowBdpFactor = 2.0,
+            AdaptiveFlowWindowUpgradeMbps = 35.0,
+            MaxConcurrentFlows = 8,
+            FlowOpenTimeout = TimeSpan.FromSeconds(5),
+            IdleTimeout = TimeSpan.FromSeconds(30),
+        };
+        var stats = new StreamCoreSessionStats { ControlDeliveredMaxMbps = 1.0, ControlMinSrttMs = 5.0 };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        byte[] payload = new byte[96 * 1024 + 17];
+        for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((i * 13 + 5) & 0xff);
+        byte[] received = new byte[payload.Length];
+        int receivedCount = 0;
+        await using var server = new TunnelFlowMuxConnection(a, false, options,
+            (_, _, _) => ValueTask.FromResult(new TunnelServerOpenOutcome(TcpExitStatus.Success, async (flow, ct) =>
+            {
+                await gate.Task.WaitAsync(ct).ConfigureAwait(false);
+                int offset = 0;
+                while (offset < received.Length)
+                {
+                    int read = await flow.ReadAsync(received.AsMemory(offset), ct).ConfigureAwait(false);
+                    if (read == 0) break;
+                    offset += read;
+                }
+                receivedCount = offset;
+            })), null, null, () => stats);
+        await using var client = new TunnelFlowMuxConnection(b, true, options, null, null, null, () => stats);
+        server.Start();
+        client.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        TunnelFlow flow = await client.OpenClientFlowAsync(
+            TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, 8080)), timeout.Token);
+        Task write = Task.Run(async () =>
+        {
+            await WriteAllAsync(flow, payload, timeout.Token).ConfigureAwait(false);
+            await flow.CompleteWritesAsync(timeout.Token).ConfigureAwait(false);
+        }, timeout.Token);
+        await Task.Delay(150, timeout.Token);
+        // Peer granted 64 KiB, but the adaptive local cap at the 4 KiB floor must stop the writer before it can
+        // fill the whole advertised window while the backend is not reading yet.
+        Assert.False(write.IsCompleted);
+        gate.TrySetResult();
+        await write.WaitAsync(timeout.Token);
+        await WaitUntilAsync(() => receivedCount == payload.Length, TimeSpan.FromSeconds(10));
+        Assert.Equal(payload.Length, receivedCount);
+        Assert.Equal(payload, received);
+        await flow.DisposeAsync();
     }
 
     private sealed class CountingAuthorizer : ITcpExitAuthorizer

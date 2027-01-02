@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net.Security;
 using Lingran.Entry;
 using Lingran.Exit;
+using Lingran.StreamCore;
 
 namespace Lingran.TunnelCore;
 
@@ -19,6 +20,12 @@ public sealed class TunnelFlow : IEntryTcpFlow
     private readonly uint _id;
     private readonly int _windowBytes;
     private readonly int _creditThreshold;
+    private readonly bool _adaptiveWindowEnabled;
+    private readonly int _adaptiveMinBytes;
+    private readonly double _adaptiveBdpFactor;
+    private readonly double _adaptiveUpgradeBps;
+    private readonly Func<StreamCoreSessionStats?>? _statsProvider;
+    private static readonly bool AdaptiveDiag = Environment.GetEnvironmentVariable("LINGRAN_TUNNEL_DIAG_ADAPTIVE") == "1";
     private readonly object _gate = new();
     private readonly Queue<Segment> _recvQueue = new();
     private int _headOffset;
@@ -28,6 +35,13 @@ public sealed class TunnelFlow : IEntryTcpFlow
     private TaskCompletionSource? _pulse;
     private long _bufferedBytes;
     private long _sendWindow;
+    private long _uncreditedBytes;
+    private int _adaptiveTargetBytes;
+    private long _adaptiveTargetStamp;
+    private long _creditSampleStartStamp;
+    private long _creditSampleBytes;
+    private bool _adaptiveFullWindow;
+    private int _creditHighSamples;
     private int _recvWindowRemaining;
     private int _pendingWindowUpdate;
     private bool _open;
@@ -44,14 +58,53 @@ public sealed class TunnelFlow : IEntryTcpFlow
     private Action? _onClosed;
     private int _disposed;
 
-    internal TunnelFlow(TunnelFlowMuxConnection owner, uint id, int windowBytes, bool clientOpened)
+    internal TunnelFlow(TunnelFlowMuxConnection owner, uint id, TunnelFlowMuxOptions options, bool clientOpened,
+        Func<StreamCoreSessionStats?>? statsProvider = null)
     {
         _owner = owner;
         _id = id;
+        int windowBytes = options.FlowReceiveWindowBytes;
         _windowBytes = windowBytes;
-        _creditThreshold = Math.Max(1, windowBytes / 4);
+        _adaptiveWindowEnabled = options.AdaptiveFlowWindow && statsProvider is not null;
+        _creditThreshold = _adaptiveWindowEnabled
+            ? Math.Max(1, Math.Min(windowBytes, options.AdaptiveFlowWindowMinBytes) / 4)
+            : Math.Max(1, windowBytes / 4);
         _recvWindowRemaining = windowBytes;
+        _statsProvider = statsProvider;
+        _adaptiveMinBytes = Math.Min(windowBytes, options.AdaptiveFlowWindowMinBytes);
+        _adaptiveBdpFactor = options.AdaptiveFlowWindowBdpFactor;
+        _adaptiveUpgradeBps = options.AdaptiveFlowWindowUpgradeMbps * 1_000_000.0;
+        _adaptiveTargetBytes = _adaptiveWindowEnabled ? _adaptiveMinBytes : windowBytes;
         _openResultPending = clientOpened;
+    }
+
+    // Called under _gate. The delivered-rate max and minimum smoothed RTT describe the path capacity without the
+    // transient queue-inflated SRTT of a startup burst. Cached briefly because every application write polls credit.
+    private int AdaptiveTargetBytesLocked()
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (_adaptiveTargetStamp != 0 && now - _adaptiveTargetStamp < Stopwatch.Frequency / 50) return _adaptiveTargetBytes;
+        _adaptiveTargetStamp = now;
+        if (_adaptiveFullWindow) return _adaptiveTargetBytes = _windowBytes;
+        StreamCoreSessionStats? stats = null;
+        try { stats = _statsProvider?.Invoke(); } catch (Exception) { }
+        double target = _adaptiveMinBytes;
+        if (stats is not null && stats.ControlDeliveredMaxMbps > 0)
+        {
+            double rttMs = stats.ControlMinSrttMs > 0 ? stats.ControlMinSrttMs : stats.ControlSrttMs;
+            if (rttMs > 0)
+            {
+                double bdpBytes = stats.ControlDeliveredMaxMbps * 1_000_000.0 * (rttMs / 1000.0) / 8.0;
+                target = Math.Max(target, bdpBytes * _adaptiveBdpFactor);
+            }
+        }
+        int nextTarget = (int)Math.Clamp(target, 4096.0, _windowBytes);
+        if (AdaptiveDiag && nextTarget != _adaptiveTargetBytes)
+        {
+            Console.Error.WriteLine($"TUNNELADAPT target={nextTarget} prev={_adaptiveTargetBytes} deliveredMbps={stats?.ControlDeliveredMaxMbps:F2} minSrttMs={stats?.ControlMinSrttMs:F1} srttMs={stats?.ControlSrttMs:F1} uncredited={_uncreditedBytes} window={_windowBytes} full={_adaptiveFullWindow}");
+        }
+        _adaptiveTargetBytes = nextTarget;
+        return _adaptiveTargetBytes;
     }
 
     /// <summary>The peer-visible flow identifier (never reused on this TLS session).</summary>
@@ -237,6 +290,42 @@ public sealed class TunnelFlow : IEntryTcpFlow
             if (credit > TunnelProtocol.MaxFlowWindowBytes || _sendWindow + credit > TunnelProtocol.MaxFlowWindowBytes)
                 throw Violation("flow.window_overflow", "The tunnel peer granted send credit above the protocol maximum.");
             _sendWindow += credit;
+            if (_adaptiveWindowEnabled)
+            {
+                long returned = Math.Min(credit, _uncreditedBytes);
+                _uncreditedBytes -= returned;
+                if (returned > 0 && !_adaptiveFullWindow)
+                {
+                    long now = Stopwatch.GetTimestamp();
+                    if (_creditSampleStartStamp == 0)
+                    {
+                        _creditSampleStartStamp = now;
+                        _creditSampleBytes = returned;
+                    }
+                    else
+                    {
+                        _creditSampleBytes += returned;
+                        long elapsed = now - _creditSampleStartStamp;
+                        if (elapsed >= Stopwatch.Frequency / 2)
+                        {
+                            double bps = _creditSampleBytes * 8.0 * Stopwatch.Frequency / elapsed;
+                            // Require two consecutive 500 ms windows above the upgrade rate: the first window after
+                            // flow open can include credits for the pre-buffered startup burst, making a 30 Mbps path
+                            // briefly look faster than its link and prematurely opening the full window.
+                            _creditHighSamples = bps >= _adaptiveUpgradeBps ? _creditHighSamples + 1 : 0;
+                            if (_creditHighSamples >= 2)
+                            {
+                                if (AdaptiveDiag) Console.Error.WriteLine($"TUNNELADAPT_UPGRADE rateMbps={bps / 1e6:F1} bytes={_creditSampleBytes} elapsedMs={elapsed * 1000.0 / Stopwatch.Frequency:F1} window={_windowBytes}");
+                                _adaptiveFullWindow = true;
+                                _adaptiveTargetBytes = _windowBytes;
+                                _adaptiveTargetStamp = 0;
+                            }
+                            _creditSampleStartStamp = now;
+                            _creditSampleBytes = 0;
+                        }
+                    }
+                }
+            }
             PulseLocked();
         }
     }
@@ -358,14 +447,19 @@ public sealed class TunnelFlow : IEntryTcpFlow
                     if (_removed) throw new IOException("The tunnel flow is closed.");
                     if (!_open || _openResultPending) throw new InvalidOperationException("The tunnel flow is not open.");
                     if (_localFin) throw new InvalidOperationException("Writes were already completed on this tunnel flow.");
-                    if (_sendWindow <= 0)
+                    int localAvailable = _adaptiveWindowEnabled
+                        ? (int)Math.Min(int.MaxValue, (long)AdaptiveTargetBytesLocked() - _uncreditedBytes)
+                        : int.MaxValue;
+                    if (_sendWindow <= 0 || localAvailable <= 0)
                     {
                         wait = EnsurePulseLocked(ref _pulse);
                     }
                     else
                     {
                         take = (int)Math.Min(Math.Min(source.Length - offset, _sendWindow), TunnelProtocol.OutboundDataPayload);
+                        if (_adaptiveWindowEnabled) take = Math.Min(take, localAvailable);
                         _sendWindow -= take;
+                        if (_adaptiveWindowEnabled) _uncreditedBytes += take;
                     }
                 }
                 if (wait is not null)
