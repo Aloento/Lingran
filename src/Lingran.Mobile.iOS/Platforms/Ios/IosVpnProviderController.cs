@@ -13,6 +13,9 @@ namespace Lingran.Mobile.iOS.Platforms.Ios;
 public sealed class IosVpnProviderController : IIosVpnController
 {
     public const string ProviderBundleIdentifier = "to.aloen.lingran.tunnel";
+    // App-side state comes from NetworkExtension, which does not reveal which in-provider data plane
+    // (QUIC-L3 or ClientHost TUN) is active; keep the message neutral instead of claiming an L3 lease.
+    public const string ConnectedMessage = "NetworkExtension reported the packet tunnel as connected.";
     private readonly object _gate = new();
     private NETunnelProviderManager? _manager;
     private IosTunnelStatus _status = new(IosTunnelPhase.Stopped, IosTunnelSession.StoppedMessage);
@@ -31,7 +34,7 @@ public sealed class IosVpnProviderController : IIosVpnController
             }
             return native.Value switch
             {
-                NEVpnStatus.Connected => new IosTunnelStatus(IosTunnelPhase.Running, IosTunnelSession.RunningMessage),
+                NEVpnStatus.Connected => new IosTunnelStatus(IosTunnelPhase.Running, ConnectedMessage),
                 NEVpnStatus.Connecting => new IosTunnelStatus(IosTunnelPhase.Starting, "NetworkExtension is starting the packet tunnel."),
                 NEVpnStatus.Reasserting => new IosTunnelStatus(IosTunnelPhase.Reasserting, IosTunnelSession.ReassertingMessage),
                 NEVpnStatus.Disconnecting => new IosTunnelStatus(IosTunnelPhase.Stopping, "NetworkExtension is stopping the packet tunnel."),

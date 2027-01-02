@@ -1,4 +1,5 @@
 using Lingran.L3;
+using Lingran.Mobile.Core.Tun;
 
 namespace Lingran.Mobile.Core.L3;
 
@@ -21,6 +22,7 @@ public sealed class VpnServiceController
     public const string ReconnectingNotification = "Reconnecting Lingran VPN\u2026";
     public const string StartingStatusMessage = "Negotiating the L3 lease; TUN is established only before CONFIRM.";
     public const string RunningStatusMessage = "L3 lease confirmed; the TUN fd is owned by the shared L3 client.";
+    public const string ClientHostRunningStatusMessage = ClientHostTunClient.RunningMessage;
     public const string NotConfiguredMessage = "No shared L3 server connection settings are configured; the Android VPN is fail-closed.";
 
     private enum Phase
@@ -93,7 +95,7 @@ public sealed class VpnServiceController
             _phase = Phase.Starting;
             _foregroundText = StartingNotification;
             _platform.StartForeground(StartingNotification);
-            _platform.PublishStatus(VpnControllerPhase.Starting, StartingStatusMessage);
+            _platform.PublishStatus(VpnControllerPhase.Starting, StartingMessageFor(client, _platform.StartupNotice));
             if (client is not null)
             {
                 _observedClient = client;
@@ -181,7 +183,7 @@ public sealed class VpnServiceController
         {
             try
             {
-                await client.StartAsync(_platform.EstablishTunAsync, cts.Token).ConfigureAwait(false);
+                await StartClientAsync(client, cts.Token).ConfigureAwait(false);
                 if (cts.IsCancellationRequested)
                     failure = new OperationCanceledException("Tunnel start was cancelled.", cts.Token);
             }
@@ -235,7 +237,7 @@ public sealed class VpnServiceController
                 {
                     _phase = Phase.Running;
                     _foregroundText = RunningNotification;
-                    _platform.PublishStatus(VpnControllerPhase.Running, RunningStatusMessage);
+                    _platform.PublishStatus(VpnControllerPhase.Running, RunningMessageFor(client!, _platform.StartupNotice));
                     _platform.Notify(RunningNotification);
                 }
             }
@@ -384,7 +386,8 @@ public sealed class VpnServiceController
             lock (_gate)
             {
                 if (_phase != Phase.Starting || _stopRequested || runCts.IsCancellationRequested) return;
-                string statusMessage = $"Reconnecting the L3 tunnel after a fault (attempt {attempt}/{attempts}): {initialMessage}";
+                string prefix = client is IClientHostTunClient ? "Reconnecting the ClientHost TUN after a fault" : "Reconnecting the L3 tunnel after a fault";
+                string statusMessage = WithNotice($"{prefix} (attempt {attempt}/{attempts}): {initialMessage}", _platform.StartupNotice);
                 _foregroundText = ReconnectingNotification;
                 _platform.PublishStatus(VpnControllerPhase.Starting, statusMessage);
                 _platform.Notify("Lingran VPN: reconnecting (attempt " + attempt + "/" + attempts + ").");
@@ -411,7 +414,7 @@ public sealed class VpnServiceController
             bool started = false;
             try
             {
-                await client.StartAsync(_platform.EstablishTunAsync, runCts.Token).ConfigureAwait(false);
+                await StartClientAsync(client, runCts.Token).ConfigureAwait(false);
                 if (runCts.IsCancellationRequested) return;
                 lock (_gate)
                 {
@@ -421,7 +424,7 @@ public sealed class VpnServiceController
                     {
                         _phase = Phase.Running;
                         _foregroundText = RunningNotification;
-                        _platform.PublishStatus(VpnControllerPhase.Running, RunningStatusMessage);
+                        _platform.PublishStatus(VpnControllerPhase.Running, RunningMessageFor(client, _platform.StartupNotice));
                         _platform.Notify(RunningNotification);
                         started = true;
                     }
@@ -463,6 +466,29 @@ public sealed class VpnServiceController
         }
         cts?.Dispose();
     }
+
+    private async Task StartClientAsync(IL3TunClient client, CancellationToken cancellationToken)
+    {
+        if (client is IClientHostTunClient globalClient)
+        {
+            if (_platform is not IClientHostTunPlatform globalPlatform)
+                throw new InvalidOperationException("The Android VPN platform cannot establish the global TUN required by the ClientHost data plane.");
+            await globalClient.StartAsync(globalPlatform, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await client.StartAsync(_platform.EstablishTunAsync, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static string StartingMessageFor(IL3TunClient? client, string? notice) =>
+        WithNotice(client is IClientHostTunClient ? ClientHostTunClient.StartingMessage : StartingStatusMessage, notice);
+
+    private static string RunningMessageFor(IL3TunClient client, string? notice) =>
+        WithNotice(client is IClientHostTunClient ? ClientHostTunClient.RunningMessage : RunningStatusMessage, notice);
+
+    private static string WithNotice(string message, string? notice) =>
+        string.IsNullOrWhiteSpace(notice) ? message : message + " " + notice;
 
     private void StopServiceLocked() => _platform.StopService(_hasStartCommand ? _latestStartId : null);
 

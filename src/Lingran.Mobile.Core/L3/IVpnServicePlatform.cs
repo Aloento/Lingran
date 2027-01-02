@@ -18,8 +18,14 @@ public enum VpnControllerPhase
 /// </summary>
 public interface IVpnServicePlatform
 {
-    /// <summary>The shared L3 tunnel client registered by the composition root, or null when unconfigured.</summary>
+    /// <summary>The shared L3 tunnel client or ClientHost TUN client registered by the composition root, or null when unconfigured.</summary>
     IL3TunClient? Client { get; }
+
+    /// <summary>
+    /// Optional non-secret data-plane or fallback notice shown with Starting/Running statuses. Null for
+    /// the unchanged legacy path. Implementations must be non-blocking and must not call back into the controller.
+    /// </summary>
+    string? StartupNotice => null;
 
     /// <summary>Establishes the OS TUN from the lease offered during beforeConfirm.</summary>
     ValueTask<IL3TunDevice> EstablishTunAsync(L3LeaseSnapshot lease, CancellationToken cancellationToken);

@@ -1,5 +1,6 @@
 using Lingran.L3;
 using Lingran.Mobile.Core.L3;
+using Lingran.Mobile.Core.Tun;
 
 namespace Lingran.Mobile.iOS.Core;
 
@@ -59,6 +60,7 @@ public sealed class IosTunnelSession
     public const string NotConfiguredMessage = "No shared L3 server connection settings are configured; the iOS tunnel is fail-closed.";
     public const string StartingMessage = "Negotiating the L3 lease; applying tunnel settings before CONFIRM.";
     public const string RunningMessage = "L3 lease confirmed; NEPacketTunnelFlow is active.";
+    public const string ClientHostRunningMessage = "ClientHost TUN is active with global IPv4/IPv6 capture; unsupported protocols fail closed.";
     public const string StoppedMessage = "Tunnel is not running.";
     public const string ReassertingMessage = "Reasserting tunnel network settings.";
 
@@ -75,6 +77,8 @@ public sealed class IosTunnelSession
     private CancellationTokenSource? _startCts;
     private IL3TunClient? _client;
     private IosTunnelPlan? _plan;
+    private MobileGlobalTunPlan? _globalPlan;
+    private string? _startupNotice;
     private Task? _faultCleanupTask;
 
     public IosTunnelSession(IIosTunnelPlatform platform)
@@ -114,7 +118,18 @@ public sealed class IosTunnelSession
     /// Throws without applying tunnel settings or sending CONFIRM when no adapter is configured. A client
     /// that faulted before start completion is never published as Running.
     /// </summary>
-    public async ValueTask StartAsync(Func<IL3TunClient?> clientFactory, CancellationToken cancellationToken = default)
+    public ValueTask StartAsync(Func<IL3TunClient?> clientFactory, CancellationToken cancellationToken = default) =>
+        StartCoreAsync(clientFactory, dataPlaneNotice: null, cancellationToken);
+
+    /// <summary>
+    /// Starts a tunnel with an optional non-secret data-plane/fallback notice that is surfaced in
+    /// Starting, Running and unnecessary-fault statuses. A legacy L3 client remains the only fallback
+    /// allowed for explicit clienthost-tun selection; this overload never changes which client runs.
+    /// </summary>
+    public ValueTask StartAsync(Func<IL3TunClient?> clientFactory, string? dataPlaneNotice, CancellationToken cancellationToken = default) =>
+        StartCoreAsync(clientFactory, dataPlaneNotice, cancellationToken);
+
+    private async ValueTask StartCoreAsync(Func<IL3TunClient?> clientFactory, string? dataPlaneNotice, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(clientFactory);
         cancellationToken.ThrowIfCancellationRequested();
@@ -131,7 +146,9 @@ public sealed class IosTunnelSession
             _startCts = runCts;
             _client = null;
             _plan = null;
-            _status = new IosTunnelStatus(IosTunnelPhase.Starting, StartingMessage);
+            _globalPlan = null;
+            _startupNotice = string.IsNullOrWhiteSpace(dataPlaneNotice) ? null : dataPlaneNotice;
+            _status = new IosTunnelStatus(IosTunnelPhase.Starting, WithNotice(StartingMessage, _startupNotice));
         }
         PublishCurrent();
 
@@ -144,6 +161,7 @@ public sealed class IosTunnelSession
                 if (_generation != generation || runCts.IsCancellationRequested)
                     throw new OperationCanceledException("Tunnel start was cancelled.", runCts.Token);
                 _client = client;
+                _globalPlan = (client as IClientHostTunClient)?.GlobalPlan;
             }
             client.StatusChanged += OnClientStatusChanged;
 
@@ -178,7 +196,16 @@ public sealed class IosTunnelSession
                     ?? throw new InvalidOperationException("The iOS packet-flow platform returned no tunnel device.");
             }
 
-            await client.StartAsync(EstablishTunAsync, runCts.Token).ConfigureAwait(false);
+            if (client is IClientHostTunClient globalClient)
+            {
+                if (_platform is not IClientHostTunPlatform globalPlatform)
+                    throw new InvalidOperationException("The iOS tunnel platform cannot establish the global TUN required by the ClientHost data plane.");
+                await globalClient.StartAsync(globalPlatform, runCts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await client.StartAsync(EstablishTunAsync, runCts.Token).ConfigureAwait(false);
+            }
 
             bool running = false;
             Exception? startFailure = null;
@@ -191,7 +218,8 @@ public sealed class IosTunnelSession
                     L3TunClientStatus clientStatus = client.Status;
                     if (clientStatus.State == L3TunClientState.Running)
                     {
-                        _status = new IosTunnelStatus(IosTunnelPhase.Running, RunningMessage);
+                        string message = client is IClientHostTunClient ? ClientHostRunningMessage : RunningMessage;
+                        _status = new IosTunnelStatus(IosTunnelPhase.Running, WithNotice(message, _startupNotice));
                         running = true;
                     }
                     else if (clientStatus.State == L3TunClientState.Faulted)
@@ -298,6 +326,8 @@ public sealed class IosTunnelSession
             {
                 if (client is not null && ReferenceEquals(_client, client)) _client = null;
                 _plan = null;
+                _globalPlan = null;
+                _startupNotice = null;
                 _status = new IosTunnelStatus(IosTunnelPhase.Stopped, reason);
             }
             PublishCurrent();
@@ -331,15 +361,17 @@ public sealed class IosTunnelSession
             await _stopGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                IosTunnelPlan plan;
+                IosTunnelPlan? plan;
+                MobileGlobalTunPlan? globalPlan;
                 long generation;
                 lock (_gate)
                 {
                     ObjectDisposedException.ThrowIf(_disposed || _disposeStarted, this);
-                    if (_status.Phase != IosTunnelPhase.Running || _plan is null)
+                    if (_status.Phase != IosTunnelPhase.Running || (_plan is null && _globalPlan is null))
                         throw new InvalidOperationException("Only a running iOS tunnel with an applied plan can be reasserted.");
                     generation = ++_generation;
                     plan = _plan;
+                    globalPlan = _globalPlan;
                     _status = new IosTunnelStatus(IosTunnelPhase.Reasserting, reason);
                 }
                 try
@@ -356,7 +388,16 @@ public sealed class IosTunnelSession
                     }
                     if (superseded) throw new OperationCanceledException("Tunnel reassert was superseded.", cancellationToken);
 
-                    await _platform.ApplySettingsAsync(plan, cancellationToken).ConfigureAwait(false);
+                    if (globalPlan is not null)
+                    {
+                        if (_platform is not IClientHostTunPlatform globalPlatform)
+                            throw new InvalidOperationException("The iOS tunnel platform cannot reassert the global TUN required by the ClientHost data plane.");
+                        await globalPlatform.ReassertGlobalTunAsync(globalPlan, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _platform.ApplySettingsAsync(plan!, cancellationToken).ConfigureAwait(false);
+                    }
                     lock (_gate)
                     {
                         superseded = _generation != generation || cancellationToken.IsCancellationRequested || _status.Phase != IosTunnelPhase.Reasserting;
@@ -398,6 +439,8 @@ public sealed class IosTunnelSession
                         {
                             _client = null;
                             _plan = null;
+                            _globalPlan = null;
+                            _startupNotice = null;
                             _status = new IosTunnelStatus(IosTunnelPhase.Faulted, "iOS tunnel reassert failed: " + exception.Message);
                         }
                     }
@@ -456,10 +499,13 @@ public sealed class IosTunnelSession
                 if (_generation != generation) return;
                 _client = null;
                 _plan = null;
+                _globalPlan = null;
+                string? notice = _startupNotice;
+                _startupNotice = null;
                 string message = exception is OperationCanceledException
                     ? "Tunnel start was cancelled."
                     : "iOS tunnel start failed: " + exception.Message;
-                _status = new IosTunnelStatus(IosTunnelPhase.Faulted, message);
+                _status = new IosTunnelStatus(IosTunnelPhase.Faulted, WithNotice(message, notice));
             }
             PublishCurrent();
         }
@@ -474,7 +520,7 @@ public sealed class IosTunnelSession
         if (status.State != L3TunClientState.Faulted) return;
         IL3TunClient? client;
         long generation;
-        string message = "L3 tunnel terminated: " + status.Message;
+        string message;
         lock (_gate)
         {
             // Faulted while Starting is handled by StartAsync re-reading client.Status before
@@ -482,6 +528,8 @@ public sealed class IosTunnelSession
             if (_client is null || _status.Phase is not (IosTunnelPhase.Running or IosTunnelPhase.Reasserting)) return;
             client = _client;
             generation = ++_generation;
+            string prefix = client is IClientHostTunClient ? "ClientHost TUN terminated: " : "L3 tunnel terminated: ";
+            message = WithNotice(prefix + status.Message, _startupNotice);
             _status = new IosTunnelStatus(IosTunnelPhase.Stopping, message);
             // The adapter raises Faulted while holding its own gate; cleanup must run off this
             // thread. Track the task so Stop/Dispose can await it before reporting completion.
@@ -511,6 +559,8 @@ public sealed class IosTunnelSession
                 {
                     _client = null;
                     _plan = null;
+                    _globalPlan = null;
+                    _startupNotice = null;
                     _status = new IosTunnelStatus(IosTunnelPhase.Faulted, message);
                 }
             }
@@ -526,6 +576,9 @@ public sealed class IosTunnelSession
     {
         try { await _platform.ClearSettingsAsync(CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
     }
+
+    private static string WithNotice(string message, string? notice) =>
+        string.IsNullOrWhiteSpace(notice) ? message : message + " " + notice;
 
     private void PublishCurrent()
     {

@@ -8,6 +8,7 @@ public static class IosL3AppGroup
     public const string ConfigFileName = "l3-client.json";
     public const string TrustRootFileName = "trust-roots.pem";
     public const string SecretsDirectoryName = "secrets";
+    public const string DataPlaneFileName = "data-plane.json";
 
     /// <summary>Maps an App Group container root to the exact configuration paths read by the extension.</summary>
     public static IosL3ConfigPaths CreatePaths(string containerRoot)
@@ -16,6 +17,7 @@ public static class IosL3AppGroup
         return new IosL3ConfigPaths(
             Path.Combine(containerRoot, ConfigFileName),
             Path.Combine(containerRoot, SecretsDirectoryName),
-            Path.Combine(containerRoot, TrustRootFileName));
+            Path.Combine(containerRoot, TrustRootFileName),
+            Path.Combine(containerRoot, DataPlaneFileName));
     }
 }

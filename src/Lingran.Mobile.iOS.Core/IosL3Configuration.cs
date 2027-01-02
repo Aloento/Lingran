@@ -9,12 +9,17 @@ using Lingran.Config;
 using Lingran.L3;
 using Lingran.L3.Quic;
 using Lingran.Mobile.Core.L3;
+using Lingran.Mobile.Core.Tun;
 using Lingran.Nodes;
 
 namespace Lingran.Mobile.iOS.Core;
 
-/// <summary>Explicit file locations for the iOS L3 configuration inside the shared App Group container.</summary>
-public sealed record IosL3ConfigPaths(string ConfigPath, string SecretFileRoot, string TrustRootPemPath);
+/// <summary>
+/// Explicit file locations for the iOS client configuration inside the shared App Group container.
+/// <see cref="DataPlaneConfigPath"/> is the optional mobile-private data-plane switch; when null the
+/// loader looks for <c>data-plane.json</c> next to <see cref="ConfigPath"/>.
+/// </summary>
+public sealed record IosL3ConfigPaths(string ConfigPath, string SecretFileRoot, string TrustRootPemPath, string? DataPlaneConfigPath = null);
 
 /// <summary>Non-secret validated profile shown in diagnostics and used to build the tunnel plan.</summary>
 public sealed record IosL3Profile(
@@ -57,17 +62,21 @@ public sealed class IosL3Configuration : IDisposable
     private int _disposed;
 
     internal IosL3Configuration(IosL3Profile profile, ClientHostSecrets secrets, LingranCredential credential,
-        X509Certificate2Collection trustRoots, IPEndPoint remoteEndPoint)
+        X509Certificate2Collection trustRoots, IPEndPoint remoteEndPoint, MobileDataPlaneSettings dataPlane)
     {
         Profile = profile;
         _secrets = secrets;
         _credential = credential;
         _trustRoots = trustRoots;
         _remoteEndPoint = remoteEndPoint;
+        DataPlane = dataPlane;
     }
 
     /// <summary>Validated non-secret profile.</summary>
     public IosL3Profile Profile { get; }
+
+    /// <summary>Validated mobile-private data-plane selection (default l3-quic when data-plane.json is absent).</summary>
+    public MobileDataPlaneSettings DataPlane { get; }
 
     /// <summary>The resolved relay endpoint used by the QUIC-L3 session.</summary>
     public IPEndPoint RemoteEndPoint => _remoteEndPoint;
@@ -77,6 +86,20 @@ public sealed class IosL3Configuration : IDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         return new L3QuicTunClient(CreateClientOptions);
+    }
+
+    /// <summary>Builds the validated global IPv4+IPv6 TUN plan for the explicit ClientHost data plane using the configured MTU.</summary>
+    public MobileGlobalTunPlan CreateGlobalTunPlan()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        return MobileGlobalTunPlan.Create(Profile.RequestedMtu);
+    }
+
+    /// <summary>Builds the ClientHost TUN client over the injected shared dispatcher and global plan.</summary>
+    public ClientHostTunClient CreateClientHostTunClient(IClientHostTunDispatcher dispatcher)
+    {
+        ArgumentNullException.ThrowIfNull(dispatcher);
+        return new ClientHostTunClient(dispatcher, CreateGlobalTunPlan());
     }
 
     /// <summary>Builds one validated L3QuicClientOptions snapshot with the resolved credential and trust roots.</summary>
@@ -129,6 +152,23 @@ public static class IosL3ConfigStore
             throw new IosL3ConfigurationException(["configuration, secret root and trust root paths are required."]);
         cancellationToken.ThrowIfCancellationRequested();
 
+        string dataPlanePath;
+        try
+        {
+            dataPlanePath = paths.DataPlaneConfigPath ?? Path.Combine(
+                Path.GetDirectoryName(Path.GetFullPath(paths.ConfigPath)) ?? ".", MobileDataPlaneConfigLoader.FileName);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or System.Security.SecurityException)
+        {
+            throw new IosL3ConfigurationException(["mobile.data_plane.config_unreadable: the mobile data-plane switch path is invalid."]);
+        }
+        MobileDataPlaneLoadResult dataPlaneResult = await MobileDataPlaneConfigLoader.LoadAsync(dataPlanePath, cancellationToken).ConfigureAwait(false);
+        if (!dataPlaneResult.IsValid || dataPlaneResult.Settings is null)
+            throw new IosL3ConfigurationException([
+                (dataPlaneResult.Code ?? "mobile.data_plane.config_invalid") + ": "
+                + (dataPlaneResult.Message ?? "The mobile data-plane switch is invalid.")]);
+        MobileDataPlaneSettings dataPlane = dataPlaneResult.Settings;
+
         byte[] configBytes = await ReadLimitedAsync(paths.ConfigPath, ConfigLimits.MaxDocumentBytes, "client configuration", cancellationToken).ConfigureAwait(false);
         ConfigResult<ClientConfig> parsed = ConfigCodec.ParseClient(configBytes);
         if (!parsed.IsValid)
@@ -146,6 +186,8 @@ public static class IosL3ConfigStore
             throw new IosL3ConfigurationException(["$.l3.nodeId: the referenced node has no endpoint host."]);
 
         IosTunnelCapture capture = ParseCapture(l3.Capture);
+        if (dataPlane.Kind == MobileDataPlaneKind.ClientHostTun && capture.Mode != IosTunnelCaptureMode.Full)
+            throw new IosL3ConfigurationException(["mobile.data_plane.capture_invalid: the clienthost-tun data plane requires full capture; split capture is supported only on the existing L3 path."]);
         X509Certificate2Collection trustRoots = LoadTrustRoots(await ReadLimitedAsync(paths.TrustRootPemPath, MaxTrustRootBytes, "trust root PEM", cancellationToken).ConfigureAwait(false));
         try
         {
@@ -170,7 +212,7 @@ public static class IosL3ConfigStore
                 if (!BearerTokenFormat.IsWellFormed(token.AsSpan()))
                     throw new IosL3ConfigurationException(["$.nodes.credential: QUIC-L3 requires the node credential to be a canonical 43-character 256-bit bearer token."]);
                 var profile = new IosL3Profile(l3.NodeId, endpointHost, serverName, l3.Port, l3.RequestedMtu, capture, trustRoots.Count);
-                var configuration = new IosL3Configuration(profile, secrets, credential, trustRoots, remote);
+                var configuration = new IosL3Configuration(profile, secrets, credential, trustRoots, remote, dataPlane);
                 secrets = null!;
                 trustRoots = null!;
                 return configuration;

@@ -2,6 +2,7 @@ using System.Text;
 using Foundation;
 using NetworkExtension;
 using Lingran.Mobile.Core.L3;
+using Lingran.Mobile.Core.Tun;
 using Lingran.Mobile.iOS.Core;
 
 namespace Lingran.Mobile.iOS.Tunnel;
@@ -25,7 +26,9 @@ namespace Lingran.Mobile.iOS.Tunnel;
 public sealed class LingranTunnelProvider : NEPacketTunnelProvider
 {
     private const string ErrorDomain = "to.aloen.lingran.tunnel";
+    public const string ClientHostFallbackNotice = MobileDataPlaneResolver.ClientHostFallbackNotice;
     private static Func<IL3TunClient?>? _clientFactory;
+    private static Func<MobileGlobalTunPlan, IClientHostTunDispatcher?>? _clientHostDispatcherFactory;
     private readonly object _providerGate = new();
     private IosTunnelSession? _session;
     private long _sessionId;
@@ -44,6 +47,16 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
     /// </summary>
     public static void ConfigureClientFactory(Func<IL3TunClient?>? clientFactory) =>
         Volatile.Write(ref _clientFactory, clientFactory);
+
+    /// <summary>
+    /// Registers the process-local factory that supplies the shared ClientHost TUN dispatcher for the
+    /// explicit clienthost-tun data plane. Null (the default on this build) means the new data plane
+    /// is unavailable and explicit selection falls back to the configured, validated L3 path with a
+    /// non-secret notice. This is a composition seam for the future shared three-carrier mobile host,
+    /// not a fake success path.
+    /// </summary>
+    public static void ConfigureClientHostTunDispatcherFactory(Func<MobileGlobalTunPlan, IClientHostTunDispatcher?>? factory) =>
+        Volatile.Write(ref _clientHostDispatcherFactory, factory);
 
     /// <summary>Latest non-secret provider status (diagnostics / app message replies).</summary>
     public IosTunnelStatus Status
@@ -92,6 +105,7 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
             {
             bool started = false;
             string? errorMessage = null;
+            string? dataPlaneNotice = null;
             try
             {
                 Func<IL3TunClient?> clientFactory;
@@ -114,9 +128,9 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
                         throw new OperationCanceledException("Tunnel start was cancelled before configuration was adopted.");
                     }
                     configuration = loaded;
-                    clientFactory = loaded.CreateClient;
+                    clientFactory = CreateProductionClientFactory(loaded, out dataPlaneNotice);
                 }
-                await session.StartAsync(clientFactory, startCts.Token).ConfigureAwait(false);
+                await session.StartAsync(clientFactory, dataPlaneNotice, startCts.Token).ConfigureAwait(false);
                 started = true;
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -353,6 +367,24 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
             return;
         }
         Reply(reply, "error:unsupported-command");
+    }
+
+    private static Func<IL3TunClient?> CreateProductionClientFactory(IosL3Configuration configuration, out string? dataPlaneNotice)
+    {
+        dataPlaneNotice = null;
+        if (configuration.DataPlane.Kind != MobileDataPlaneKind.ClientHostTun)
+            return configuration.CreateClient;
+
+        MobileGlobalTunPlan plan = configuration.CreateGlobalTunPlan();
+        MobileDataPlaneResolution resolution = MobileDataPlaneResolver.Resolve(
+            configuration.DataPlane, plan, Volatile.Read(ref _clientHostDispatcherFactory));
+        if (resolution.Effective == MobileDataPlaneKind.ClientHostTun && resolution.Dispatcher is not null)
+        {
+            IClientHostTunDispatcher selected = resolution.Dispatcher;
+            return () => configuration.CreateClientHostTunClient(selected);
+        }
+        dataPlaneNotice = resolution.FallbackNotice ?? ClientHostFallbackNotice;
+        return configuration.CreateClient;
     }
 
     private static async Task<IosL3Configuration> LoadConfigurationAsync()

@@ -137,7 +137,7 @@ public sealed class LingranVpnService : VpnService
         catch (Exception) { /* A suppressed notification must not tear down the service. */ }
     }
 
-    private sealed class AndroidVpnServicePlatform : IVpnServicePlatform
+    private sealed class AndroidVpnServicePlatform : IVpnServicePlatform, IClientHostTunPlatform
     {
         private readonly LingranVpnService _service;
 
@@ -145,10 +145,19 @@ public sealed class LingranVpnService : VpnService
 
         public IL3TunClient? Client => LingranVpnHost.Client;
 
+        public string? StartupNotice => LingranVpnHost.DataPlaneNotice;
+
         public ValueTask<IL3TunDevice> EstablishTunAsync(L3LeaseSnapshot lease, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             PosixTunDevice device = AndroidTunBinder.Establish(_service, lease, LingranVpnHost.CapturePlan, "Lingran");
+            return ValueTask.FromResult<IL3TunDevice>(device);
+        }
+
+        public ValueTask<IL3TunDevice> EstablishGlobalTunAsync(MobileGlobalTunPlan plan, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            PosixTunDevice device = AndroidTunBinder.EstablishGlobal(_service, plan);
             return ValueTask.FromResult<IL3TunDevice>(device);
         }
 

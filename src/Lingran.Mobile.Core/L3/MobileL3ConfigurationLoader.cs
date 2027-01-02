@@ -49,6 +49,9 @@ public sealed class MobileL3ClientConfiguration : IDisposable
     public string NodeId => L3.NodeId;
     public IPEndPoint RemoteEndPoint => ClientOptions.RemoteEndPoint;
 
+    /// <summary>Builds the validated global IPv4+IPv6 TUN plan for the explicit ClientHost data plane using the configured MTU.</summary>
+    public MobileGlobalTunPlan CreateGlobalTunPlan() => MobileGlobalTunPlan.Create(L3.RequestedMtu);
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;

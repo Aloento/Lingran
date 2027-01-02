@@ -1,6 +1,7 @@
 using Foundation;
 using NetworkExtension;
 using Lingran.L3;
+using Lingran.Mobile.Core.Tun;
 using Lingran.Mobile.iOS.Core;
 
 namespace Lingran.Mobile.iOS.Tunnel;
@@ -12,7 +13,7 @@ namespace Lingran.Mobile.iOS.Tunnel;
 /// setTunnelNetworkSettings before CONFIRM is sent, clears settings with nil on teardown, and returns
 /// a PacketTunnelFlowDevice over the provider's NEPacketTunnelFlow. It never opens a raw TUN fd.
 /// </summary>
-public sealed class NetworkExtensionTunnelPlatform : IIosTunnelPlatform
+public sealed class NetworkExtensionTunnelPlatform : IIosTunnelPlatform, IClientHostTunPlatform
 {
     private readonly NEPacketTunnelProvider _provider;
     private readonly Action<IosTunnelStatus> _publish;
@@ -61,6 +62,63 @@ public sealed class NetworkExtensionTunnelPlatform : IIosTunnelPlatform
         if (plan.DnsServer is not null)
             settings.DnsSettings = new NEDnsSettings([plan.DnsServer.ToString()]);
         return settings;
+    }
+
+    /// <summary>
+    /// Builds NetworkExtension settings from the validated global dual-stack plan: both interface
+    /// addresses, both default routes, MTU and the fail-closed DNS placeholder. TCP and DNS still fail
+    /// closed in the ClientHost packet engine; this method never adds a DNS proxy or direct route.
+    /// </summary>
+    public static NEPacketTunnelNetworkSettings CreateGlobalSettings(MobileGlobalTunPlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        plan.Validate();
+        var settings = new NEPacketTunnelNetworkSettings(plan.TunnelRemoteAddress) { Mtu = plan.Mtu };
+        var v4Routes = new List<NEIPv4Route>();
+        var v6Routes = new List<NEIPv6Route>();
+        foreach (VpnRoute route in plan.Routes)
+        {
+            if (route.Family == System.Net.Sockets.AddressFamily.InterNetwork)
+                v4Routes.Add(new NEIPv4Route(route.Network.ToString(), IosIpv4Mask.Format(route.PrefixLength)));
+            else
+                v6Routes.Add(new NEIPv6Route(route.Network.ToString(), (NSNumber)route.PrefixLength));
+        }
+        settings.IPv4Settings = new NEIPv4Settings(
+            [plan.TunnelIPv4Address.ToString()],
+            [IosIpv4Mask.Format(plan.IPv4PrefixLength)])
+        {
+            IncludedRoutes = v4Routes.ToArray(),
+        };
+        settings.IPv6Settings = new NEIPv6Settings(
+            [plan.TunnelIPv6Address.ToString()],
+            [(NSNumber)plan.IPv6PrefixLength])
+        {
+            IncludedRoutes = v6Routes.ToArray(),
+        };
+        settings.DnsSettings = new NEDnsSettings([plan.DnsServer.ToString()]);
+        return settings;
+    }
+
+    /// <summary>Applies the global plan settings and wraps NEPacketTunnelFlow for the ClientHost TUN data path.</summary>
+    public async ValueTask<IL3TunDevice> EstablishGlobalTunAsync(MobileGlobalTunPlan plan, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        cancellationToken.ThrowIfCancellationRequested();
+        NEPacketTunnelNetworkSettings settings = CreateGlobalSettings(plan);
+        await SetNetworkSettingsAsync(settings, cancellationToken).ConfigureAwait(false);
+        NEPacketTunnelFlow? flow = _provider.PacketFlow;
+        if (flow is null)
+            throw new InvalidOperationException("NEPacketTunnelFlow is unavailable; the packet tunnel cannot be established.");
+        return new PacketTunnelFlowDevice(flow, plan.Mtu);
+    }
+
+    /// <summary>Re-applies the global plan settings without replacing the active packet-flow device.</summary>
+    public async ValueTask ReassertGlobalTunAsync(MobileGlobalTunPlan plan, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        cancellationToken.ThrowIfCancellationRequested();
+        NEPacketTunnelNetworkSettings settings = CreateGlobalSettings(plan);
+        await SetNetworkSettingsAsync(settings, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
