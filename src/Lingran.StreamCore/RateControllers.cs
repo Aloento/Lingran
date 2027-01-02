@@ -6,6 +6,9 @@ internal interface IRateController
     double PacingRateBps { get; }
     double SrttMs { get; }
     bool IsHighRateRegime { get; }
+    /// <summary>True while the controller sees path congestion (queue drain, sustained RTT inflation, or a loss spike).
+    /// Adaptive FEC uses this opt-in to avoid converting queue-overflow loss into permanent random-loss parity expansion.</summary>
+    bool CongestionSignaled => false;
     RateControlState State { get; }
     void OnBandwidthSample(long nowUs, double bitsPerSecond);
     void OnDeliveryCounters(long nowUs, uint receivedPackets);
@@ -173,6 +176,7 @@ internal sealed class BbrRateController : IRateController
     public double LossFactor { get; private set; } = 1.0;
     public double SrttMs => _srttUs / 1000.0;
     public bool IsHighRateRegime => State is RateControlState.Startup or RateControlState.Probe;
+    public bool CongestionSignaled => State == RateControlState.Drain || IsRttInflated() || HasLossSpike();
     public string LastTransitionReason { get; private set; } = "init";
     public long Rounds { get; private set; }
     public long ProbeCount { get; private set; }

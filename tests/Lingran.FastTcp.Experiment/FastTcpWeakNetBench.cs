@@ -50,6 +50,7 @@ internal static class FastTcpWeakNetBench
         public double RttAlarmMinMs = 10.0;
         public double LossSpikeFraction = 0.08;
         public int TailFlushMs = 1;
+        public bool CongestionAwareParity = false;
     }
 
     public static async Task<int> RunAsync(string[] args)
@@ -105,6 +106,7 @@ internal static class FastTcpWeakNetBench
                 case "--rtt-alarm-min-ms": tuning.RttAlarmMinMs = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--loss-spike-fraction": tuning.LossSpikeFraction = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--tail-flush-ms": tuning.TailFlushMs = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--congestion-aware-parity": tuning.CongestionAwareParity = ParseBool(Value(), "--congestion-aware-parity"); break;
                 case "--bytes-mib": totalMib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--warmup-mib": warmupMib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--queue-kib": queueKib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
@@ -222,6 +224,7 @@ internal static class FastTcpWeakNetBench
             case "--rtt-alarm-min-ms": tuning.RttAlarmMinMs = double.Parse(value(), CultureInfo.InvariantCulture); return true;
             case "--loss-spike-fraction": tuning.LossSpikeFraction = double.Parse(value(), CultureInfo.InvariantCulture); return true;
             case "--tail-flush-ms": tuning.TailFlushMs = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--congestion-aware-parity": tuning.CongestionAwareParity = value().ToLowerInvariant() is "on" or "true" or "1"; return true;
             default: return false;
         }
     }
@@ -252,6 +255,7 @@ internal static class FastTcpWeakNetBench
             "--rtt-alarm-min-ms", t.RttAlarmMinMs.ToString("R", CultureInfo.InvariantCulture),
             "--loss-spike-fraction", t.LossSpikeFraction.ToString("R", CultureInfo.InvariantCulture),
             "--tail-flush-ms", t.TailFlushMs.ToString(CultureInfo.InvariantCulture),
+            "--congestion-aware-parity", t.CongestionAwareParity ? "on" : "off",
         });
     }
 
@@ -280,6 +284,7 @@ internal static class FastTcpWeakNetBench
         ["rttAlarmMinMs"] = t.RttAlarmMinMs,
         ["lossSpikeFraction"] = t.LossSpikeFraction,
         ["tailFlushMs"] = t.TailFlushMs,
+        ["congestionAwareParity"] = t.CongestionAwareParity,
     };
 
     internal static ProtocolConfig CreateProtocol(double rateMbps, int symbolBytes, bool recordLook, ProtocolTuning? tuning = null)
@@ -298,6 +303,7 @@ internal static class FastTcpWeakNetBench
             AdaptiveMidLossMaxBaseRows = tuning.MidLossRows,
             AdaptiveLossEwmaAlpha = tuning.LossEwmaAlpha,
             AdaptivePartialBlockParityScaling = tuning.PartialParityScale,
+            AdaptiveParitySuppressCongestionExpansion = tuning.CongestionAwareParity,
             AdaptiveMinDeltaPackets = 64,
             AdaptiveProbeBaseParityRows = tuning.ProbeRows,
             K = 64,
@@ -430,6 +436,13 @@ internal static class FastTcpWeakNetBench
         TunnelFlow? flow = null;
         Task backendTask = Task.CompletedTask;
         Task writerTask = Task.CompletedTask;
+        string? timelineEnv = Environment.GetEnvironmentVariable("LINGRAN_T2_TIMELINE");
+        string? timelinePath = string.IsNullOrWhiteSpace(timelineEnv) ? null
+            : timelineEnv == "1" ? Path.Combine(Directory.GetCurrentDirectory(), "t2-timeline.jsonl") : timelineEnv;
+        using var timelineStop = new CancellationTokenSource();
+        Task timelineTask = Task.CompletedTask;
+        long submittedChunks = 0;
+        long bytesReadProgress = 0;
         try
         {
             shaper = new WeakNetShaper(linkMbps, rttMs, lossPct, reverseLossPct, queueBytes, seed,
@@ -509,6 +522,7 @@ internal static class FastTcpWeakNetBench
                     if (n == 0) throw new EndOfStreamException((layer == "full" ? "TcpExit backend" : "TLS stream") + " ended after " + received + " bytes.");
                     actual.AppendData(readBuffer, 0, n);
                     received += n;
+                    Volatile.Write(ref bytesReadProgress, received);
                     long now = Stopwatch.GetTimestamp();
                     while (boundary < chunkCount && received >= (long)(boundary + 1) * ChunkBytes)
                     {
@@ -551,6 +565,7 @@ internal static class FastTcpWeakNetBench
                         FillChunk(chunk, i, seed);
                         submitTicks[i] = Stopwatch.GetTimestamp();
                         await flow!.WriteAsync(chunk, timeout.Token).ConfigureAwait(false);
+                        Interlocked.Increment(ref submittedChunks);
                     }
                     await flow!.CompleteWritesAsync(timeout.Token).ConfigureAwait(false);
                 }, timeout.Token);
@@ -567,9 +582,54 @@ internal static class FastTcpWeakNetBench
                         FillChunk(chunk, i, seed);
                         submitTicks[i] = Stopwatch.GetTimestamp();
                         await clientTls!.WriteAsync(chunk, timeout.Token).ConfigureAwait(false);
+                        Interlocked.Increment(ref submittedChunks);
                     }
                     await clientTls!.FlushAsync(timeout.Token).ConfigureAwait(false);
                 }, timeout.Token);
+            }
+
+            if (timelinePath is not null)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(timelinePath))!);
+                Process samplerProcess = Process.GetCurrentProcess();
+                long timelineStart = Stopwatch.GetTimestamp();
+                timelineTask = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await using var writer = new StreamWriter(new FileStream(timelinePath, FileMode.Create, FileAccess.Write, FileShare.Read));
+                        while (!timelineStop.IsCancellationRequested)
+                        {
+                            try
+                            {
+                                samplerProcess.Refresh();
+                                WeakNetSnapshot network = shaper.Snapshot();
+                                var sample = new Dictionary<string, object?>
+                                {
+                                    ["tMs"] = Math.Round(Stopwatch.GetElapsedTime(timelineStart).TotalMilliseconds, 1),
+                                    ["cpuSeconds"] = Math.Round(samplerProcess.TotalProcessorTime.TotalSeconds, 4),
+                                    ["submittedChunks"] = Interlocked.Read(ref submittedChunks),
+                                    ["bytesRead"] = Volatile.Read(ref bytesReadProgress),
+                                    ["clientStreamCore"] = clientTls?.GetStreamCoreStats(),
+                                    ["serverStreamCore"] = serverTls?.GetStreamCoreStats(),
+                                    ["tunnel"] = tunnelServer?.GetStats(),
+                                    ["appearanceServer"] = serverTransport?.GetStats(),
+                                    ["appearanceClient"] = clientTransport.GetStats(),
+                                    ["network"] = new Dictionary<string, object?>
+                                    {
+                                        ["forward"] = ToNetworkObject(network.Forward),
+                                        ["reverse"] = ToNetworkObject(network.Reverse),
+                                    },
+                                };
+                                await writer.WriteLineAsync(JsonSerializer.Serialize(sample)).ConfigureAwait(false);
+                                await writer.FlushAsync().ConfigureAwait(false);
+                            }
+                            catch (Exception) { }
+                            try { await Task.Delay(50, timelineStop.Token).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+                        }
+                    }
+                    catch (Exception) { }
+                }, CancellationToken.None);
             }
 
             await Task.WhenAll(backendTask, writerTask).WaitAsync(timeout.Token).ConfigureAwait(false);
@@ -594,6 +654,19 @@ internal static class FastTcpWeakNetBench
             for (int i = 0; i < measuredChunks; i++) latencies[i] = (completionTicks[warmupChunks + i] - submitTicks[warmupChunks + i]) * 1000.0 / freq;
             var sortedLatencies = (double[])latencies.Clone();
             Array.Sort(sortedLatencies);
+            double submitGapMaxMs = 0;
+            int submitGapAtChunk = 0;
+            for (int i = 1; i < chunkCount; i++)
+            {
+                double gap = (submitTicks[i] - submitTicks[i - 1]) * 1000.0 / freq;
+                if (gap > submitGapMaxMs) { submitGapMaxMs = gap; submitGapAtChunk = i; }
+            }
+            double completionGapMaxMs = 0;
+            for (int i = 1; i < chunkCount; i++)
+            {
+                double gap = (completionTicks[i] - completionTicks[i - 1]) * 1000.0 / freq;
+                if (gap > completionGapMaxMs) completionGapMaxMs = gap;
+            }
             WeakNetCounters forward = Subtract(endSnapshot.Forward, startSnapshot.Forward);
             WeakNetCounters reverse = Subtract(endSnapshot.Reverse, startSnapshot.Reverse);
             WeakNetCounters totalForward = endSnapshot.Forward;
@@ -641,6 +714,9 @@ internal static class FastTcpWeakNetBench
                 ["latencyP50Ms"] = Math.Round(Percentile(sortedLatencies, 0.50), 4),
                 ["latencyP95Ms"] = Math.Round(Percentile(sortedLatencies, 0.95), 4),
                 ["latencyMaxMs"] = Math.Round(sortedLatencies[^1], 4),
+                ["submitGapMaxMs"] = Math.Round(submitGapMaxMs, 3),
+                ["submitGapAtChunk"] = submitGapAtChunk,
+                ["completionGapMaxMs"] = Math.Round(completionGapMaxMs, 3),
                 ["wireBytes"] = wireBytes,
                 ["wireTotalBytes"] = totalForward.BytesIn + totalReverse.BytesIn,
                 ["wireTotalPackets"] = totalForward.PacketsIn + totalReverse.PacketsIn,
@@ -690,11 +766,13 @@ internal static class FastTcpWeakNetBench
                     ["repairMaxPerReport"] = tuning.RepairMaxPerReport,
                     ["maxDataRepairs"] = tuning.MaxDataRepairs,
                     ["repairBytesPerReport"] = tuning.RepairBytesPerReport,
-                    ["tailFlushMs"] = 1,
+                    ["tailFlushMs"] = tuning.TailFlushMs,
                     ["flowWindowRttFactor"] = 1.25,
                     ["layer"] = layer,
                     ["protocolPacketWireBytes"] = config.PacketWireBytes,
+                    ["tuning"] = DescribeTuning(tuning),
                 },
+                ["timelineFile"] = timelinePath,
                 ["notes"] = layer == "full" ? "In-process synthetic link shim (not WAN/gate): TunnelFlow client write -> shared StreamCore/TLS1.3/TS1Q session -> appearance (record-look geometry) -> synthetic shaper -> server -> TcpExit loopback backend read; forward loss is client->server payload; wire counters are shaper offered/delivered IP packets including handshake." : "In-process synthetic link shim (not WAN/gate): TLS session write -> StreamCore/TLS1.3/TS1Q -> appearance (record-look geometry) -> synthetic shaper -> server TLS read; NO TunnelCore/TcpExit; forward loss is client->server payload; wire counters are shaper offered/delivered IP packets including handshake.",
                 ["stats"] = new Dictionary<string, object?>
                 {
@@ -709,6 +787,8 @@ internal static class FastTcpWeakNetBench
         }
         finally
         {
+            timelineStop.Cancel();
+            try { await timelineTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { }
             timeout.Cancel();
             try { if (flow is not null) await flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
             try { shaper?.Dispose(); } catch (Exception) { }

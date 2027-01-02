@@ -86,6 +86,10 @@ public sealed class ProtocolConfig
     /// count turns 8 rows into a large fraction of a 10-30 symbol block and wastes scarce congestion headroom.
     /// Off by default until the opt-in lossyWan profile is A/B validated; full blocks and zero-parity blocks are unchanged.</summary>
     public bool AdaptivePartialBlockParityScaling { get; init; }
+    /// <summary>When true, adaptive parity ignores loss samples that would increase base rows while the rate controller
+    /// signals congestion (drain/RTT inflation/loss spike). Queue-overflow loss must not be mistaken for random path loss
+    /// and converted into extra permanent FEC overhead; zero-loss row reductions still apply. Off by default pending A/B.</summary>
+    public bool AdaptiveParitySuppressCongestionExpansion { get; init; }
     public int AdaptiveMaxBaseParityRows { get; init; } = 20;
     public double AdaptiveInitialLossEstimate { get; init; } = 0.02;
     public double AdaptiveLossEwmaAlpha { get; init; } = 0.20;

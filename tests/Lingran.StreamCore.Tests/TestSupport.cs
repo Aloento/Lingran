@@ -6,13 +6,20 @@ namespace Lingran.StreamCore.Tests;
 
 internal static class TestSupport
 {
-    public static ProtocolConfig DirectConfig(int symbolBytes = 1400, int symbolCount = 64, int baseRows = 12, int extraRows = 8, int tailFlushMs = 10, int maxReceiveBytes = 4 << 20, int maxSendBytes = 4 << 20, long flowWindowBytes = 32L << 20, int repairMaxPerReport = 4, int repairBytesPerReport = 8192, int repairBytesPerSecond = 8 << 20, int maxRepairQueueItems = 1024, int maxRepairQueueBytes = 2 << 20, long flowWindowMinBytes = 0, double flowWindowRttFactor = 1.25) => new()
+    public static ProtocolConfig DirectConfig(int symbolBytes = 1400, int symbolCount = 64, int baseRows = 12, int extraRows = 8, int tailFlushMs = 10, int maxReceiveBytes = 4 << 20, int maxSendBytes = 4 << 20, long flowWindowBytes = 32L << 20, int repairMaxPerReport = 4, int repairBytesPerReport = 8192, int repairBytesPerSecond = 8 << 20, int maxRepairQueueItems = 1024, int maxRepairQueueBytes = 2 << 20, long flowWindowMinBytes = 0, double flowWindowRttFactor = 1.25, bool adaptiveParity = false, double adaptiveInitialLossEstimate = 0.02, double adaptiveBlockFailureTarget = 0.30, int adaptiveMidLossMaxBaseRows = 3, bool adaptivePartialBlockParityScaling = false, bool adaptiveParitySuppressCongestionExpansion = false, int adaptiveMinDeltaPackets = 64, double adaptiveLossEwmaAlpha = 0.20) => new()
     {
         K = symbolCount,
         SymbolBytes = symbolBytes,
         BaseParityRows = baseRows,
         MaxExtraRepairRows = extraRows,
-        AdaptiveParity = false,
+        AdaptiveParity = adaptiveParity,
+        AdaptiveInitialLossEstimate = adaptiveInitialLossEstimate,
+        AdaptiveBlockFailureTarget = adaptiveBlockFailureTarget,
+        AdaptiveMidLossMaxBaseRows = adaptiveMidLossMaxBaseRows,
+        AdaptivePartialBlockParityScaling = adaptivePartialBlockParityScaling,
+        AdaptiveParitySuppressCongestionExpansion = adaptiveParitySuppressCongestionExpansion,
+        AdaptiveMinDeltaPackets = adaptiveMinDeltaPackets,
+        AdaptiveLossEwmaAlpha = adaptiveLossEwmaAlpha,
         WindowBlocks = 512,
         FlowWindowBytes = flowWindowBytes,
         FlowWindowMinBytes = flowWindowMinBytes,

@@ -257,4 +257,44 @@ public sealed class ByteStreamAndTailTests
         Assert.Equal(payload, Drain(recvRing));
         Assert.Equal(0, receiver.WindowEvictions);
     }
+
+    [Fact]
+    public void PartialBlockParityScaling_BoundsShortBlockRows_ButKeepsFullBlockProtection()
+    {
+        ProtocolConfig baseline = TestSupport.DirectConfig(symbolBytes: 1400, symbolCount: 64, baseRows: 8, extraRows: 8, tailFlushMs: 1,
+            adaptiveParity: true, adaptiveInitialLossEstimate: 0.05, adaptiveBlockFailureTarget: 0.02, adaptiveMidLossMaxBaseRows: 20,
+            adaptivePartialBlockParityScaling: false);
+        Assert.Equal(8, baseline.InitialBaseParityRows);
+        ProtocolConfig scaled = TestSupport.DirectConfig(symbolBytes: 1400, symbolCount: 64, baseRows: 8, extraRows: 8, tailFlushMs: 1,
+            adaptiveParity: true, adaptiveInitialLossEstimate: 0.05, adaptiveBlockFailureTarget: 0.02, adaptiveMidLossMaxBaseRows: 20,
+            adaptivePartialBlockParityScaling: true);
+        byte[] shortPayload = TestSupport.MakePattern(31, 10 * 1400);
+        var (baseSender, baseReceiver, baseSend, _, _, _) = TestSupport.CreateDirectPair(baseline);
+        baseSend.Write(shortPayload);
+        TestSupport.PumpOnce(baseSender, baseReceiver, baseline, 0);
+        TestSupport.PumpOnce(baseSender, baseReceiver, baseline, 5_000);
+        Assert.Equal(1u, baseSender.SealedBlocks);
+        Assert.Equal(1, baseSender.BlocksSealedPartial);
+        Assert.Equal(8, baseSender.ParityPacketsSent);
+        Assert.Equal(shortPayload.Length, baseReceiver.DeliveredAppBytes);
+
+        var (sender, receiver, sendRing, _, _, _) = TestSupport.CreateDirectPair(scaled);
+        sendRing.Write(shortPayload);
+        TestSupport.PumpOnce(sender, receiver, scaled, 0);
+        TestSupport.PumpOnce(sender, receiver, scaled, 5_000);
+        Assert.Equal(1u, sender.SealedBlocks);
+        Assert.Equal(1, sender.BlocksSealedPartial);
+        // ceil(8 * 10 / 64) = 2 parity rows instead of charging the full 64-symbol block's 8 rows.
+        Assert.Equal(2, sender.ParityPacketsSent);
+        Assert.Equal(shortPayload.Length, receiver.DeliveredAppBytes);
+        Assert.Equal(0, receiver.InvalidPackets);
+
+        byte[] fullPayload = TestSupport.MakePattern(37, 64 * 1400);
+        var (fullSender, fullReceiver, fullSend, _, _, _) = TestSupport.CreateDirectPair(scaled);
+        fullSend.Write(fullPayload);
+        TestSupport.PumpOnce(fullSender, fullReceiver, scaled, 0);
+        Assert.Equal(0, fullSender.BlocksSealedPartial);
+        Assert.Equal(8, fullSender.ParityPacketsSent);
+        Assert.Equal(fullPayload.Length, fullReceiver.DeliveredAppBytes);
+    }
 }

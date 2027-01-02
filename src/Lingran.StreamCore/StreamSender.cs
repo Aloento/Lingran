@@ -736,8 +736,18 @@ internal sealed class StreamSender
                     _prevLossLargestSeq = (long)report.LargestPacketSeq;
                     _prevLossRecvPackets = recvPackets;
                     double sample = (double)lost / deltaL;
-                    _adaptiveLossEwma = ((1.0 - _cfg.AdaptiveLossEwmaAlpha) * _adaptiveLossEwma) + (_cfg.AdaptiveLossEwmaAlpha * sample);
-                    _adaptiveBaseRows = _cfg.NextBaseRowsForLoss(_adaptiveLossEwma, _controller.SrttMs, _adaptiveBaseRows);
+                    double nextLossEwma = ((1.0 - _cfg.AdaptiveLossEwmaAlpha) * _adaptiveLossEwma) + (_cfg.AdaptiveLossEwmaAlpha * sample);
+                    int nextBaseRows = _cfg.NextBaseRowsForLoss(nextLossEwma, _controller.SrttMs, _adaptiveBaseRows);
+                    if (_cfg.AdaptiveParitySuppressCongestionExpansion && nextBaseRows > _adaptiveBaseRows && _controller.CongestionSignaled)
+                    {
+                        // Queue-overflow loss observed while draining/RTT-inflated is congestion, not random path loss.
+                        // Keep both the current loss estimate and parity rows so the congestion epoch cannot ratchet FEC overhead up.
+                    }
+                    else
+                    {
+                        _adaptiveLossEwma = nextLossEwma;
+                        _adaptiveBaseRows = nextBaseRows;
+                    }
                 }
             }
         }
