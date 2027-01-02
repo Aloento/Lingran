@@ -156,6 +156,12 @@ public sealed class FakeTcpBootstrapHandshakeLossTests
     private static readonly IPEndPoint ServerV4 = new(IPAddress.Parse("10.77.0.2"), 18443);
     private static readonly IPAddress ClientV4 = IPAddress.Parse("10.77.0.1");
     private static int s_nextLocalPort = Random.Shared.Next(0, 1000);
+    // Matches the real lossyWan raw product configuration (FastTcpRawExitOptions / raw server lossyWan: 30 s cookie
+    // handshake, TLS and TS1Q admission deadlines). A 10 s admission budget is too tight for the seeded 15-20%
+    // bidirectional-loss matrix when the full FastTcp suite competes for CPU; permanent-token-loss still asserts its
+    // own 1500 ms deadline separately.
+    private static readonly TimeSpan LossyWanProtocolTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LossyWanTestDeadline = TimeSpan.FromSeconds(45);
 
     public static IEnumerable<object[]> SeededLossMatrix()
     {
@@ -249,12 +255,12 @@ public sealed class FakeTcpBootstrapHandshakeLossTests
     {
         var toServer = new DeterministicPercentDrop((ulong)seed * 7919UL + (ulong)lossPercent, lossPercent);
         var toClient = new DeterministicPercentDrop((ulong)seed * 104729UL + 17UL + (ulong)lossPercent, lossPercent);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var cts = new CancellationTokenSource(LossyWanTestDeadline);
         BootstrapTlsEchoResult result = await RunBootstrapTlsEchoAsync(wire =>
         {
             wire.DropToServer = (_, _) => toServer.Next();
             wire.DropToClient = (_, _) => toClient.Next();
-        }, cts.Token, oneWayDelayMs: 5);
+        }, cts.Token, oneWayDelayMs: 5, handshakeTimeout: LossyWanProtocolTimeout);
 
         Assert.True(result.Wire.DroppedToServer > 0 && result.Wire.DroppedToClient > 0,
             "The deterministic loss rule did not drop packets in both directions.");
@@ -278,12 +284,12 @@ public sealed class FakeTcpBootstrapHandshakeLossTests
     {
         var toServer = new DeterministicPercentDrop((ulong)seed * 7919UL + (ulong)lossPercent, lossPercent);
         var toClient = new DeterministicPercentDrop((ulong)seed * 104729UL + 17UL + (ulong)lossPercent, lossPercent);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var cts = new CancellationTokenSource(LossyWanTestDeadline);
         BootstrapTlsEchoResult result = await RunBootstrapTlsEchoAsync(wire =>
         {
             wire.DropToServer = (_, _) => toServer.Next();
             wire.DropToClient = (_, _) => toClient.Next();
-        }, cts.Token, oneWayDelayMs: 5, useBootstrap: false);
+        }, cts.Token, oneWayDelayMs: 5, handshakeTimeout: LossyWanProtocolTimeout, useBootstrap: false);
         Assert.Equal(result.Payload, result.Echoed);
         Assert.Equal(0, result.Server.Appearance.CoverBackendConnections);
     }
