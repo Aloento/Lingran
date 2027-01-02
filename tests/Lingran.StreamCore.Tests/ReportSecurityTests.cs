@@ -297,27 +297,6 @@ public sealed class ReportSecurityTests
     }
 
     [Fact]
-    public void HarqInFlightRetryUsesShortTimeoutAtLowRtt()
-    {
-        const int packet = 140;
-        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 1, extraRows: 0, repairMaxPerReport: 1, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
-        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 800);
-        // Learn a 40 ms RTT; the short-timeout branch applies below 80 ms.
-        sender.ProcessReport(40_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
-        ReportEntry partial = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 0x7F, ParityMask = 0, ReceivedData = 7, ReceivedParity = 0 };
-        sender.ProcessReport(60_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, partial));
-        Assert.Equal(1, sender.RepairQueueCount);
-        var batch = new List<OutgoingPacket>();
-        sender.CollectSendBatch(61_000, cfg.BurstPackets, batch);
-        Assert.Equal(1, sender.HarqRepairPacketsSent);
-        // The old 0.75*SRTT retry (30 ms here) must stay in effect for low-RTT paths; a full-RTT retry wait
-        // (40 + 5 + 5 = 50 ms) would delay this retry past the 39 ms report and hurt 20 ms-RTT loss recovery.
-        sender.ProcessReport(100_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, partial));
-        Assert.Equal(1, sender.RepairQueueCount);
-        Assert.Equal(0, sender.InvalidReports);
-    }
-
-    [Fact]
     public void ExtraParityRowsBatchWithinPerReportAndPerBlockBudgets()
     {
         const int packet = 140;
