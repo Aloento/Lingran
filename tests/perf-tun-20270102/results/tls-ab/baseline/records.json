@@ -1,0 +1,275 @@
+[
+  {
+    "case": "baseline",
+    "env": {},
+    "rate": 10.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 972,
+      "lost": 28,
+      "loss_pct": 2.8,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 10.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.4712,
+      "send_elapsed_s": 0.9593,
+      "delivery_elapsed_s": 1.552,
+      "offered_mbps": 10.01,
+      "goodput_mbps": 6.012,
+      "latency_ms": {
+        "min": 121.252,
+        "p50": 768.921,
+        "p95": 917.63,
+        "max": 930.014,
+        "count": 972
+      }
+    },
+    "ss": [
+      "State Recv-Q Send-Q Local Address:Port  Peer Address:Port\nESTAB 0      36         10.88.0.1:53934    10.66.0.2:8443\n\t bbr wscale:10,10 rto:660 rtt:193.706/96.968 ato:40 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:16 bytes_sent:1743 bytes_acked:1708 bytes_received:2773 segs_out:14 segs_in:10 data_segs_out:7 data_segs_in:7 bbr:(bw:192632bps,mrtt:120.233,pacing_gain:2.88672,cwnd_gain:2.88672) send 956831bps lastsnd:5 lastrcv:8 lastack:8 pacing_rate 1377312bps delivery_rate 192688bps delivered:7 app_limited busy:458ms unacked:1 rcv_space:14480 rcv_ssthresh:69556 minrtt:120.233 snd_wnd:68608 rcv_wnd:69632 tcp-ulp-tls version: 1.3 cipher: aes-gcm-256 rxconf: sw txconf: sw",
+      "State Recv-Q Send-Q Local Address:Port  Peer Address:Port\nESTAB 0      0          10.88.0.1:53934    10.66.0.2:8443\n\t bbr wscale:10,10 rto:625 rtt:185.088/89.961 ato:40 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:17 bytes_sent:1743 bytes_acked:1744 bytes_received:2812 segs_out:14 segs_in:11 data_segs_out:7 data_segs_in:8 bbr:(bw:192632bps,mrtt:120.233,pacing_gain:2.88672,cwnd_gain:2.88672) send 1063970bps lastsnd:138 lastrcv:13 lastack:13 pacing_rate 1377312bps delivery_rate 192688bps delivered:8 app_limited busy:578ms rcv_space:14480 rcv_ssthresh:69556 minrtt:120.233 snd_wnd:68608 rcv_wnd:69632 tcp-ulp-tls version: 1.3 cipher: aes-gcm-256 rxconf: sw txconf: sw",
+      "State Recv-Q Send-Q Local Address:Port  Peer Address:Port\nESTAB 0      3714       10.88.0.1:53934    10.66.0.2:8443\n\t bbr wscale:10,10 rto:590 rtt:177.151/83.345 ato:40 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:17 bytes_sent:7933 bytes_acked:4220 bytes_received:2812 segs_out:19 segs_in:12 data_segs_out:12 data_segs_in:8 bbr:(bw:192632bps,mrtt:120.184,pacing_gain:2.88672,cwnd_gain:2.88672) send 1111639bps lastsnd:118 lastrcv:146 lastack:5 pacing_rate 1377312bps delivery_rate 192688bps delivered:10 app_limited busy:704ms unacked:3 rcv_space:14480 rcv_ssthresh:69556 minrtt:120.184 snd_wnd:74752 rcv_wnd:69632 tcp-ulp-tls version: 1.3 cipher: aes-gcm-256 rxconf: sw txconf: sw"
+    ],
+    "tcp_congestion_control": "bbr",
+    "qdisc_client_delta": {
+      "dropped": 31,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 977,
+        "tx_packets": 1005,
+        "rx_bytes": 1199756,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 654,
+        "tx_packets": 712,
+        "rx_bytes": 1263923,
+        "tx_bytes": 1256741,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 712,
+        "tx_packets": 654,
+        "rx_bytes": 1256741,
+        "tx_bytes": 1263923,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.91,
+      0.39
+    ]
+  },
+  {
+    "case": "baseline",
+    "env": {},
+    "rate": 20.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 1000,
+      "lost": 0,
+      "loss_pct": 0.0,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 20.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.3752,
+      "send_elapsed_s": 0.4797,
+      "delivery_elapsed_s": 0.8335,
+      "offered_mbps": 20.01,
+      "goodput_mbps": 11.518,
+      "latency_ms": {
+        "min": 120.472,
+        "p50": 241.425,
+        "p95": 377.04,
+        "max": 389.895,
+        "count": 1000
+      }
+    },
+    "ss": [
+      "State Recv-Q Send-Q Local Address:Port  Peer Address:Port\nESTAB 0      43         10.88.0.1:53934    10.66.0.2:8443\n\t bbr wscale:10,10 rto:351 rtt:125.038/9.013 ato:40 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:636 bytes_sent:1263072 bytes_retrans:51616 bytes_acked:1211414 bytes_received:1212482 segs_out:1214 segs_in:1134 data_segs_out:886 data_segs_in:878 bbr:(bw:27407816bps,mrtt:120,pacing_gain:2.88672,cwnd_gain:2.88672) send 58921480bps lastsnd:58 lastrcv:5391 lastack:5298 pacing_rate 78327472bps delivery_rate 27408224bps delivered:850 app_limited busy:2409ms rwnd_limited:397ms(16.5%) unacked:1 retrans:0/36 rcv_rtt:120 rcv_space:326868 rcv_ssthresh:1801828 minrtt:120 snd_wnd:1602560 rcv_wnd:1802240 tcp-ulp-tls version: 1.3 cipher: aes-gcm-256 rxconf: sw txconf: sw",
+      "State Recv-Q Send-Q Local Address:Port  Peer Address:Port\nESTAB 0      36         10.88.0.1:53934    10.66.0.2:8443\n\t bbr wscale:10,10 rto:344 rtt:124.421/7.993 ato:40 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:637 bytes_sent:1263108 bytes_retrans:51616 bytes_acked:1211457 bytes_received:1212552 segs_out:1216 segs_in:1137 data_segs_out:887 data_segs_in:880 bbr:(bw:27407816bps,mrtt:120,pacing_gain:2.88672,cwnd_gain:2.88672) send 59306773bps lastsnd:69 lastrcv:69 lastack:69 pacing_rate 78327472bps delivery_rate 27408224bps delivered:851 app_limited busy:2540ms rwnd_limited:397ms(15.6%) unacked:1 retrans:0/36 rcv_rtt:120 rcv_space:326868 rcv_ssthresh:1801828 minrtt:120 snd_wnd:1602560 rcv_wnd:1802240 tcp-ulp-tls version: 1.3 cipher: aes-gcm-256 rxconf: sw txconf: sw",
+      "State Recv-Q Send-Q Local Address:Port  Peer Address:Port\nESTAB 0      6190       10.88.0.1:53934    10.66.0.2:8443\n\t bbr wscale:10,10 rto:339 rtt:123.9/7.037 ato:40 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:638 bytes_sent:1269298 bytes_retrans:51616 bytes_acked:1211493 bytes_received:1212591 segs_out:1221 segs_in:1138 data_segs_out:892 data_segs_in:881 bbr:(bw:27407816bps,mrtt:120,pacing_gain:2.88672,cwnd_gain:2.88672) send 59649653bps lastsnd:80 lastrcv:82 lastack:82 pacing_rate 78327472bps delivery_rate 27408224bps delivered:852 app_limited busy:2672ms rwnd_limited:397ms(14.9%) unacked:5 retrans:0/36 rcv_rtt:120 rcv_space:326868 rcv_ssthresh:1801828 minrtt:120 snd_wnd:1602560 rcv_wnd:1802240 tcp-ulp-tls version: 1.3 cipher: aes-gcm-256 rxconf: sw txconf: sw"
+    ],
+    "tcp_congestion_control": "bbr",
+    "qdisc_client_delta": {
+      "dropped": 43,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 1005,
+        "tx_packets": 1005,
+        "rx_bytes": 1234140,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 529,
+        "tx_packets": 1060,
+        "rx_bytes": 1292309,
+        "tx_bytes": 1314373,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 1060,
+        "tx_packets": 529,
+        "rx_bytes": 1314373,
+        "tx_bytes": 1292309,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.31,
+      0.08
+    ]
+  },
+  {
+    "case": "baseline",
+    "env": {},
+    "rate": 40.0,
+    "probe": {
+      "datagrams_sent": 1000,
+      "datagrams_received": 1000,
+      "lost": 0,
+      "loss_pct": 0.0,
+      "payload_size": 1200,
+      "bad_payload": 0,
+      "rate_mbps": 40.0,
+      "warmup_received": 1,
+      "warmup_wait_s": 0.3729,
+      "send_elapsed_s": 0.2399,
+      "delivery_elapsed_s": 0.5399,
+      "offered_mbps": 40.01,
+      "goodput_mbps": 17.781,
+      "latency_ms": {
+        "min": 120.638,
+        "p50": 304.058,
+        "p95": 361.365,
+        "max": 364.701,
+        "count": 1000
+      }
+    },
+    "ss": [
+      "State Recv-Q Send-Q Local Address:Port  Peer Address:Port\nESTAB 0      43         10.88.0.1:53934    10.66.0.2:8443\n\t bbr wscale:10,10 rto:330 rtt:125.854/10.045 ato:40 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:839 bytes_sent:2555745 bytes_retrans:99876 bytes_acked:2455827 bytes_received:2456925 segs_out:2435 segs_in:2376 data_segs_out:1957 data_segs_in:1783 bbr:(bw:27407816bps,mrtt:120,pacing_gain:2.88672,cwnd_gain:2.88672) send 77224212bps lastsnd:18 lastrcv:921 lastack:810 pacing_rate 78327472bps delivery_rate 27408224bps delivered:1880 app_limited busy:3674ms rwnd_limited:397ms(10.8%) unacked:1 retrans:0/77 rcv_rtt:120 rcv_space:367398 rcv_ssthresh:1633184 minrtt:120 snd_wnd:2011136 rcv_wnd:1671168 tcp-ulp-tls version: 1.3 cipher: aes-gcm-256 rxconf: sw txconf: sw",
+      "State Recv-Q Send-Q Local Address:Port  Peer Address:Port\nESTAB 0      36         10.88.0.1:53934    10.66.0.2:8443\n\t bbr wscale:10,10 rto:328 rtt:125.135/8.971 ato:40 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:839 bytes_sent:2555781 bytes_retrans:99876 bytes_acked:2455870 bytes_received:2456995 segs_out:2438 segs_in:2379 data_segs_out:1958 data_segs_in:1785 bbr:(bw:27407816bps,mrtt:120,pacing_gain:2.88672,cwnd_gain:2.88672) send 77667927bps lastsnd:30 lastrcv:30 lastack:30 pacing_rate 78327472bps delivery_rate 27408224bps delivered:1881 app_limited busy:3806ms rwnd_limited:397ms(10.4%) unacked:1 retrans:0/77 rcv_rtt:120 rcv_space:367398 rcv_ssthresh:1633184 minrtt:120 snd_wnd:2011136 rcv_wnd:1671168 tcp-ulp-tls version: 1.3 cipher: aes-gcm-256 rxconf: sw txconf: sw",
+      "State Recv-Q Send-Q Local Address:Port  Peer Address:Port\nESTAB 0      6190       10.88.0.1:53934    10.66.0.2:8443\n\t bbr wscale:10,10 rto:327 rtt:124.521/7.956 ato:40 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:839 bytes_sent:2561971 bytes_retrans:99876 bytes_acked:2455906 bytes_received:2457034 segs_out:2443 segs_in:2380 data_segs_out:1963 data_segs_in:1786 bbr:(bw:27407816bps,mrtt:120,pacing_gain:2.88672,cwnd_gain:2.88672) send 78050899bps lastsnd:42 lastrcv:43 lastack:43 pacing_rate 78327472bps delivery_rate 27408224bps delivered:1882 app_limited busy:3938ms rwnd_limited:397ms(10.1%) unacked:5 retrans:0/77 rcv_rtt:120 rcv_space:367398 rcv_ssthresh:1633184 minrtt:120 snd_wnd:2011136 rcv_wnd:1671168 tcp-ulp-tls version: 1.3 cipher: aes-gcm-256 rxconf: sw txconf: sw"
+    ],
+    "tcp_congestion_control": "bbr",
+    "qdisc_client_delta": {
+      "dropped": 42,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "qdisc_server_delta": {
+      "dropped": 0,
+      "overlimits": 0,
+      "requeues": 0,
+      "backlog": 0
+    },
+    "counters_delta": {
+      "c_tun0": {
+        "rx_packets": 1005,
+        "tx_packets": 1005,
+        "rx_bytes": 1234140,
+        "tx_bytes": 1234140,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_veth": {
+        "rx_packets": 412,
+        "tx_packets": 839,
+        "rx_bytes": 1280267,
+        "tx_bytes": 1299787,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "c_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_veth": {
+        "rx_packets": 839,
+        "tx_packets": 412,
+        "rx_bytes": 1299787,
+        "tx_bytes": 1280267,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      },
+      "s_rawtun": {
+        "rx_packets": 0,
+        "tx_packets": 0,
+        "rx_bytes": 0,
+        "tx_bytes": 0,
+        "rx_dropped": 0,
+        "tx_dropped": 0
+      }
+    },
+    "cpu_s": [
+      0.31,
+      0.08
+    ]
+  }
+]
