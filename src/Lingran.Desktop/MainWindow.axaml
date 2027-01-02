@@ -106,7 +106,7 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Column="1" RowDefinitions="Auto,Auto,Auto,*" Background="{DynamicResource FluentCanvasBrush}">
+        <Grid Grid.Column="1" RowDefinitions="Auto,Auto,Auto,Auto,*" Background="{DynamicResource FluentCanvasBrush}">
             <Border Grid.Row="0" Classes="topBar" Padding="16,10,18,10"
                     AutomationProperties.AutomationId="shell.topbar">
                 <Grid ColumnDefinitions="Auto,*,Auto">
@@ -276,7 +276,44 @@
                 </Grid>
             </Border>
 
-            <Border Grid.Row="2" Classes="noticeWarn" Margin="24,12,24,0"
+            <Border Grid.Row="2" Classes="signalStrip" Padding="16,6,18,6"
+                    AutomationProperties.AutomationId="shell.signals"
+                    AutomationProperties.Name="{Binding SignalsLabel}">
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Classes="signalChip" AutomationProperties.Name="{Binding TunSignalText}"
+                            AutomationProperties.AutomationId="shell.signal.tun">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentTextTertiaryBrush}" IsVisible="{Binding IsTunSignalNeutral}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentSuccessAccentBrush}" IsVisible="{Binding IsTunSignalActive}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentWarningAccentBrush}" IsVisible="{Binding IsTunSignalWarning}" />
+                            <TextBlock Classes="signalLabel" Text="{Binding TunSignalLabel}" />
+                            <TextBlock Classes="signalValue" Text="{Binding TunSignalText}" />
+                        </StackPanel>
+                    </Border>
+                    <Border Classes="signalChip" AutomationProperties.Name="{Binding DnsSignalText}"
+                            AutomationProperties.AutomationId="shell.signal.dns">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentTextTertiaryBrush}" IsVisible="{Binding IsDnsSignalNeutral}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentSuccessAccentBrush}" IsVisible="{Binding IsDnsSignalProtected}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentWarningAccentBrush}" IsVisible="{Binding IsDnsSignalWarning}" />
+                            <TextBlock Classes="signalLabel" Text="{Binding DnsSignalLabel}" />
+                            <TextBlock Classes="signalValue" Text="{Binding DnsSignalText}" />
+                        </StackPanel>
+                    </Border>
+                    <Border Classes="signalChip" AutomationProperties.Name="{Binding RuleSetSignalText}"
+                            AutomationProperties.AutomationId="shell.signal.rules">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentTextTertiaryBrush}" IsVisible="{Binding IsRuleSetSignalNeutral}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentSuccessAccentBrush}" IsVisible="{Binding IsRuleSetSignalActive}" />
+                            <Ellipse Classes="signalDot" Fill="{DynamicResource FluentWarningAccentBrush}" IsVisible="{Binding IsRuleSetSignalWarning}" />
+                            <TextBlock Classes="signalLabel" Text="{Binding RuleSetSignalLabel}" />
+                            <TextBlock Classes="signalValue" Text="{Binding RuleSetSignalText}" />
+                        </StackPanel>
+                    </Border>
+                </WrapPanel>
+            </Border>
+
+            <Border Grid.Row="3" Classes="noticeWarn" Margin="24,12,24,0"
                     AutomationProperties.AutomationId="shell.hostBanner">
                 <Grid ColumnDefinitions="Auto,*">
                     <Path Grid.Column="0" Classes="icon iconWarning" Data="{StaticResource IconWarning}"
@@ -287,7 +324,7 @@
                 </Grid>
             </Border>
 
-            <ScrollViewer x:Name="PageScrollViewer" Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ScrollViewer x:Name="PageScrollViewer" Grid.Row="4" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="32,24,32,36" Spacing="20">
                     <StackPanel Spacing="6" Margin="2,0,2,0">
                         <TextBlock Classes="pageTitle" Text="{Binding CurrentTitle}" />

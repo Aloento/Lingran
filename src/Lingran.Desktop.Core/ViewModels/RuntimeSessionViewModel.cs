@@ -1,4 +1,5 @@
 using System.Globalization;
+using Lingran.Config;
 using Lingran.Desktop.Core.Infrastructure;
 using Lingran.Desktop.Core.Localization;
 using Lingran.Desktop.Core.Presentation;
@@ -14,6 +15,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     private readonly AppLocalizer _text;
     private readonly IUiDispatcher _dispatcher;
     private readonly IDesktopPrivilegeService _privilege;
+    private readonly IRuntimeFeatureService? _features;
     private DesktopRuntimeSnapshot _snapshot;
     private long _configurationVersion;
     private bool _unexpectedFailure;
@@ -36,6 +38,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
         _text = text ?? throw new ArgumentNullException(nameof(text));
         _dispatcher = dispatcher ?? new ImmediateUiDispatcher();
         _privilege = privilege ?? NoDesktopPrivilegeService.Instance;
+        _features = service as IRuntimeFeatureService;
         _snapshot = _service.Snapshot;
         ConnectCommand = new AsyncRelayCommand(ConnectAsync, () => CanConnect);
         DisconnectCommand = new AsyncRelayCommand(DisconnectAsync, () => CanDisconnect);
@@ -75,6 +78,62 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     /// <summary>Runs the focused config-derived diagnostic probes through the shared runtime boundary.</summary>
     public Task<DesktopRuntimeDiagnosticsSnapshot> RunDiagnosticsAsync(CancellationToken cancellationToken = default) =>
         _service.RunDiagnosticsAsync(cancellationToken);
+
+    /// <summary>Whether the underlying runtime exposes rule-set status and policy hit data.</summary>
+    public bool HasRuleSetFeature => _features is not null;
+
+    /// <summary>Live DNS engine status, or null when the runtime does not report one.</summary>
+    public RuntimeDnsStatus? DnsStatus => _features?.CurrentDns;
+
+    /// <summary>Rule-set store and update status, or null when the runtime does not report one.</summary>
+    public RuntimeRuleSetStatus? RuleSetStatus => _features?.CurrentRuleSets;
+
+    /// <summary>Real recent policy hits recorded by the runtime; empty when none are reported.</summary>
+    public IReadOnlyList<RuntimePolicyHit> RecentHits => _features?.CurrentHits ?? Array.Empty<RuntimePolicyHit>();
+
+    /// <summary>Reads the latest rule-set status once through the optional runtime capability.</summary>
+    public async Task<RuntimeRuleSetStatus?> GetRuleSetStatusAsync(CancellationToken cancellationToken = default)
+    {
+        if (_features is null || Volatile.Read(ref _disposed) != 0)
+        {
+            return null;
+        }
+        try
+        {
+            return await _features.GetRuleSetStatusAsync(cancellationToken).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Triggers one immediate rule-set check/update on the runtime; fails closed when unsupported.</summary>
+    public async Task<DesktopRuntimeOperationResult> RefreshRuleSetsAsync(CancellationToken cancellationToken = default)
+    {
+        if (_features is null || Volatile.Read(ref _disposed) != 0)
+        {
+            return new DesktopRuntimeOperationResult { Succeeded = false };
+        }
+        try
+        {
+            DesktopRuntimeOperationResult result = await _features.RefreshRuleSetsAsync(cancellationToken).ConfigureAwait(true);
+            ApplySnapshot(_service.Snapshot);
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return new DesktopRuntimeOperationResult { Succeeded = false };
+        }
+    }
 
     /// <summary>The current runtime lifecycle state.</summary>
     public DesktopRuntimeState State => _snapshot.State;
@@ -252,6 +311,105 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>Whether the runtime provided a system DNS warning or explanation to display.</summary>
     public bool HasSystemDnsDetail => !string.IsNullOrEmpty(SystemDnsDetailText);
+
+    /// <summary>Compact TUN state for the shell signal strip and dashboard.</summary>
+    public string TunSignalText
+    {
+        get
+        {
+            if (_snapshot.Tun is { } tun)
+            {
+                if (!tun.Enabled)
+                {
+                    return _text["shell.signal.tun.off"];
+                }
+                if (tun.Active)
+                {
+                    string mode = _text[tun.Mode == "full" ? "enum.tun.full" : "enum.tun.split"];
+                    return tun.InterfaceName is { Length: > 0 } name
+                        ? mode + " · " + name
+                        : mode;
+                }
+                return _text["shell.signal.tun.notRunning"];
+            }
+            return _snapshot.Configuration is { TunMode: not TunMode.Disabled }
+                ? _text["shell.signal.tun.configured"]
+                : _text["shell.signal.tun.off"];
+        }
+    }
+
+    /// <summary>Whether TUN is active on this connection.</summary>
+    public bool IsTunSignalActive => _snapshot.Tun is { Active: true };
+
+    /// <summary>Whether TUN is expected but not running (configured, pending or faulted).</summary>
+    public bool IsTunSignalWarning => _snapshot.Tun is { Enabled: true, Active: false }
+        || (_snapshot.Tun is null && _snapshot.Configuration is { TunMode: not TunMode.Disabled });
+
+    /// <summary>Compact DNS mode/Fake-IP state for the shell signal strip and dashboard.</summary>
+    public string DnsSignalText
+    {
+        get
+        {
+            if (DnsStatus is { } dns)
+            {
+                string mode = dns.Mode == "custom" ? _text["enum.dns.custom"] : _text["enum.dns.system"];
+                return dns.FakeIpEnabled
+                    ? _text.Format("shell.signal.dns.fakeIp", mode)
+                    : mode;
+            }
+            if (_snapshot.Configuration is { } configuration)
+            {
+                return configuration.UsesCustomDns ? _text["enum.dns.custom"] : _text["enum.dns.system"];
+            }
+            return _text["shell.signal.notLoaded"];
+        }
+    }
+
+    /// <summary>Whether DNS protection (resolver active or takeover applied) is verified.</summary>
+    public bool IsDnsSignalProtected => DnsStatus is { State: "active" } || _snapshot.SystemDns is { Active: true };
+
+    /// <summary>Whether DNS status reports a fault or a requested takeover that is not active.</summary>
+    public bool IsDnsSignalWarning => DnsStatus is { State: "faulted" }
+        || _snapshot.SystemDns is { Enabled: true, Active: false };
+
+    /// <summary>Compact rule-set bundle/update state for the shell signal strip and dashboard.</summary>
+    public string RuleSetSignalText
+    {
+        get
+        {
+            if (RuleSetStatus is { } status)
+            {
+                if (!status.StoreConfigured)
+                {
+                    return _text["shell.signal.rules.builtin"];
+                }
+                if (!string.IsNullOrWhiteSpace(status.LastErrorMessage))
+                {
+                    return _text["shell.signal.rules.error"];
+                }
+                if (status.ActiveBundleId is { Length: > 0 } bundle)
+                {
+                    return status.BundleVersion is { } version
+                        ? _text.Format("shell.signal.rules.bundleWithVersion", bundle, version)
+                        : bundle;
+                }
+                return _text["shell.signal.rules.store"];
+            }
+            if (_snapshot.Configuration is { RuleSetIds.Count: > 0 } configuration)
+            {
+                return _text.Format("shell.signal.rules.referenced", configuration.RuleSetIds.Count);
+            }
+            return _snapshot.HasConfiguration ? _text["shell.signal.rules.builtin"] : _text["shell.signal.notLoaded"];
+        }
+    }
+
+    /// <summary>Whether an active rule-set bundle is loaded from the configured store without a reported error.</summary>
+    public bool IsRuleSetSignalActive => RuleSetStatus is { StoreConfigured: true, ActiveBundleId.Length: > 0 } status
+        && string.IsNullOrWhiteSpace(status.LastErrorMessage);
+
+    /// <summary>Whether the last rule-set update or hot switch reported an error.</summary>
+    public bool IsRuleSetSignalWarning => RuleSetStatus is { } status
+        && (!string.IsNullOrWhiteSpace(status.LastErrorMessage) || status.HotSwitchState == "failed");
 
     /// <summary>Elapsed connected time; the window's one-second tick refreshes this without polling the network.</summary>
     public string UptimeText => _snapshot.Uptime is { } uptime

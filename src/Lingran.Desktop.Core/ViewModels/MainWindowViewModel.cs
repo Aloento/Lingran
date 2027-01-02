@@ -88,6 +88,18 @@ public sealed class MainWindowViewModel : ObservableObject
                 OnPropertyChanged(nameof(ShowShortcutsHint));
                 OnPropertyChanged(nameof(ShowBusyAnimation));
                 OnPropertyChanged(nameof(ShowBusyStatic));
+                OnPropertyChanged(nameof(TunSignalText));
+                OnPropertyChanged(nameof(DnsSignalText));
+                OnPropertyChanged(nameof(RuleSetSignalText));
+                OnPropertyChanged(nameof(IsTunSignalActive));
+                OnPropertyChanged(nameof(IsTunSignalWarning));
+                OnPropertyChanged(nameof(IsTunSignalNeutral));
+                OnPropertyChanged(nameof(IsDnsSignalProtected));
+                OnPropertyChanged(nameof(IsDnsSignalWarning));
+                OnPropertyChanged(nameof(IsDnsSignalNeutral));
+                OnPropertyChanged(nameof(IsRuleSetSignalActive));
+                OnPropertyChanged(nameof(IsRuleSetSignalWarning));
+                OnPropertyChanged(nameof(IsRuleSetSignalNeutral));
             }
         };
     }
@@ -274,6 +286,54 @@ public sealed class MainWindowViewModel : ObservableObject
 
     /// <summary>Tooltip and accessible hint for the refresh command.</summary>
     public string RefreshTooltip => _text["shell.refresh.tooltip"];
+
+    /// <summary>Accessible name for the protection signal strip.</summary>
+    public string SignalsLabel => _text["shell.signals"];
+
+    /// <summary>Label of the TUN signal chip.</summary>
+    public string TunSignalLabel => _text["shell.signal.tun.label"];
+
+    /// <summary>Label of the DNS signal chip.</summary>
+    public string DnsSignalLabel => _text["shell.signal.dns.label"];
+
+    /// <summary>Label of the rule-set signal chip.</summary>
+    public string RuleSetSignalLabel => _text["shell.signal.rules.label"];
+
+    /// <summary>Compact live TUN state from the shared runtime.</summary>
+    public string TunSignalText => Runtime.TunSignalText;
+
+    /// <summary>Compact live DNS mode/Fake-IP state from the shared runtime.</summary>
+    public string DnsSignalText => Runtime.DnsSignalText;
+
+    /// <summary>Compact rule-set bundle/update state from the shared runtime.</summary>
+    public string RuleSetSignalText => Runtime.RuleSetSignalText;
+
+    /// <summary>Whether TUN is active for the current connection.</summary>
+    public bool IsTunSignalActive => Runtime.IsTunSignalActive;
+
+    /// <summary>Whether TUN is expected but not running.</summary>
+    public bool IsTunSignalWarning => Runtime.IsTunSignalWarning;
+
+    /// <summary>Whether TUN is off or not configured.</summary>
+    public bool IsTunSignalNeutral => !IsTunSignalActive && !IsTunSignalWarning;
+
+    /// <summary>Whether DNS protection is verified active.</summary>
+    public bool IsDnsSignalProtected => Runtime.IsDnsSignalProtected;
+
+    /// <summary>Whether DNS status reports a fault or inactive takeover.</summary>
+    public bool IsDnsSignalWarning => Runtime.IsDnsSignalWarning;
+
+    /// <summary>Whether DNS has no active takeover or fault signal.</summary>
+    public bool IsDnsSignalNeutral => !IsDnsSignalProtected && !IsDnsSignalWarning;
+
+    /// <summary>Whether an active rule-set bundle is loaded.</summary>
+    public bool IsRuleSetSignalActive => Runtime.IsRuleSetSignalActive;
+
+    /// <summary>Whether a rule-set update or hot switch reported an error.</summary>
+    public bool IsRuleSetSignalWarning => Runtime.IsRuleSetSignalWarning;
+
+    /// <summary>Whether rule sets use the built-in catalog or no configuration is loaded.</summary>
+    public bool IsRuleSetSignalNeutral => !IsRuleSetSignalActive && !IsRuleSetSignalWarning;
 
     /// <summary>Group label for the appearance selector.</summary>
     public string AppearanceLabel => _text["appearance.label"];
