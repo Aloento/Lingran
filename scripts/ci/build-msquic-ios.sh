@@ -177,7 +177,7 @@ PY
   cp "$built" "$OUT_DIR/$rid/libmsquic.a"
   chmod 0644 "$OUT_DIR/$rid/libmsquic.a"
   echo "built $rid: $(wc -c < "$OUT_DIR/$rid/libmsquic.a" | tr -d '[:space:]') bytes"
-  echo "sha256 $(rid): $(shasum -a 256 "$OUT_DIR/$rid/libmsquic.a" | awk '{print $1}')"
+  echo "sha256 $rid: $(shasum -a 256 "$OUT_DIR/$rid/libmsquic.a" | awk '{print $1}')"
 }
 
 # Platform names are the upstream cmake/toolchains/ios.cmake PLATFORM values.

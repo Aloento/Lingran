@@ -8,8 +8,8 @@ Android and iOS builds are published as separate CI preview artifacts; they are 
 
 ## Contents
 
-- `cli/{{CLI_FILE}}` - `lingran` client CLI: loopback HTTP/SOCKS5 proxy over QUIC.
-- `server/{{SERVER_FILE}}` - ServerHost: HTTPS cover listener plus optional QUIC-STREAM/1 exit.
+- `cli/{{CLI_FILE}}` - `lingran` client CLI: loopback HTTP/SOCKS5 proxy over StreamCoreV1 (UDP) with T1/TLS-TCP fallback.
+- `server/{{SERVER_FILE}}` - ServerHost: HTTPS cover listener plus optional StreamCoreV1 (UDP) exit with same-port T1/TLS-TCP fallback.
 - `desktop/{{DESKTOP_FILE}}` - Desktop preview GUI (same client runtime as the CLI).
 - `config/server.example.json` and `config/client.example.json` - starting templates. The server
   template uses absolute deployment paths under `{{SERVER_ROOT}}`; replace the example hostname,

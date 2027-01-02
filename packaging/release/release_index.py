@@ -144,7 +144,7 @@ def main() -> int:
         "licenses": ["LICENSE", "THIRD-PARTY-NOTICES.md"],
         "assets": assets,
         "qualification": {
-            "desktop": "Loopback smoke verifies CLI/ServerHost basic commands and QUIC-STREAM/1 only; Desktop GUI is packaged and statically verified, not launched by smoke; no device/TUN/root privilege qualification is claimed.",
+            "desktop": "Loopback smoke verifies CLI/ServerHost basic commands and a StreamCoreV1 loopback flow only; Desktop GUI is packaged and statically verified, not launched by smoke; no device/TUN/root privilege qualification is claimed.",
             "mobile": "Android and iOS preview artifacts are separately labeled; no device/emulator runtime, release signing, store upload or production qualification is claimed.",
         },
         "notes": [

@@ -475,6 +475,21 @@ def reserve_free_port() -> int:
     return port
 
 
+def parse_streamcore_port(server_text: str) -> int:
+    """Return the StreamCoreV1 UDP/T1 port from ServerHost startup output.
+
+    The primary source is the `streamcore:` line; a `tcp-fallback:` line (same bind
+    port, emitted when T1 fallback is enabled) is accepted as a fallback so future
+    same-port carrier tiers keep this smoke valid.
+    """
+    match = (re.search(r"(?m)^streamcore:.*\bport=(\d+)\b", server_text)
+             or re.search(r"(?m)^tcp-fallback:.*\bport=(\d+)\b", server_text))
+    check(bool(match), "could not parse the ServerHost StreamCoreV1 port")
+    port = int(match.group(1))
+    check(port > 0, "ServerHost StreamCoreV1 port is not positive")
+    return port
+
+
 def read_exact(stream: socket.socket, count: int) -> bytes:
     chunks = bytearray()
     while len(chunks) < count:
@@ -498,7 +513,7 @@ def send_socks_echo(proxy_port: int, target_ip: str, target_port: int, payload: 
         check(reply[0] == 5 and reply[1] == 0, f"SOCKS5 CONNECT rejected (reply={reply[1]})")
         client.sendall(payload)
         echoed = read_exact(client, len(payload))
-        check(hashlib.sha256(payload).digest() == hashlib.sha256(echoed).digest(), "echo payload hash mismatch through the QUIC-STREAM/1 loopback path")
+        check(hashlib.sha256(payload).digest() == hashlib.sha256(echoed).digest(), "echo payload hash mismatch through the StreamCoreV1 loopback path")
         client.shutdown(socket.SHUT_WR)
         trailing = bytearray()
         while True:
@@ -826,7 +841,7 @@ def validate_server_example(bundle: Path, manifest: dict, server: Path, temp_roo
     checked = run_captured([str(server), "check-config", "--config", str(config_path),
                             "--allow-external-certificate-files"], root)
     check(checked.returncode == 0 and "check-config: accepted" in checked.stdout
-          and "carrier: QUIC-STREAM/1" in checked.stdout,
+          and "carrier: StreamCoreV1" in checked.stdout,
           f"packaged ServerHost rejected the rendered config/server.example.json ({checked.returncode}): {checked.stderr} {checked.stdout}")
     print("SMOKE PASS: packaged ServerHost check-config accepts the rendered server.example.json template")
 
@@ -880,11 +895,11 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
         },
         "cover": {"mode": "welcome", "welcome": {"brandName": "Lingran Smoke"}},
         "quicStream": {
+            "profile": "streamCoreV1",
             "bind": "127.0.0.1",
             "port": 4443,
             "tokenStoreDirectory": str(token_store),
             "allow": [{"cidr": target_cidr, "ports": [echo_port]}],
-            "congestionControl": "cubic",
         },
     }
     server_config_path = temp_root / "server.json"
@@ -910,10 +925,7 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
             }],
         },
         "quicStream": {
-            "streamReceiveWindowBytes": 16777216,
-            "streamReceiveBufferBytes": 65536,
-            "connectionFlowControlWindowBytes": 67108864,
-            "congestionControl": "cubic",
+            "profile": "streamCoreV1",
         },
     }
     client_config_path = temp_root / "client.json"
@@ -930,12 +942,13 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
                                         "--allow-external-certificate-files", "--ephemeral-ports-for-testing"],
                                        temp_root, None, server_out, server_err)
         server_text = wait_for_output(server_process, server_out, server_err,
-                                      ["serve: listening", "quic-stream:"], "ServerHost serve", 30)
-        check("carrier: QUIC-STREAM/1" in server_text, "ServerHost did not report the QUIC-STREAM/1 carrier")
-        port_match = re.search(r"(?m)^quic-stream:.*\bport=(\d+)\b", server_text)
-        check(bool(port_match), "could not parse ServerHost QUIC-STREAM/1 port")
-        quic_port = int(port_match.group(1))
-        check(quic_port > 0, "ServerHost QUIC-STREAM/1 port is not positive")
+                                      ["serve: listening", "carrier: StreamCoreV1", "streamcore:"],
+                                      "ServerHost serve", 30)
+        check("carrier: StreamCoreV1" in server_text, "ServerHost did not report the StreamCoreV1 carrier")
+        check("profile: streamCoreV1" in server_text, "ServerHost did not report profile: streamCoreV1")
+        check("alpn=ts1-streamcore/1" in server_text, "ServerHost did not report the ts1-streamcore/1 ALPN")
+        check("tls=TLS 1.3" in server_text, "ServerHost did not report TLS 1.3 for StreamCoreV1")
+        quic_port = parse_streamcore_port(server_text)
         client_config["nodes"][0]["endpoint"] = f"https://127.0.0.1:{quic_port}/"
         client_config_path.write_text(json.dumps(client_config, indent=2) + "\n", encoding="utf-8")
         client_process = start_process([str(cli), "run", "--config", str(client_config_path),
@@ -962,9 +975,10 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
         else:
             raise SmokeFailure(f"SOCKS/QUIC flow did not complete: {last_error}")
         client_text = wait_for_output(client_process, client_out, client_err,
-                                      ["exit: edge-a state=Connected carrier=QUIC-STREAM/1"],
+                                      ["run: listening on 127.0.0.1:", "carrier: StreamCoreV1",
+                                       "exit: edge-a state=Connected carrier=StreamCoreV1"],
                                       "lingran run exit state", 10)
-        check("carrier: QUIC-STREAM/1" in client_text, "client did not report the QUIC-STREAM/1 carrier")
+        check("carrier: StreamCoreV1" in client_text, "client did not report the StreamCoreV1 carrier")
         check(client_process.poll() is None, "client exited after the flow")
         check(server_process.poll() is None, "ServerHost exited after the flow")
         echo_thread.join(timeout=10)
@@ -980,7 +994,7 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
         unexpected_server = [line for line in server_stderr.splitlines() if line.strip() and
                              "certificate chain is not trusted by the operating system" not in line]
         check(not unexpected_server, f"unexpected server stderr: {server_stderr}")
-        print("SMOKE PASS: packaged CLI loopback SOCKS5 -> QUIC-STREAM/1 -> ServerHost -> TCP echo (8193 bytes, exact echo, clean close)")
+        print("SMOKE PASS: packaged CLI loopback SOCKS5 -> StreamCoreV1 -> ServerHost -> TCP echo (8193 bytes, exact echo, clean close)")
         print("SMOKE PASS: token not present in client/server output")
     finally:
         stop_process(client_process)
@@ -997,7 +1011,7 @@ def main() -> int:
     parser.add_argument("--bundle", type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument("--archive", type=Path, help="optional archive to verify against the bundle and its .sha256 sidecar")
     parser.add_argument("--skip-run", action="store_true", help="static archive/format validation only (for cross-built bundles)")
-    parser.add_argument("--skip-loopback", action="store_true", help="skip the local QUIC loopback flow")
+    parser.add_argument("--skip-loopback", action="store_true", help="skip the local StreamCoreV1 loopback flow")
     parser.add_argument("--allow-dirty", action="store_true", help="accept a local build whose manifest records dirty=true")
     parser.add_argument("--expected-commit", help="require this full git commit in the manifest")
     parser.add_argument("--keep-temp", action="store_true", help="retain the temporary smoke directory for debugging")
@@ -1035,14 +1049,14 @@ def main() -> int:
         check(cli_help.returncode == 0 and "Lingran v1 client CLI" in cli_help.stdout and "lingran run --config" in cli_help.stdout,
               f"CLI help failed ({cli_help.returncode}): {cli_help.stderr}")
         server_help = run_captured([str(server), "--help"], bundle)
-        check(server_help.returncode == 0 and "Lingran.ServerHost serve --config" in server_help.stdout and "QUIC-STREAM/1" in server_help.stdout,
+        check(server_help.returncode == 0 and "Lingran.ServerHost serve --config" in server_help.stdout and "StreamCoreV1" in server_help.stdout,
               f"ServerHost --help failed ({server_help.returncode}): {server_help.stderr}")
         service_help = run_captured([str(server), "service", "--help"], bundle)
         check(service_help.returncode == 0 and "service install" in service_help.stdout
               and "service uninstall" in service_help.stdout and "service status" in service_help.stdout,
               f"ServerHost service --help failed ({service_help.returncode}): {service_help.stderr}")
         template_check = run_captured([str(cli), "check-config", "--config", str(bundle / "config/client.example.json")], bundle)
-        check(template_check.returncode == 0 and "check-config: accepted" in template_check.stdout and "carrier: QUIC-STREAM/1" in template_check.stdout,
+        check(template_check.returncode == 0 and "check-config: accepted" in template_check.stdout and "carrier: StreamCoreV1" in template_check.stdout,
               f"packaged CLI rejected config/client.example.json ({template_check.returncode}): {template_check.stderr} {template_check.stdout}")
         print("SMOKE PASS: packaged CLI help, ServerHost --help/service --help and client config template check-config")
         temp_root = Path(tempfile.mkdtemp(prefix="lingran-smoke-"))

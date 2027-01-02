@@ -58,7 +58,7 @@
       "executable": "lingran",
       "depsFile": "lingran.deps.json",
       "runtimeConfigFile": "lingran.runtimeconfig.json",
-      "description": "lingran v1 client CLI (loopback HTTP/SOCKS5 proxy over QUIC-STREAM/1)",
+      "description": "lingran v1 client CLI (loopback HTTP/SOCKS5 proxy over StreamCoreV1 with T1/TLS-TCP fallback)",
       "requiredManagedFiles": [
         "Lingran.RuleSets.Tool.dll"
       ]
@@ -69,7 +69,7 @@
       "executable": "Lingran.ServerHost",
       "depsFile": "Lingran.ServerHost.deps.json",
       "runtimeConfigFile": "Lingran.ServerHost.runtimeconfig.json",
-      "description": "Lingran ServerHost (Cover HTTPS plus optional QUIC-STREAM/1)",
+      "description": "Lingran ServerHost (Cover HTTPS plus optional StreamCoreV1/T1/TLS-TCP exit)",
       "requiredManagedFiles": []
     },
     {
