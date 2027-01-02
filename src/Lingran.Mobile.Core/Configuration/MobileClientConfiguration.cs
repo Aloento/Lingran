@@ -889,14 +889,9 @@ public static class MobileClientConfigurationLoader
                 .ToArray());
         }
 
-        ClientHostPlan plan = mapped.GetPlanOrThrow();
-        return new ClientHostPlan(
-            new IPEndPoint(IPAddress.Loopback, 0),
-            plan.Nodes,
-            plan.Pools,
-            plan.DefaultPoolId,
-            plan.RuleSetIds,
-            plan.Rules);
+        // The host requires a loopback local-proxy endpoint with a fixed port; the standard
+        // client's validated localProxy setting already provides one.
+        return mapped.GetPlanOrThrow();
     }
 
     private static async ValueTask<FastTcpRawClientResolution> ResolveRawAsync(

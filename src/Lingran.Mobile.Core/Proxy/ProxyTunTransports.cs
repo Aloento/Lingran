@@ -156,14 +156,19 @@ internal sealed class ProxyDatagramTransport : IDatagramTransport
                 await session.Entry.SendAsync(payload, cancellationToken).ConfigureAwait(false);
                 Interlocked.Increment(ref _datagramsSent);
             }
-            catch
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                Interlocked.Increment(ref _transportFailures);
                 if (created)
                 {
                     Retire(session);
                 }
 
+                throw;
+            }
+            catch
+            {
+                Interlocked.Increment(ref _transportFailures);
+                Retire(session);
                 throw;
             }
         }
