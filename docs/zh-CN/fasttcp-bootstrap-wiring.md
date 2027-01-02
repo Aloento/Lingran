@@ -26,7 +26,7 @@ lingran-server serve --config server.json --fasttcp-bootstrap-port 18443 --fastt
 - 前门拒绝与 `--tls12-compatibility` 同时使用。`ServerHostFastTcpBootstrapOptions.AllowTls12CompatibilityForTesting` 仅供嵌入测试在 TLS 1.2 fallback 主机上验证“cover 正常、bootstrap 403/空响应”；bootstrap endpoint 对 TLS 1.2 和 Early-Data 仍 fail closed。
 - 普通 GET / 及其他 cover 路径不经过 bootstrap handler；未注册路径保持原 cover 行为。
 
-## 客户端 API（尚未有产品 raw carrier）
+## 客户端 API 与 raw carrier
 
 ```csharp
 var bootstrap = new ClientHostFastTcpBootstrapOptions
@@ -48,7 +48,113 @@ await host.StartAsync();
 - HTTPS 获取 token 失败：抛 `client_host.fasttcp_bootstrap_failed`，不会配置或启动任何 exit。
 - carrier 拒绝配置：抛 `client_host.fasttcp_carrier_configure_failed`，不会启动 exit。
 - 取消：`StartAsync` 按调用方 token 传播 `OperationCanceledException`，不启动 exit。
-- 当前仓库没有把 `FakeTcpAppearanceClient` 接到 OS raw packet I/O 的生产 carrier，CLI/Desktop 也尚未解析客户端 bootstrap 配置；因此“CLI 一条命令走通客户端 FastTCP 数据面”仍不可用。下一步是实现 `IClientHostFastTcpCarrier` 的真实适配器并在 CLI/Desktop 组合层注入。
+- 客户端 raw carrier 已实现为 `FastTcpRawExitSession`（见下节）；CLI/Desktop 尚未解析客户端 raw 出站配置，目前通过 C# API 组合注入 `ClientHostExit`。
+
+## Raw packet opt-in（服务端监听 + 客户端出口）
+
+真实 IP 包路径不是默认传输；须显式开启，且不改变默认 T1/UDP 回落。服务端监听复用 `quicStream.bind/port`，因此必须同时满足：
+
+- `quicStream.profile = "streamCoreV1"` 且 `quicStream.tcpFallback = false`（raw 监听和内核 T1 监听不能共用同一 TCP 端口）。
+- `quicStream.port` 等于 `--fasttcp-bootstrap-port`；不能使用 `UseEphemeralPortsForTesting`（raw 需要具体监听端口）。
+- 现有 TLS 1.3 证书、TcpExit 目标白名单、Bearer token store 继续生效；`--tls12-compatibility` 与 raw 互斥（测试嵌入仅可用 `AllowTls12CompatibilityForTesting`）。
+- `FastTcpAppearanceServerOptions` 走公共档：真实 Kestrel cover 后端、OS TCP 模板、无自定义 SYN option、record look 开启、symbol 1408（TCP timestamp 时 1396）。未认证、错误认证、重放以及错误端口流逐字节透传到本进程 Cover 的 Kestrel BoundPort，不创建 StreamCore 会话。
+
+服务端选项（C#）：`ServerHostOptions.FastTcpRaw = new ServerHostFastTcpRawOptions { Device = new FastTcpRawDeviceOptions { LinuxTunInterface = "tun0" }, AdmissionKey = key, Authority = bootstrapAuthority }`。`Device.Open()` 只在 `StartAsync` 执行；`check-config` 不打开 native provider，也不访问文件/设备。Linux 走 `/dev/net/tun`（`LinuxTunPacketProvider`，需 root/CAP_NET_ADMIN）；Windows 走 operator-supplied WinDivert 2.2.2（`--fasttcp-raw-windivert-dir` 指定 DLL 目录/文件，`--fasttcp-raw-windivert-filter` 指定过滤表达式；不内嵌、不自动下载）。
+
+```text
+# 两个 env 均为 base64 / base64url / hex；bootstrap >= 32B，raw AdmissionKey >= 16B（两端一致）
+set LINGRAN_FASTTCP_BOOTSTRAP_KEY=<redacted>
+set LINGRAN_FASTTCP_RAW_KEY=<redacted>
+lingran-server check-config --config server.json --fasttcp-bootstrap-port 4443 --fasttcp-bootstrap-key-env LINGRAN_FASTTCP_BOOTSTRAP_KEY --fasttcp-raw-linux-tun tun0 --fasttcp-raw-key-env LINGRAN_FASTTCP_RAW_KEY
+lingran-server serve --config server.json --fasttcp-bootstrap-port 4443 --fasttcp-bootstrap-key-env LINGRAN_FASTTCP_BOOTSTRAP_KEY --fasttcp-raw-linux-tun tun0 --fasttcp-raw-key-env LINGRAN_FASTTCP_RAW_KEY
+# Windows 将 raw 参数换为：
+#   --fasttcp-raw-windivert-dir C:/opt/windivert --fasttcp-raw-windivert-filter "tcp and tcp.DstPort == 4443" --fasttcp-raw-key-env LINGRAN_FASTTCP_RAW_KEY
+```
+
+错误码：`host.fasttcp_raw_options_invalid`（配置/组合校验失败，`check-config` exit 1，诊断路径 `$.fastTcpRaw`）、`host.fasttcp_raw_runtime_unavailable`（native provider 不可用/无权限/缺少 WinDivert 供应）、`host.fasttcp_raw_start_failed`（监听启动并清理失败）。CLI 组合错误 exit 2；输出 `fasttcp-raw: device=linux-tun interface=<if>` 或 `device=windivert supply=operator-provided filter=explicit` 及 `cover=real-kestrel tls=TLS 1.3 recordLook=on mtu=... maxSessions=...`，不打印 key、env 名或 WinDivert 路径。
+
+服务端运行链：`FastTcpRawDeviceOptions.Open()` → `NativePacketProviderFastTcpDevice`（保留全部 8 个 native metadata 字段）→ `FastTcpRawListener` → `FakeTcpStreamCoreServer`/Appearance → TLS 1.3(ALPN `ts1-streamcore/1`)+TS1Q → 现有 `StreamCoreServerHost.SessionProcessor` + `TcpExitProtocol` allowlist/connector。后台 pump 批量接收/发送，未认证流经真实 Kestrel cover 代理逐字节透传。
+
+客户端 raw 出口（C# API）：`FastTcpRawExitSession` 实现 `IClientHostDirectTcpExit`、`IClientHostDirectExitEndpoint`、`IClientHostFastTcpCarrier`，`CarrierKind = ClientCarrierKind.FastTcpRaw`。组合示例：
+
+```csharp
+var bootstrap = new ClientHostFastTcpBootstrapOptions
+{
+    CoverBaseUri = new Uri("https://cover.example/"), BearerToken = bearer, TargetPort = 4443,
+    LocalAddress = clientAddress, ServerEndPoint = serverEndPoint, AdmissionKey = admissionKey,
+};
+var rawExit = new FastTcpRawExitSession(nodeId, new FastTcpRawExitOptions
+{
+    NodeId = nodeId, ServerName = "cover.example", TrustRoots = [rootCertificate],
+    Device = new FastTcpRawDeviceOptions { LinuxTunInterface = "tun0" }, // 或 WinDivertDllPath/WinDivertFilter
+    TlsBackend = StreamCoreTlsBackend.Auto, // Win10 无原生 TLS1.3 测试时选 Portable
+});
+var exits = new[] { new ClientHostExit(nodeId, rawExit) };
+var host = ClientHost.Create(plan, policy, exits, secrets, new ClientHostOptions { FastTcpBootstrap = bootstrap });
+await host.StartAsync();
+```
+
+- `ConfigureFastTcpAsync` 保留 `BootstrapOptions` 并接收初始外观选项；`StartAsync` 只打开配置的 raw device（无设备/参数错时 fail closed 为 `Unavailable`，不落到 UDP/TCP）。
+- 每个被策略允许的 TCP flow 建一条独立 appearance TCP + record-look + TLS 1.3 + TS1Q + TcpExit 会话；首个 flow 使用 ClientHost 初始 token，后续 flow 由同一 `BootstrapOptions` 实时请求新的 one-time token（`ConnectWithBootstrapTokenAsync`），不跨 flow 重放；无 `BootstrapOptions` 的独立用法只带初始 token（仅适合单 flow）。
+- `ProtocolConfig` 通过 `CreateSessionProtocolConfig` 按 MTU/record-look 几何自动选 symbol 预算；TLS 1.3 无 0-RTT，Bearer 只经 HTTPS 前门和 TLS 内 TS1Q，bootstrap token 只进首个外观载荷。
+
+## Raw 回归入口
+
+```powershell
+dotnet test tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawPacketTests|FullyQualifiedName~FastTcpRawDeviceFactoryTests'
+dotnet test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawServerHostTests|FullyQualifiedName~FastTcpRawCommandLineTests'
+dotnet test tests/Lingran.ClientHost.Tests/Lingran.ClientHost.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawExitSessionTests'
+```
+
+- `FastTcpRawServerHostTests` 使用内存 packet device（无需 root）启动真实 ServerHost/Kestrel/authority：TLS1.3+TS1Q+TcpExit echo 9000B，随后重放同 token 流落真实 cover 且 session 计数不增；也验证缺少 bootstrap/同 authority、错误 profile/fallback/端口在绑定前拒绝。
+- `FastTcpRawExitSessionTests` 使用真实 Portable TLS1.3/TS1Q 与内存 device：连续两个 flow 分别取到并消费不同 token（Redeemed=2，Accepted=2，cover=0），以及无 configure/坏选项 fail closed。
+### 客户端 CLI / Desktop 配置
+
+CLI 与 Desktop 使用同一份客户端配置（`Lingran.Config.ClientQuicStreamConfig.FastTcpRaw`）；未填写 `fastTcpRaw` 时完全保持原 UDP/T1 行为。填写后为 raw-only：必须同时写 `profile: streamCoreV1` 与 `tcpFallback: false`，且当前仅支持单节点（多节点在组合期以 `fasttcp.raw.client.single_node_required` fail closed）。
+
+```json
+{
+  "quicStream": {
+    "profile": "streamCoreV1",
+    "tcpFallback": false,
+    "tlsBackend": "auto",
+    "fastTcpRaw": {
+      "coverBaseUri": "https://cover.example/",
+      "localAddress": "10.77.0.1",
+      "serverAddress": "10.77.0.2",
+      "linuxTunInterface": "tun0",
+      "winDivertDllPath": "C:/opt/windivert",
+      "winDivertFilter": "tcp and tcp.DstPort == 4443",
+      "validateOfficialWinDivertSupply": true,
+      "winDivertQueueCapacity": 1024,
+      "receiveBatchSize": 32,
+      "pollMilliseconds": 50,
+      "admissionKeyEnv": "LINGRAN_FASTTCP_RAW_KEY",
+      "bootstrapPath": "/api/fasttcp/bootstrap",
+      "mtuBytes": 1500,
+      "enableTcpTimestamps": false
+    }
+  }
+}
+```
+
+- `serverAddress` 是 FastTCP 服务的 IP 字面量，端口取 client plan 中该节点 endpoint 的端口；`coverBaseUri` 是真实 Kestrel HTTPS 前门地址（通常 443，可与 FastTCP 端口不同）；`localAddress`/`serverAddress` 必须同地址族。
+- `admissionKeyEnv` 是环境变量名（不写 key）：CLI 从进程环境读取，Desktop 优先从 `DesktopRuntimeLoadOptions.SecretEnvironment`、否则从进程环境读取；值可为 base64/base64url/hex，解码后至少 16 字节，两端一致。缺失/过短/格式错误给 `cli.fasttcp_raw_admission_key_invalid`，不输出原值。
+- 长期 Bearer 来自 plan 节点 secret（与 TS1Q/前门共享同一 Bearer token store）；HTTPS bootstrap token 请求只携带到前门，不进入日志。
+- Linux 至少配置 `linuxTunInterface`；Windows 同时配置 `winDivertDllPath` 与 `winDivertFilter`（同一配置可同时保留两平台字段，平台相关校验在组合期只检查当前系统）。`validateOfficialWinDivertSupply` 默认 true。
+- 组合阶段只校验配置/凭据/计划并构造 `FastTcpRawExitSession`，不打开设备、不发网络请求；`ClientHost.StartAsync` 才获取首 token、打开 raw device；provider/权限/供应失败时退出状态 fail closed，不回落 UDP 或 T1。
+
+CLI 示例（`check-config --check-secrets` 只做离线组合；实际 `run` 才需要 root/CAP_NET_ADMIN 或 Administrator）：
+
+```text
+set LINGRAN_FASTTCP_RAW_KEY=<redacted>
+lingran check-config --config client.json --check-secrets --trust-root root.pem
+lingran run --config client.json --trust-root root.pem
+```
+
+稳定错误码：`fasttcp.raw.client.single_node_required`、`fasttcp.raw.client.admission_key_invalid`、`fasttcp.raw.client.device_invalid`（当前平台缺少 TUN 接口名 / 缺 WinDivert 路径或 filter / 批参数非法；不会打开设备）、`fasttcp.raw.client.bootstrap_invalid`（cover URI/地址/key/端口非法）；CLI 入口对缺失/短 key 另给 `cli.fasttcp_raw_admission_key_invalid`。`CarrierKind` 为 `ClientCarrierKind.FastTcpRaw`，Desktop/CLI 状态显示为 `fasttcp-raw` / `FastTCP raw`；配置诊断与普通输出不显示 key、token 或 WinDivert 路径。
+
+- 当前缺口：真实 Linux TUN/WinDivert 包路径与 netns/tc-netem 实测统一由 t2-perf A1 窗口验证（本任务未占 A1）；cover 并发/模糊/超时已在 FastTcpAppearance 测试覆盖，但真实生产流量长期统计仍待采。
 
 ## 权限与多实例边界
 

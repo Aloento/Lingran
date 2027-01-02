@@ -8,6 +8,7 @@ using Lingran.L3.Hosts;
 using Lingran.L3;
 using Lingran.SplitTun.Routing;
 using Lingran.Config;
+using Lingran.FastTcp.Raw;
 using Lingran.QuicStreams;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
@@ -519,6 +520,11 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         }
 
         var configured = quicStream ?? new ClientQuicStreamConfig();
+        if (configured.FastTcpRaw is not null && (configured.Profile != QuicStreamProfile.StreamCoreV1 || configured.TcpFallbackEnabled))
+        {
+            return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpRaw",
+                "Raw FastTCP requires quicStream.profile=streamCoreV1 with tcpFallback=false.")]);
+        }
         if (configured.Profile == QuicStreamProfile.StreamCoreV1)
             return await ComposeStreamCoreHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
         if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
@@ -656,7 +662,23 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                 RelaySocketBufferBytes = 128 * 1024,
             };
             ClientHostType host;
-            if (configured.TcpFallbackEnabled)
+            if (configured.FastTcpRaw is { } fastTcpRaw)
+            {
+                if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
+                {
+                    return (null, [new CliDiagnostic("cli.fasttcp_raw_config_invalid", "$.quicStream.fastTcpRaw",
+                        "Raw FastTCP does not support --streamcore-rate-control or --streamcore-udp-offload flags.")]);
+                }
+                if (!FastTcpRawAdmissionKey.TryDecode(Environment.GetEnvironmentVariable(fastTcpRaw.AdmissionKeyEnv), 16, out byte[] admissionKey))
+                {
+                    return (null, [new CliDiagnostic("cli.fasttcp_raw_admission_key_invalid", "$.quicStream.fastTcpRaw.admissionKeyEnv",
+                        "The FastTCP raw admission key environment variable is missing or does not decode to at least 16 bytes.")]);
+                }
+                host = FastTcpRawClientHostComposer.CreateHost(
+                    plan, policy.Snapshot!, secrets, trustRoots, fastTcpRaw, admissionKey, out _,
+                    streamCoreOptions.TlsBackend, hostOptions);
+            }
+            else if (configured.TcpFallbackEnabled)
             {
                 var fallbackOptions = new TlsTcpClientOptions
                 {
@@ -680,6 +702,10 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
         }
         catch (TlsTcpClientHostBindingException exception)
+        {
+            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
+        }
+        catch (FastTcpRawClientHostBindingException exception)
         {
             return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
         }
@@ -1372,6 +1398,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
 
     private static string FormatConfiguredCarrier(ClientQuicStreamConfig? quicStream) => quicStream switch
     {
+        { FastTcpRaw: not null, Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)",
         null or { TcpFallbackEnabled: true } => "StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)",
         { Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1",
         { Profile: QuicStreamProfile.TlsTcpV1 } => "T1/TLS-TCP",

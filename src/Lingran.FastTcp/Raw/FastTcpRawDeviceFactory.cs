@@ -114,6 +114,44 @@ public sealed class FastTcpRawDeviceOptions
     public IFastTcpPacketDevice Open() => FastTcpRawDeviceFactory.Open(this);
 }
 
+/// <summary>Decodes operator-supplied FastTCP admission keys from base64, base64url, or hex text without logging values.</summary>
+public static class FastTcpRawAdmissionKey
+{
+    /// <summary>Attempts to decode a key of at least <paramref name="minimumBytes"/> bytes; empty or malformed text fails closed.</summary>
+    public static bool TryDecode(string? text, int minimumBytes, out byte[] key)
+    {
+        key = [];
+        if (minimumBytes < 1) throw new ArgumentOutOfRangeException(nameof(minimumBytes));
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string value = text.Trim();
+        bool hexPrefix = value.StartsWith("hex:", StringComparison.OrdinalIgnoreCase);
+        bool base64Prefix = value.StartsWith("base64:", StringComparison.OrdinalIgnoreCase);
+        if (base64Prefix) value = value["base64:".Length..];
+        if (hexPrefix) value = value["hex:".Length..];
+        if (!base64Prefix && value.Length >= minimumBytes * 2 && value.Length % 2 == 0)
+        {
+            bool hex = true;
+            foreach (char c in value)
+            {
+                if (!Uri.IsHexDigit(c)) { hex = false; break; }
+            }
+            if (hex)
+            {
+                key = Convert.FromHexString(value);
+                return key.Length >= minimumBytes;
+            }
+        }
+        string normalized = value.Replace('-', '+').Replace('_', '/');
+        int remainder = normalized.Length % 4;
+        if (remainder == 2) normalized += "==";
+        else if (remainder == 3) normalized += "=";
+        else if (remainder != 0) return false;
+        try { key = Convert.FromBase64String(normalized); }
+        catch (FormatException) { return false; }
+        return key.Length >= minimumBytes;
+    }
+}
+
 /// <summary>Opens explicitly configured native packet devices with fail-closed, sanitized errors.</summary>
 public static class FastTcpRawDeviceFactory
 {
