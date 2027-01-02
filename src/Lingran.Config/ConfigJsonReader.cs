@@ -1892,6 +1892,8 @@ internal static class ConfigJsonReader
         var includeIpv6 = true;
         var includeIpv6Specified = false;
         var routes = ImmutableArray<string>.Empty;
+        var bypassLan = true;
+        var mtu = ConfigDefaults.TunMtu;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -1906,6 +1908,12 @@ internal static class ConfigJsonReader
                 case "routes":
                     routes = ReadStringArray(field.Value, field.Path, bag);
                     break;
+                case "bypassLan":
+                    bypassLan = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "mtu":
+                    mtu = ReadOptionalInt32(field, bag) ?? mtu;
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -1917,7 +1925,7 @@ internal static class ConfigJsonReader
             includeIpv6 = false;
         }
 
-        return new TunConfig { Mode = mode, IncludeIpv6 = includeIpv6, Routes = routes };
+        return new TunConfig { Mode = mode, IncludeIpv6 = includeIpv6, Routes = routes, BypassLan = bypassLan, Mtu = mtu };
     }
 
     private static SystemProxyConfig? ReadSystemProxy(JsonElement value, string path, DiagnosticBag bag)

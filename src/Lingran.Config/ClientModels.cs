@@ -299,6 +299,11 @@ public sealed record DnsConfig
 /// Optional TUN capture. Disabled accepts no routes or IPv6 setting; split
 /// requires at least one CIDR route; full accepts no custom routes. IPv6 routes
 /// require <see cref="IncludeIpv6"/>, so IPv6 cannot be half-configured.
+/// BypassLan (default true) keeps private LAN ranges (RFC1918, CGNAT and IPv6 ULA)
+/// out of the capture even in full mode; setting it false is the explicit opt-in
+/// for the previous remote-private capture behaviour. Never-proxy ranges
+/// (loopback, link-local, multicast, broadcast, relay endpoints, local hosts)
+/// remain excluded in either case. Mtu is 1280..1500 and defaults to 1400.
 /// </summary>
 public sealed record TunConfig
 {
@@ -308,10 +313,16 @@ public sealed record TunConfig
 
     public ImmutableArray<string> Routes { get; init; } = [];
 
+    public bool BypassLan { get; init; } = true;
+
+    public int Mtu { get; init; } = ConfigDefaults.TunMtu;
+
     public bool Equals(TunConfig? other) =>
         other is not null
         && Mode == other.Mode
         && IncludeIpv6 == other.IncludeIpv6
+        && BypassLan == other.BypassLan
+        && Mtu == other.Mtu
         && ConfigModelEquality.SequenceEqual(Routes, other.Routes);
 
     public override int GetHashCode()
@@ -319,6 +330,8 @@ public sealed record TunConfig
         var hash = new HashCode();
         hash.Add(Mode);
         hash.Add(IncludeIpv6);
+        hash.Add(BypassLan);
+        hash.Add(Mtu);
         hash.Add(ConfigModelEquality.SequenceHash(Routes));
         return hash.ToHashCode();
     }

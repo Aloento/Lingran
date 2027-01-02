@@ -221,6 +221,8 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 `tun` 配置段用于配置跨平台 TUN 捕获。不存在单独的遗留原始 IP 宿主：CLI、桌面端、Android 与 iOS 都使用同一 TUN 流水线与同一三承载 ClientHost 组合。
 
 - `mode`：`disabled`（默认；不得设置 `routes`，且 `includeIpv6` 必须为 false）、`split`（1–128 条规范且唯一的 CIDR `routes`），或 `full`（不接受自定义 `routes`；捕获全部 IPv4，并在 `includeIpv6` 为 true 时捕获 IPv6）。已启用的 `tun` 配置段中，`includeIpv6` 默认 `true`；IPv6 路由要求它启用。
+- `bypassLan`：布尔值，默认 `true`。私有局域网网段（RFC1918 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、CGNAT `100.64.0.0/10`、IPv6 ULA `fc00::/7`）在全局与分流模式下都留在捕获范围之外；回环、链路本地、组播、广播、本机地址与中继端点始终排除。设为 `false` 显式恢复旧的私有网段捕获行为。仅包含私有路由的分流配置会以 `tun.no_effective_capture` 失败关闭。
+- `mtu`：整数 `1280`–`1500`，默认 `1400`；应用到 TUN 适配器并作为数据包边界。
 - **CLI：** 把 `mode` 设为 `split` 或 `full` 后，`run` 自动进入 TUN 路径，不需要单独的显式启用参数。`check-config` 校验 TUN 配置，但不打开设备、不创建状态目录、不修改路由也不提权。`run` 仍需要 `--trust-root` 与至少一个已连接的直接中继端点（否则为 `cli.tun_relay_unavailable`）。`--tun-state-dir` 在所有平台均可选，默认使用 LocalApplicationData/Lingran/tun 并提供临时回退；`--tun-adapter`（默认 `Lingran`）、`--tun-create` 与 `--tun-wintun-dll` 是 Windows 专用的可选控制项，Linux/macOS 自动选择平台 TUN 设备。TUN 拒绝 `systemProxy.enabled`、自定义 DNS、`--rule-set-store` 与 `--system-dns`；发往 UDP/53 的 DNS 是普通隧道 UDP 载荷。
 - **桌面端、Android 与 iOS：** 桌面端编辑并运行同一全局/分流 TUN 路径。Android 与 iOS 从应用私有存储或 iOS App Group 加载标准客户端 JSON，并通过 ProxyTunClient 运行全局隧道 VPN；两者都以 `mobile.config.tun_split_unsupported` 拒绝 `tun.mode: split`。
 
@@ -228,11 +230,13 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 "tun": {
   "mode": "split",
   "includeIpv6": false,
-  "routes": ["203.0.113.0/24"]
+  "routes": ["203.0.113.0/24"],
+  "bypassLan": true,
+  "mtu": 1400
 }
 ```
 
-全局模式下捕获全部 IPv4，并在 `includeIpv6` 为 true 时捕获 IPv6；分流模式下只捕获列出的 CIDR。受保护目标保持旁路，已解析的中继端点受到保护，覆盖私有网段的捕获路由即表示显式启用该网段。被 TUN 捕获的 TCP、UDP 与 ICMPv4/ICMPv6 echo 经 `ClientHost` 以与代理流相同的策略、最新健康状态和选中的承载分发；没有直连回退。共享数据路径、平台权限、日志与验证状态见 [TUN 与 VPN](tun.md)。
+全局模式下捕获全部公网 IPv4，并在 `includeIpv6` 为 true 时捕获公网 IPv6；分流模式下只捕获列出的 CIDR。默认 `bypassLan: true` 时私有局域网网段、链路本地与组播流量留在物理网络；设置 `bypassLan: false` 可显式把 RFC1918、CGNAT 与 IPv6 ULA 网段重新纳入捕获。受保护目标保持旁路，已解析的中继端点受到保护。被 TUN 捕获的 TCP、UDP 与 ICMPv4/ICMPv6 echo 经 `ClientHost` 以与代理流相同的策略、最新健康状态和选中的承载分发；没有直连回退。共享数据路径、平台权限、日志与验证状态见 [TUN 与 VPN](tun.md)。
 
 ## 系统代理
 

@@ -19,16 +19,20 @@ A `tun` section configures capture on every platform:
 | `mode` | `disabled` | `disabled`, `split` or `full`. `disabled` accepts no custom routes and requires `includeIpv6` to be false; `split` requires 1–128 canonical unique CIDR `routes`; `full` accepts no custom `routes` and captures all IPv4 plus IPv6 when enabled. |
 | `includeIpv6` | `true` for an enabled `tun` section; `false` for `disabled` when omitted | Boolean. IPv6 routes require it to be true. Full capture includes IPv6 only when it is true. |
 | `routes` | none | Capture CIDRs for `split` mode only. Entries must be canonical unique CIDRs; IPv6 entries require `includeIpv6: true`. `full` must omit this field. |
+| `bypassLan` | `true` | Boolean. When true (default), private LAN ranges — RFC1918 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, CGNAT `100.64.0.0/10` and IPv6 ULA `fc00::/7` — are never captured, even in `full` mode, and explicit `split` routes covering them are reduced to bypasses. Setting it to `false` is the explicit opt-in for the previous remote-private capture behaviour. Loopback, link-local (`169.254.0.0/16`, `fe80::/10`), multicast, broadcast, local interface addresses and relay endpoints are always excluded regardless of this switch. If no effective capture route remains (for example a split list containing only private ranges while `bypassLan` is true), startup fails closed with `tun.no_effective_capture`. |
+| `mtu` | `1400` | Interface MTU from `1280` to `1500`. The default leaves headroom for native FastTCP datagram encapsulation; the value is applied to the adapter and used as the packet boundary. |
 
 ```json
 "tun": {
   "mode": "split",
   "includeIpv6": true,
-  "routes": ["203.0.113.0/24", "2001:db8:1::/48"]
+  "routes": ["203.0.113.0/24", "2001:db8:1::/48"],
+  "bypassLan": true,
+  "mtu": 1400
 }
 ```
 
-`mode: full` omits `routes`; `mode: disabled` keeps the TUN host off and leaves the loopback proxy-only host in use. Unknown fields and removed legacy sections, carrier profile names or look fields fail validation. Example addresses are documentation ranges.
+`mode: full` omits `routes`; `mode: disabled` keeps the TUN host off and leaves the loopback proxy-only host in use. `bypassLan` defaults to `true`, so a full tunnel captures public destinations only while LAN, link-local and multicast traffic stays on the physical network; omit the field for the default. Configurations that relied on the old full-mode capture of private ranges must set `bypassLan: false` explicitly. Unknown fields and removed legacy sections, carrier profile names or look fields fail validation. Example addresses are documentation ranges.
 
 ## How traffic is carried
 
@@ -70,13 +74,13 @@ The pipeline checks packet validity and drops unsupported or fragmented packets.
 
 **Desktop behavior.** Desktop exposes a structured editor for `tun.mode`, `tun.includeIpv6` and `tun.routes` inside the existing client JSON while preserving other sections. Its runtime runs the same `ProxyTunHost` for full or split capture, observes faults so rollback completes, and blocks a conflicting system DNS takeover when TUN is enabled. Android and iOS read the same standard client JSON from app-private storage or the App Group container and run `ProxyTunClient` as a full tunnel.
 
-**Conflicts.** TUN rejects `systemProxy.enabled`, custom DNS, `--rule-set-store` and `--system-dns`. DNS traffic to UDP/53 captured by TUN is ordinary tunneled UDP payload; there is no local DNS listener, Fake-IP or domain resolution in the TUN path. LAN sharing (`lanShare.enabled`) remains unsupported. System DNS takeover is separately explicit and forwards directly to its upstreams rather than through the tunnel.
+**Conflicts.** TUN rejects `systemProxy.enabled`. DNS traffic to UDP/53 captured by TUN is ordinary tunneled UDP payload when `dns.mode` is `system`; custom DNS, Fake-IP, `--rule-set-store` and `--system-dns` support on the TUN path is described in the DNS and rule-set sections. LAN sharing (`lanShare.enabled`) remains unsupported.
 
 ## Capture, protections and journal
 
-- **Full and split:** full mode captures all IPv4 and, when `includeIpv6` is true, all IPv6 for policy dispatch. Split mode captures only the configured CIDRs and captures IPv6 only when IPv6 routes are present and enabled.
+- **Full and split:** full mode captures public IPv4 and, when `includeIpv6` is true, public IPv6 for policy dispatch; by default private LAN ranges, link-local and multicast stay bypassed. Split mode captures only the configured public CIDRs and captures IPv6 only when IPv6 routes are present and enabled. Setting `tun.bypassLan: false` opts private ranges (RFC1918, CGNAT, IPv6 ULA) back into capture; mandatory protections still win.
 - **Protected destinations:** the host protects actual connected relay endpoints reported by the live exit, local host addresses and subnet broadcasts, tunnel addresses, loopback, link-local, multicast, broadcast and configured platform-reserved prefixes. If no connected direct relay endpoint exists, startup is refused.
-- **Private ranges:** private destinations stay bypassed by default in split mode and become opt-in only where an explicit capture route covers them. Full capture opts in non-protected private addresses as well as public addresses; mandatory protections remain bypassed. Capture routes are fragmented around protected prefixes and bypass routes are emitted for protected, default-private and out-of-scope destinations. If no effective capture remains after protection, startup is refused.
+- **Private ranges:** with `bypassLan: true` (default) private destinations stay bypassed in both full and split mode; relay endpoints, local hosts, loopback, link-local, multicast and broadcast are always bypassed. `bypassLan: false` keeps the legacy explicit remote-private opt-in (full mode opts in non-protected private addresses; split routes covering private ranges opt in only the covered part). Capture routes are fragmented around protected prefixes and bypass routes are emitted for protected, default-private and out-of-scope destinations. If no effective capture remains after protection, startup is refused.
 - **State directory and journals:** the host uses an exclusive lock for its lifetime and durable, validated, atomically replaced route-transaction journals in the state directory. Startup recovers stale journals while the adapter exists, newest first. Normal stop, Ctrl+C or unexpected pipeline exit rolls the route transaction back while the adapter is still open. Start failures roll back or retain the journal; a failed rollback enters `Faulted`, keeps the journal and exits nonzero.
 - **No daemon:** TUN is a foreground host. There is no Windows service, watchdog, crash auto-restore or background daemon. If the process is killed, routes remain until a later explicit run with the same state directory recovers the journal while the adapter exists. Never delete an active state directory or journal.
 - **Bounds and backpressure:** defaults include MTU 1280–1500 with 1400 default (FastTCP datagram headroom), IPv4 tunnel address `10.77.0.1`, IPv6 tunnel address `fd00::1`, at most 1024 UDP flows, a 1024-entry UDP receive queue, at most 64 concurrent ICMP echoes with a 5 s timeout, and a 10 s flow-open timeout. Queues are bounded; overflow or timeout is handled fail-closed or by drop according to flow type, without direct fallback.

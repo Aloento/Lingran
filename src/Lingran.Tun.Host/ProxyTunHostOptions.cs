@@ -141,6 +141,15 @@ public sealed record ProxyTunHostOptions
     /// <summary>Actual tunnel relay endpoints. They are always bypassed and at least one is required before Start.</summary>
     public IReadOnlyList<IPAddress> RelayEndpoints { get; init; } = [];
 
+    /// <summary>
+    /// When true (the default), private LAN ranges (RFC1918, CGNAT and IPv6 ULA) stay outside TUN
+    /// capture in every mode: full/default does not opt them in as remote-private destinations and
+    /// split routes covering them are dropped by protection. Set false to explicitly opt private
+    /// ranges into capture (legacy behaviour). Never-proxy ranges (loopback, link-local, multicast,
+    /// broadcast, local hosts and relay endpoints) stay excluded either way.
+    /// </summary>
+    public bool BypassLan { get; init; } = true;
+
     /// <summary>Additional local interfaces to protect when the platform cannot enumerate them.</summary>
     public IReadOnlyList<LocalInterface> LocalInterfaces { get; init; } = [];
 

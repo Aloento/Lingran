@@ -1325,7 +1325,7 @@ per-frame ACK/retransmit.
         string capture = plan.Capture.Mode == CaptureMode.FullTunnel
             ? "full"
             : (plan.Capture.IncludedRoutes?.Count ?? 0).ToString(CultureInfo.InvariantCulture) + " route(s)";
-        output.WriteLine($"tun: configured mode={CliTun.ModeName(plan.Mode)} adapter={plan.InterfaceName ?? "platform-default"} capture={capture} IPv6={(plan.IncludeIpv6 ? "enabled" : "disabled")} state-dir={plan.StateDirectory}");
+        output.WriteLine($"tun: configured mode={CliTun.ModeName(plan.Mode)} adapter={plan.InterfaceName ?? "platform-default"} capture={capture} IPv6={(plan.IncludeIpv6 ? "enabled" : "disabled")} mtu={plan.Mtu} bypass-lan={(plan.BypassLan ? "true" : "false")} state-dir={plan.StateDirectory}");
         output.WriteLine(CliTun.DataPlaneLine(plan));
     }
 
@@ -1400,6 +1400,8 @@ per-frame ACK/retransmit.
                     Capture = tunPlan.Capture,
                     RelayEndpoints = relayAddresses,
                     StateDirectory = tunPlan.StateDirectory,
+                    Mtu = tunPlan.Mtu,
+                    BypassLan = tunPlan.BypassLan,
                     AdapterMode = tunPlan.CreateAdapter ? WindowsTunAdapterMode.Create : WindowsTunAdapterMode.OpenExisting,
                     WintunDllPath = tunPlan.WintunDllPath,
                 };
@@ -1440,7 +1442,7 @@ per-frame ACK/retransmit.
                     error.WriteLine("run: rejected");
                     return 1;
                 }
-                output.WriteLine($"tun: ready adapter={tunStatus.InterfaceName} mtu={tunStatus.Mtu} capture-routes={tunStatus.CaptureRoutes.Count} bypass-routes={tunStatus.BypassRoutes.Count} mode={CliTun.ModeName(tunPlan.Mode)} IPv6={(tunPlan.IncludeIpv6 ? "enabled" : "disabled")} transaction={tunStatus.TransactionId}");
+                output.WriteLine($"tun: ready adapter={tunStatus.InterfaceName} mtu={tunStatus.Mtu} capture-routes={tunStatus.CaptureRoutes.Count} bypass-routes={tunStatus.BypassRoutes.Count} mode={CliTun.ModeName(tunPlan.Mode)} IPv6={(tunPlan.IncludeIpv6 ? "enabled" : "disabled")} bypass-lan={(tunPlan.BypassLan ? "true" : "false")} transaction={tunStatus.TransactionId}");
                 output.WriteLine(CliTun.DataPlaneLine(tunPlan));
                 using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 Task tunRunTask = tunHost.RunAsync(runCancellation.Token);
