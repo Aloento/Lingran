@@ -25,6 +25,24 @@ internal static class FastTcpWeakNetBench
 {
     internal const int ChunkBytes = 64 * 1024;
 
+    internal sealed class ProtocolTuning
+    {
+        public string RateControl = "bbr";
+        public string ParityMode = "adaptive";
+        public int ParityRows = 12;
+        public int MaxParityRows = 20;
+        public int ExtraRepairRows = 8;
+        public double InitialLoss = 0.05;
+        public double FailureTarget = 0.02;
+        public double LossEwmaAlpha = 0.10;
+        public int MidLossRows = 3;
+        public int ProbeRows = 1;
+        public int RepairRedundancy = 1;
+        public int RepairMaxPerReport = 4;
+        public int MaxDataRepairs = 4;
+        public int RepairBytesPerReport = 8 << 10;
+    }
+
     public static async Task<int> RunAsync(string[] args)
     {
         double lossPct = 1.0;
@@ -43,6 +61,7 @@ internal static class FastTcpWeakNetBench
         ulong seed = 7;
         string label = "";
         string? outPath = null;
+        ProtocolTuning tuning = new();
         for (int i = 0; i < args.Length; i++)
         {
             string arg = args[i];
@@ -53,7 +72,21 @@ internal static class FastTcpWeakNetBench
                 case "--reverse-loss-pct": reverseLossPct = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--rtt-ms": rttMs = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--link-mbps": linkMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
-                case "--rate-mbps": rateMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--rate-mbps" or "--initial-rate-mbps": rateMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--cc": tuning.RateControl = Value().ToLowerInvariant(); break;
+                case "--parity": tuning.ParityMode = Value().ToLowerInvariant(); break;
+                case "--parity-rows": tuning.ParityRows = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--max-parity-rows": tuning.MaxParityRows = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--extra-repair-rows": tuning.ExtraRepairRows = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--initial-loss": tuning.InitialLoss = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--failure-target": tuning.FailureTarget = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--loss-ewma-alpha": tuning.LossEwmaAlpha = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--mid-loss-rows": tuning.MidLossRows = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--probe-rows": tuning.ProbeRows = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--repair-redundancy": tuning.RepairRedundancy = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--repair-max-per-report": tuning.RepairMaxPerReport = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--max-data-repairs": tuning.MaxDataRepairs = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--repair-bytes-per-report": tuning.RepairBytesPerReport = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--bytes-mib": totalMib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--warmup-mib": warmupMib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--queue-kib": queueKib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
@@ -75,13 +108,14 @@ internal static class FastTcpWeakNetBench
         if (queueKib < 1 || flowWindowBytes < 512 || symbolBytes is < 64 or > StreamCoreWire.WireMaxSymbolBytes) throw new ArgumentException("queue/window/symbol setting out of range.");
         if (tailSkipPercent is < 0 or >= 100) throw new ArgumentException("--tail-skip-percent must be in [0,100).");
         if (layer is not ("full" or "tls")) throw new ArgumentException("--layer must be full or tls.");
+        ValidateTuning(tuning);
 
         string line;
         int exitCode = 0;
         try
         {
             line = await RunOnceAsync(lossPct, reverseLossPct, rttMs, linkMbps, rateMbps, totalMib, warmupMib,
-                (long)queueKib << 10, flowWindowBytes, symbolBytes, recordLook, seed, label, tailSkipPercent, layer).ConfigureAwait(false);
+                (long)queueKib << 10, flowWindowBytes, symbolBytes, recordLook, seed, label, tailSkipPercent, layer, tuning).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -115,22 +149,103 @@ internal static class FastTcpWeakNetBench
 
     private static long chunkTotal(int mib) => (long)mib * 1024 * 1024;
 
-    internal static ProtocolConfig CreateProtocol(double rateMbps, int symbolBytes, bool recordLook)
+    internal static void ValidateTuning(ProtocolTuning t)
     {
+        if (t.RateControl is not ("bbr" or "fate")) throw new ArgumentException("--cc must be bbr or fate.");
+        if (t.ParityMode is not ("adaptive" or "fixed")) throw new ArgumentException("--parity must be adaptive or fixed.");
+        if (t.ParityRows is < 1 or > 32) throw new ArgumentException("--parity-rows must be 1..32.");
+        if (t.MaxParityRows is < 1 or > 32) throw new ArgumentException("--max-parity-rows must be 1..32.");
+        if (t.ExtraRepairRows is < 0 or > 32) throw new ArgumentException("--extra-repair-rows must be 0..32.");
+        int totalRows = (t.ParityMode == "adaptive" ? t.MaxParityRows : t.ParityRows) + t.ExtraRepairRows;
+        if (totalRows > 32) throw new ArgumentException("total parity rows (max/base + extra) must be <= 32; got " + totalRows + ".");
+        if (!(t.InitialLoss >= 0 && t.InitialLoss < 1)) throw new ArgumentException("--initial-loss must be in [0,1).");
+        if (!(t.FailureTarget > 0 && t.FailureTarget < 1)) throw new ArgumentException("--failure-target must be in (0,1).");
+        if (!(t.LossEwmaAlpha > 0 && t.LossEwmaAlpha <= 0.5)) throw new ArgumentException("--loss-ewma-alpha must be in (0,0.5].");
+        if (t.MidLossRows < 1 || t.MidLossRows > t.MaxParityRows) throw new ArgumentException("--mid-loss-rows must be in [1,--max-parity-rows].");
+        if (t.ProbeRows < 0 || t.ProbeRows > t.MaxParityRows) throw new ArgumentException("--probe-rows must be in [0,--max-parity-rows].");
+        if (t.RepairRedundancy is < 0 or > 4) throw new ArgumentException("--repair-redundancy must be 0..4.");
+        if (t.RepairMaxPerReport < 1) throw new ArgumentException("--repair-max-per-report must be >= 1.");
+        if (t.MaxDataRepairs is < 1 or > 1024) throw new ArgumentException("--max-data-repairs must be 1..1024.");
+        if (t.RepairBytesPerReport is < 2048 or > (1 << 20)) throw new ArgumentException("--repair-bytes-per-report must be 2048..1048576.");
+    }
+
+    internal static bool TrySetTuningOption(ProtocolTuning tuning, string arg, Func<string> value)
+    {
+        switch (arg)
+        {
+            case "--cc": tuning.RateControl = value().ToLowerInvariant(); return true;
+            case "--parity": tuning.ParityMode = value().ToLowerInvariant(); return true;
+            case "--parity-rows": tuning.ParityRows = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--max-parity-rows": tuning.MaxParityRows = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--extra-repair-rows": tuning.ExtraRepairRows = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--initial-loss": tuning.InitialLoss = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--failure-target": tuning.FailureTarget = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--loss-ewma-alpha": tuning.LossEwmaAlpha = double.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--mid-loss-rows": tuning.MidLossRows = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--probe-rows": tuning.ProbeRows = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--repair-redundancy": tuning.RepairRedundancy = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--repair-max-per-report": tuning.RepairMaxPerReport = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--max-data-repairs": tuning.MaxDataRepairs = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            case "--repair-bytes-per-report": tuning.RepairBytesPerReport = int.Parse(value(), CultureInfo.InvariantCulture); return true;
+            default: return false;
+        }
+    }
+
+    internal static void AppendTuningArgs(List<string> args, ProtocolTuning t)
+    {
+        args.AddRange(new[]
+        {
+            "--cc", t.RateControl, "--parity", t.ParityMode,
+            "--parity-rows", t.ParityRows.ToString(CultureInfo.InvariantCulture),
+            "--max-parity-rows", t.MaxParityRows.ToString(CultureInfo.InvariantCulture),
+            "--extra-repair-rows", t.ExtraRepairRows.ToString(CultureInfo.InvariantCulture),
+            "--initial-loss", t.InitialLoss.ToString("R", CultureInfo.InvariantCulture),
+            "--failure-target", t.FailureTarget.ToString("R", CultureInfo.InvariantCulture),
+            "--loss-ewma-alpha", t.LossEwmaAlpha.ToString("R", CultureInfo.InvariantCulture),
+            "--mid-loss-rows", t.MidLossRows.ToString(CultureInfo.InvariantCulture),
+            "--probe-rows", t.ProbeRows.ToString(CultureInfo.InvariantCulture),
+            "--repair-redundancy", t.RepairRedundancy.ToString(CultureInfo.InvariantCulture),
+            "--repair-max-per-report", t.RepairMaxPerReport.ToString(CultureInfo.InvariantCulture),
+            "--max-data-repairs", t.MaxDataRepairs.ToString(CultureInfo.InvariantCulture),
+            "--repair-bytes-per-report", t.RepairBytesPerReport.ToString(CultureInfo.InvariantCulture),
+        });
+    }
+
+    internal static Dictionary<string, object?> DescribeTuning(ProtocolTuning t) => new()
+    {
+        ["rateControl"] = t.RateControl,
+        ["parity"] = t.ParityMode,
+        ["parityRows"] = t.ParityRows,
+        ["maxParityRows"] = t.MaxParityRows,
+        ["extraRepairRows"] = t.ExtraRepairRows,
+        ["initialLoss"] = t.InitialLoss,
+        ["failureTarget"] = t.FailureTarget,
+        ["lossEwmaAlpha"] = t.LossEwmaAlpha,
+        ["midLossRows"] = t.MidLossRows,
+        ["probeRows"] = t.ProbeRows,
+        ["repairRedundancy"] = t.RepairRedundancy,
+        ["repairMaxPerReport"] = t.RepairMaxPerReport,
+        ["maxDataRepairs"] = t.MaxDataRepairs,
+        ["repairBytesPerReport"] = t.RepairBytesPerReport,
+    };
+
+    internal static ProtocolConfig CreateProtocol(double rateMbps, int symbolBytes, bool recordLook, ProtocolTuning? tuning = null)
+    {
+        tuning ??= new ProtocolTuning();
         // Mirrors the StreamCore WeakNetBench adaptive-BBR profile, with the TLS-record-look geometry symbol size.
         var config = new ProtocolConfig
         {
-            RateControlMode = RateControlMode.Bbr,
-            AdaptiveParity = true,
-            AdaptiveMaxBaseParityRows = 20,
-            BaseParityRows = 12,
-            MaxExtraRepairRows = 8,
-            AdaptiveInitialLossEstimate = 0.05,
-            AdaptiveBlockFailureTarget = 0.02,
-            AdaptiveMidLossMaxBaseRows = 3,
-            AdaptiveLossEwmaAlpha = 0.10,
+            RateControlMode = tuning.RateControl == "fate" ? RateControlMode.Fate : RateControlMode.Bbr,
+            AdaptiveParity = tuning.ParityMode == "adaptive",
+            AdaptiveMaxBaseParityRows = tuning.MaxParityRows,
+            BaseParityRows = tuning.ParityRows,
+            MaxExtraRepairRows = tuning.ExtraRepairRows,
+            AdaptiveInitialLossEstimate = tuning.InitialLoss,
+            AdaptiveBlockFailureTarget = tuning.FailureTarget,
+            AdaptiveMidLossMaxBaseRows = tuning.MidLossRows,
+            AdaptiveLossEwmaAlpha = tuning.LossEwmaAlpha,
             AdaptiveMinDeltaPackets = 64,
-            AdaptiveProbeBaseParityRows = 1,
+            AdaptiveProbeBaseParityRows = tuning.ProbeRows,
             K = 64,
             SymbolBytes = symbolBytes,
             MtuBytes = 1500,
@@ -151,9 +266,9 @@ internal static class FastTcpWeakNetBench
             InitialRateMbps = rateMbps,
             FloorMbps = 1.0,
             RepairBytesPerSecond = 8 << 20,
-            RepairBytesPerReport = 8 << 10,
-            RepairMaxPerReport = 4,
-            RepairRedundancyRows = 1,
+            RepairBytesPerReport = tuning.RepairBytesPerReport,
+            RepairMaxPerReport = tuning.RepairMaxPerReport,
+            RepairRedundancyRows = tuning.RepairRedundancy,
             RepairRedundancyMinLoss = 0.03,
             RepairMinIntervalMs = 25,
             RepairSettleRttFraction = 0.5,
@@ -164,6 +279,7 @@ internal static class FastTcpWeakNetBench
             BbrBandwidthFilterMs = 2000,
             BbrPacingMargin = 0.04,
             ProbeGain = 1.10,
+            MaxDataRepairsBeforeParity = tuning.MaxDataRepairs,
         };
         StreamCoreFairRatePolicy.EnsureFairCapacity(config);
         config.Validate();
@@ -208,14 +324,14 @@ internal static class FastTcpWeakNetBench
 
     private static async Task<string> RunOnceAsync(double lossPct, double reverseLossPct, double rttMs, double linkMbps, double rateMbps,
         int totalMib, int warmupMib, long queueBytes, int flowWindowBytes, int symbolBytes, bool recordLook, ulong seed,
-        string label, double tailSkipPercent, string layer)
+        string label, double tailSkipPercent, string layer, ProtocolTuning tuning)
     {
         long totalBytes = chunkTotal(totalMib);
         long warmupBytes = chunkTotal(warmupMib);
         int chunkCount = (int)(totalBytes / ChunkBytes);
         int warmupChunks = (int)(warmupBytes / ChunkBytes);
         int measuredChunks = chunkCount - warmupChunks;
-        ProtocolConfig config = CreateProtocol(rateMbps, symbolBytes, recordLook);
+        ProtocolConfig config = CreateProtocol(rateMbps, symbolBytes, recordLook, tuning);
         byte[] expectedHash = ExpectedHash(chunkCount, seed);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(180));
         using V2CarrierLabFixtures fixtures = V2CarrierLabFixtures.Create("localhost");
@@ -504,9 +620,20 @@ internal static class FastTcpWeakNetBench
                     ["flowWindowBytes"] = flowWindowBytes,
                     ["symbolBytes"] = symbolBytes,
                     ["recordLook"] = recordLook,
-                    ["rateControl"] = "Bbr",
-                    ["parity"] = "adaptive",
-                    ["maxParityRows"] = 20,
+                    ["rateControl"] = tuning.RateControl,
+                    ["parity"] = tuning.ParityMode,
+                    ["parityRows"] = tuning.ParityRows,
+                    ["maxParityRows"] = tuning.MaxParityRows,
+                    ["extraRepairRows"] = tuning.ExtraRepairRows,
+                    ["initialLoss"] = tuning.InitialLoss,
+                    ["failureTarget"] = tuning.FailureTarget,
+                    ["lossEwmaAlpha"] = tuning.LossEwmaAlpha,
+                    ["midLossRows"] = tuning.MidLossRows,
+                    ["probeRows"] = tuning.ProbeRows,
+                    ["repairRedundancy"] = tuning.RepairRedundancy,
+                    ["repairMaxPerReport"] = tuning.RepairMaxPerReport,
+                    ["maxDataRepairs"] = tuning.MaxDataRepairs,
+                    ["repairBytesPerReport"] = tuning.RepairBytesPerReport,
                     ["tailFlushMs"] = 1,
                     ["flowWindowRttFactor"] = 1.25,
                     ["layer"] = layer,

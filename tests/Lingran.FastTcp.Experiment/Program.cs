@@ -80,10 +80,17 @@ public static class Program
         Console.WriteLine("  weaknet-fasttcp [--loss-pct n] [--reverse-loss-pct n] [--rtt-ms n] [--link-mbps n] [--rate-mbps n]");
         Console.WriteLine("      [--bytes-mib n] [--warmup-mib n] [--queue-kib n] [--flow-window-bytes n] [--symbol-bytes n] [--record-look on|off]");
         Console.WriteLine("      [--tail-skip-percent n] [--seed n] [--label text] [--out path] [--layer full|tls] — local-only synthetic shim for FastTCP full-stack");
+        Console.WriteLine("      [--cc bbr|fate] [--parity adaptive|fixed] [--parity-rows n] [--max-parity-rows n] [--extra-repair-rows n]");
+        Console.WriteLine("      [--initial-loss x] [--failure-target x] [--loss-ewma-alpha x] [--mid-loss-rows n] [--probe-rows n]");
+        Console.WriteLine("      [--repair-redundancy n] [--repair-max-per-report n] [--max-data-repairs n] [--repair-bytes-per-report n]");
         Console.WriteLine("      weak-network directional validation (not WAN/hard gate); forward loss applies client->server payload.");
+        Console.WriteLine("      cc/parity/repair flags are explicit experiment overrides only; product defaults are never changed by this harness.");
         Console.WriteLine("  raw-weaknet --role server|client --run-dir dir --interface name ... — Linux root TUN raw-carrier server/client role.");
         Console.WriteLine("  raw-tun-matrix --run-dir newdir [--cells '1/20;1/120;5/20;5/120'] [--reps n] [--out path] — root Linux");
         Console.WriteLine("      orchestrator: two own netns with TUN each + veth + tc-netem; real raw-packet/TUN lab (not WAN/hard gate).");
+        Console.WriteLine("      wireBytes = forward(client carrier sent) + reverse(server listener sent); each packet is counted once.");
+        Console.WriteLine("      raw-weaknet/raw-tun-matrix also accept the weaknet-fasttcp cc/parity/repair tuning flags; raw JSON adds");
+        Console.WriteLine("      cpuMeasuredAlignedSeconds (server warmup->final + client post-warmup->CompleteWrites) alongside whole-run CPU.");
         return 0;
     }
 

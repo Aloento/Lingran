@@ -42,10 +42,12 @@ internal static class RawTunWeakNetExperiment
         double rateMbps = 50.0;
         ulong seed = 7;
         int timeoutSeconds = 120;
+        var tuning = new FastTcpWeakNetBench.ProtocolTuning();
         for (int i = 0; i < args.Length; i++)
         {
             string arg = args[i];
             string Value() => i + 1 < args.Length ? args[++i] : throw new ArgumentException("Missing value after " + arg);
+            if (FastTcpWeakNetBench.TrySetTuningOption(tuning, arg, Value)) continue;
             switch (arg)
             {
                 case "--role": role = Value().ToLowerInvariant(); break;
@@ -63,6 +65,7 @@ internal static class RawTunWeakNetExperiment
                 default: throw new ArgumentException("Unknown raw-weaknet argument: " + arg);
             }
         }
+        FastTcpWeakNetBench.ValidateTuning(tuning);
         if (role is not ("server" or "client")) throw new ArgumentException("--role must be server or client.");
         if (string.IsNullOrWhiteSpace(runDir)) throw new ArgumentException("--run-dir is required.");
         if (!OperatingSystem.IsLinux()) { Console.Error.WriteLine("raw-weaknet requires Linux TUN and root/CAP_NET_ADMIN; nothing was opened."); return 3; }
@@ -73,8 +76,8 @@ internal static class RawTunWeakNetExperiment
         IPAddress serverIp = IPAddress.Parse(serverIpText), clientIp = IPAddress.Parse(clientIpText);
         try
         {
-            if (role == "server") await RunServerAsync(runDir, iface, serverIp, clientIp, port, totalMib, warmupMib, flowWindowBytes, rateMbps, seed, timeoutSeconds).ConfigureAwait(false);
-            else await RunClientAsync(runDir, iface, serverIp, clientIp, port, totalMib, warmupMib, flowWindowBytes, rateMbps, seed, timeoutSeconds).ConfigureAwait(false);
+            if (role == "server") await RunServerAsync(runDir, iface, serverIp, clientIp, port, totalMib, warmupMib, flowWindowBytes, rateMbps, seed, timeoutSeconds, tuning).ConfigureAwait(false);
+            else await RunClientAsync(runDir, iface, serverIp, clientIp, port, totalMib, warmupMib, flowWindowBytes, rateMbps, seed, timeoutSeconds, tuning).ConfigureAwait(false);
             return 0;
         }
         catch (Exception exception)
@@ -94,8 +97,8 @@ internal static class RawTunWeakNetExperiment
         IdleTimeout = TimeSpan.FromSeconds(30),
     };
 
-    private static ProtocolConfig BuildLabProtocol(double rateMbps, int symbolBytes)
-        => FastTcpWeakNetBench.CreateProtocol(rateMbps, symbolBytes, recordLook: true);
+    private static ProtocolConfig BuildLabProtocol(double rateMbps, int symbolBytes, FastTcpWeakNetBench.ProtocolTuning tuning)
+        => FastTcpWeakNetBench.CreateProtocol(rateMbps, symbolBytes, recordLook: true, tuning);
 
     private static FakeTcpAppearanceServerOptions CreateServerAppearance(IPEndPoint listen, byte[] admissionKey) => new()
     {
@@ -122,7 +125,7 @@ internal static class RawTunWeakNetExperiment
     };
 
     private static async Task RunServerAsync(string runDir, string iface, IPAddress serverIp, IPAddress clientIp, int port,
-        int totalMib, int warmupMib, long flowWindowBytes, double rateMbps, ulong seed, int timeoutSeconds)
+        int totalMib, int warmupMib, long flowWindowBytes, double rateMbps, ulong seed, int timeoutSeconds, FastTcpWeakNetBench.ProtocolTuning tuning)
     {
         long totalBytes = (long)totalMib * 1024 * 1024;
         int chunkCount = (int)(totalBytes / ChunkBytes);
@@ -136,7 +139,7 @@ internal static class RawTunWeakNetExperiment
         var serverEndpoint = new IPEndPoint(serverIp, port);
         await using IFastTcpPacketDevice device = new FastTcpRawDeviceOptions { LinuxTunInterface = iface, ReceiveBatchSize = 32, PollMilliseconds = 20 }.Open();
         FakeTcpAppearanceServerOptions appearanceOptions = CreateServerAppearance(serverEndpoint, fixtures.AdmissionKey);
-        ProtocolConfig serverProtocol = appearanceOptions.CreateSessionProtocolConfig(s => BuildLabProtocol(rateMbps, s));
+        ProtocolConfig serverProtocol = appearanceOptions.CreateSessionProtocolConfig(s => BuildLabProtocol(rateMbps, s, tuning));
         await using var listener = new FastTcpRawListener(device, appearanceOptions, protocolConfig: serverProtocol, receiveBatchSize: 32, sendBatchSize: 32, outboundCapacity: 4096);
         TunnelSessionServer tunnelServer = new(new TunnelEstablishedServerOptions
         {
@@ -242,7 +245,7 @@ internal static class RawTunWeakNetExperiment
     }
 
     private static async Task RunClientAsync(string runDir, string iface, IPAddress serverIp, IPAddress clientIp, int port,
-        int totalMib, int warmupMib, long flowWindowBytes, double rateMbps, ulong seed, int timeoutSeconds)
+        int totalMib, int warmupMib, long flowWindowBytes, double rateMbps, ulong seed, int timeoutSeconds, FastTcpWeakNetBench.ProtocolTuning tuning)
     {
         long totalBytes = (long)totalMib * 1024 * 1024;
         int chunkCount = (int)(totalBytes / ChunkBytes);
@@ -255,7 +258,7 @@ internal static class RawTunWeakNetExperiment
         var serverEndpoint = new IPEndPoint(serverIp, port);
         await using IFastTcpPacketDevice device = new FastTcpRawDeviceOptions { LinuxTunInterface = iface, ReceiveBatchSize = 32, PollMilliseconds = 20 }.Open();
         FakeTcpAppearanceClientOptions appearanceOptions = CreateClientAppearance(clientIp, serverEndpoint, admissionKey);
-        ProtocolConfig clientProtocol = appearanceOptions.CreateSessionProtocolConfig(s => BuildLabProtocol(rateMbps, s));
+        ProtocolConfig clientProtocol = appearanceOptions.CreateSessionProtocolConfig(s => BuildLabProtocol(rateMbps, s, tuning));
         await using var carrier = new FastTcpRawCarrier(device, appearanceOptions, receiveBatchSize: 32, sendBatchSize: 32, outboundCapacity: 4096);
         var clientTlsOptions = new StreamCoreTlsClientOptions
         {
@@ -277,7 +280,9 @@ internal static class RawTunWeakNetExperiment
             await WaitForFileAsync(Path.Combine(runDir, "admitted"), timeoutSeconds, "server admitted marker").ConfigureAwait(false);
             flow = await tunnelClient.OpenFlowAsync(TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, backendPort)), timeout.Token).ConfigureAwait(false);
             Process process = Process.GetCurrentProcess();
+            int warmupChunks = (int)((long)warmupMib * 1024 * 1024 / ChunkBytes);
             TimeSpan cpuBefore = process.TotalProcessorTime;
+            TimeSpan cpuWarmupEnd = cpuBefore;
             long startTick = Stopwatch.GetTimestamp();
             byte[] chunk = new byte[ChunkBytes];
             for (int i = 0; i < chunkCount; i++)
@@ -285,6 +290,7 @@ internal static class RawTunWeakNetExperiment
                 FastTcpWeakNetBench.FillChunk(chunk, i, seed);
                 submitTicks[i] = Stopwatch.GetTimestamp();
                 await flow.WriteAsync(chunk, timeout.Token).ConfigureAwait(false);
+                if (i + 1 == warmupChunks) { process.Refresh(); cpuWarmupEnd = process.TotalProcessorTime; }
             }
             await flow.CompleteWritesAsync(timeout.Token).ConfigureAwait(false);
             process.Refresh();
@@ -298,7 +304,9 @@ internal static class RawTunWeakNetExperiment
                 ["expectedChunks"] = chunkCount,
                 ["submitTicks"] = submitTicks,
                 ["cpuSecondsTotal"] = (cpuAfter - cpuBefore).TotalSeconds,
-                ["cpuAccounting"] = "client process CPU from before first TunnelFlow write to after CompleteWritesAsync; includes all chunks/warmup (approximate, not warmup-window aligned)",
+                ["cpuSecondsWarmupAndSetup"] = (cpuWarmupEnd - cpuBefore).TotalSeconds,
+                ["cpuSecondsAfterWarmup"] = (cpuAfter - cpuWarmupEnd).TotalSeconds,
+                ["cpuAccounting"] = "client process CPU from before first TunnelFlow write to after CompleteWritesAsync (whole run), split at the write completion of the last warmup chunk into setup+warmup and post-warmup phases", 
                 ["elapsedSeconds"] = (endTick - startTick) / (double)Stopwatch.Frequency,
                 ["appearance"] = tlsSession.AppearanceTransport.GetStats(),
                 ["streamCore"] = tlsSession.Session.GetStreamCoreStats(),
@@ -341,10 +349,12 @@ internal static class RawTunWeakNetExperiment
         ulong seed = 7;
         string? outPath = null;
         string prefix = "";
+        var tuning = new FastTcpWeakNetBench.ProtocolTuning();
         for (int i = 0; i < args.Length; i++)
         {
             string arg = args[i];
             string Value() => i + 1 < args.Length ? args[++i] : throw new ArgumentException("Missing value after " + arg);
+            if (FastTcpWeakNetBench.TrySetTuningOption(tuning, arg, Value)) continue;
             switch (arg)
             {
                 case "--run-dir": runDir = Value(); break;
@@ -363,6 +373,7 @@ internal static class RawTunWeakNetExperiment
                 default: throw new ArgumentException("Unknown raw-tun-matrix argument: " + arg);
             }
         }
+        FastTcpWeakNetBench.ValidateTuning(tuning);
         if (!OperatingSystem.IsLinux()) { Console.Error.WriteLine("raw-tun-matrix requires Linux root, ip/tc netem and TUN support; nothing was changed."); return 3; }
         if (geteuid() != 0) { Console.Error.WriteLine("raw-tun-matrix requires root (effective uid is not 0) for its own network namespaces; nothing was changed."); return 1; }
         if (string.IsNullOrWhiteSpace(runDir)) throw new ArgumentException("--run-dir is required.");
@@ -411,6 +422,7 @@ internal static class RawTunWeakNetExperiment
                         await SetupTopologyAsync(nsClient, nsServer, vethClient, vethServer, rttMs, lossPct, 0.0, linkMbps, queueKib).ConfigureAwait(false);
                         await DumpTopologyAsync(cellDir, nsClient, nsServer, vethClient, vethServer).ConfigureAwait(false);
                         List<string> baseArgs = new() { "--interface", TunName, "--port", "18443", "--bytes-mib", totalMib.ToString(CultureInfo.InvariantCulture), "--warmup-mib", warmupMib.ToString(CultureInfo.InvariantCulture), "--flow-window-bytes", flowWindowBytes.ToString(CultureInfo.InvariantCulture), "--rate-mbps", rateMbps.ToString(CultureInfo.InvariantCulture), "--seed", seed.ToString(CultureInfo.InvariantCulture), "--timeout-seconds", timeoutSeconds.ToString(CultureInfo.InvariantCulture) };
+                        FastTcpWeakNetBench.AppendTuningArgs(baseArgs, tuning);
                         (serverProcess, serverOut, serverErr) = StartRole(host, hostIsDotnet, hostAssembly, nsServer, cellDir, "server", baseArgs);
                         await WaitReadyOrExitAsync(Path.Combine(cellDir, "ready.json"), serverProcess, 25, serverOut, serverErr).ConfigureAwait(false);
                         (clientProcess, clientOut, clientErr) = StartRole(host, hostIsDotnet, hostAssembly, nsClient, cellDir, "client", baseArgs);
@@ -427,7 +439,7 @@ internal static class RawTunWeakNetExperiment
                             {
                                 using JsonDocument serverDoc = JsonDocument.Parse(File.ReadAllText(serverResultPath));
                                 using JsonDocument clientDoc = JsonDocument.Parse(File.ReadAllText(clientResultPath));
-                                string rawResult = BuildRawResult(label, lossPct, rttMs, linkMbps, rateMbps, totalMib, warmupMib, queueKib, flowWindowBytes, seed, serverDoc.RootElement, clientDoc.RootElement, serverProcess.ExitCode, clientProcess.ExitCode, vethClient, vethServer, nsClient, nsServer);
+                                string rawResult = BuildRawResult(label, lossPct, rttMs, linkMbps, rateMbps, totalMib, warmupMib, queueKib, flowWindowBytes, seed, serverDoc.RootElement, clientDoc.RootElement, serverProcess.ExitCode, clientProcess.ExitCode, vethClient, vethServer, nsClient, nsServer, tuning);
                                 Console.WriteLine("WEAKNET_FASTTCP_RAW " + rawResult);
                                 if (!string.IsNullOrEmpty(outPath))
                                 {
@@ -648,7 +660,7 @@ internal static class RawTunWeakNetExperiment
         }
     }
 
-    private static string BuildRawResult(string label, double lossPct, double rttMs, double linkMbps, double rateMbps, int totalMib, int warmupMib, int queueKib, long flowWindowBytes, ulong seed, JsonElement server, JsonElement client, int serverExit, int clientExit, string vethClient, string vethServer, string nsClient, string nsServer)
+    private static string BuildRawResult(string label, double lossPct, double rttMs, double linkMbps, double rateMbps, int totalMib, int warmupMib, int queueKib, long flowWindowBytes, ulong seed, JsonElement server, JsonElement client, int serverExit, int clientExit, string vethClient, string vethServer, string nsClient, string nsServer, FastTcpWeakNetBench.ProtocolTuning tuning)
     {
         int chunkCount = (int)((long)totalMib * 1024 * 1024 / ChunkBytes);
         int warmupChunks = (int)((long)warmupMib * 1024 * 1024 / ChunkBytes);
@@ -678,10 +690,25 @@ internal static class RawTunWeakNetExperiment
         double serverCpu = server.GetProperty("cpuSeconds").GetDouble();
         double clientCpu = client.GetProperty("cpuSecondsTotal").GetDouble();
         double cpuSeconds = serverCpu + clientCpu;
+        double clientPostWarmupCpu = client.TryGetProperty("cpuSecondsAfterWarmup", out JsonElement cw) && cw.ValueKind == JsonValueKind.Number ? cw.GetDouble() : 0.0;
+        double cpuMeasuredAligned = serverCpu + clientPostWarmupCpu;
         double windowGib = windowBytes / (double)(1L << 30);
-        long wireBytesSent = GetNestedLong(client, "carrier", "bytesSent") + GetNestedLong(server, "listener", "bytesSent");
-        long wireBytesReceived = GetNestedLong(client, "carrier", "bytesReceived") + GetNestedLong(server, "listener", "bytesReceived");
-        long wirePackets = GetNestedLong(client, "carrier", "packetsSent") + GetNestedLong(server, "listener", "packetsSent") + GetNestedLong(client, "carrier", "packetsReceived") + GetNestedLong(server, "listener", "packetsReceived");
+        // Count each wire packet once per direction using the sending endpoint's counters. The previous 75da1b33/
+        // dbaed985 raw-tun JSON summed client+server sent AND client+server received counters, double-counting every
+        // packet (e.g. 19.23MB real -> 38.29MB reported); forward=client carrier sent, reverse=server listener sent.
+        long wireBytesForward = GetNestedLong(client, "carrier", "bytesSent");
+        long wireBytesReverse = GetNestedLong(server, "listener", "bytesSent");
+        long wireBytesSent = wireBytesForward + wireBytesReverse;
+        long wireBytesReceived = GetNestedLong(server, "listener", "bytesReceived") + GetNestedLong(client, "carrier", "bytesReceived");
+        long wirePackets = GetNestedLong(client, "carrier", "packetsSent") + GetNestedLong(server, "listener", "packetsSent");
+        Dictionary<string, object?> rawConfig = FastTcpWeakNetBench.DescribeTuning(tuning);
+        rawConfig["lossPct"] = lossPct; rawConfig["reverseLossPct"] = 0.0; rawConfig["rttMs"] = rttMs; rawConfig["linkMbps"] = linkMbps; rawConfig["rateMbps"] = rateMbps;
+        rawConfig["bytesMiB"] = totalMib; rawConfig["warmupMiB"] = warmupMib; rawConfig["chunkKiB"] = ChunkBytes / 1024; rawConfig["queueKiB"] = queueKib;
+        rawConfig["flowWindowBytes"] = flowWindowBytes; rawConfig["symbolBytes"] = 1408; rawConfig["recordLook"] = true; rawConfig["seed"] = seed;
+        rawConfig["tailFlushMs"] = 1; rawConfig["flowWindowRttFactor"] = 1.25;
+        rawConfig["rawPacketIo"] = true; rawConfig["transport"] = "linux-tun";
+        rawConfig["topology"] = "two netns, TUN+t2tun each, veth " + vethClient + "/" + vethServer + ", tc netem on both veth egress";
+        rawConfig["namespaces"] = nsClient + "," + nsServer;
         var result = new Dictionary<string, object?>
         {
             ["kind"] = "fasttcp-weaknet-raw-tun",
@@ -709,26 +736,27 @@ internal static class RawTunWeakNetExperiment
             ["cpuSeconds"] = Math.Round(cpuSeconds, 6),
             ["cpuSecondsPerGiB"] = Math.Round(cpuSeconds / windowGib, 3),
             ["cpuAccounting"] = "APPROXIMATE two-process whole-run CPU: server warmup-boundary->final backend read + client before first write->after CompleteWrites; includes client warmup/setup, not identical to synthetic official CPU window",
+            ["serverCpuSeconds"] = Math.Round(serverCpu, 6),
+            ["clientCpuWarmupAndSetupSeconds"] = Math.Round(client.TryGetProperty("cpuSecondsWarmupAndSetup", out JsonElement cu) && cu.ValueKind == JsonValueKind.Number ? cu.GetDouble() : 0.0, 6),
+            ["clientCpuAfterWarmupSeconds"] = Math.Round(clientPostWarmupCpu, 6),
+            ["cpuMeasuredAlignedSeconds"] = Math.Round(cpuMeasuredAligned, 6),
+            ["cpuMeasuredAlignedSecondsPerGiB"] = Math.Round(cpuMeasuredAligned / windowGib, 3),
+            ["cpuMeasuredAlignedAccounting"] = "server process CPU from warmup read boundary to final backend read + client process CPU from after last warmup write to after CompleteWrites; excludes client setup and warmup writes, but two-process phases do not share an instant boundary",
             ["latencyP50Ms"] = Math.Round(sorted[Math.Clamp((int)Math.Ceiling(sorted.Length * 0.50) - 1, 0, sorted.Length - 1)], 4),
             ["latencyP95Ms"] = Math.Round(sorted[Math.Clamp((int)Math.Ceiling(sorted.Length * 0.95) - 1, 0, sorted.Length - 1)], 4),
             ["latencyMaxMs"] = Math.Round(sorted[^1], 4),
             ["wireBytes"] = wireBytesSent,
-            ["wireBytesReceived"] = wireBytesReceived,
-            ["wireTotalBytes"] = wireBytesSent + wireBytesReceived,
+            ["wireBytesForward"] = wireBytesForward,
+            ["wireBytesReverse"] = wireBytesReverse,
+            ["wireBytesReceivedCrossCheck"] = wireBytesReceived,
+            ["wireTotalBytes"] = wireBytesSent,
             ["wireTotalPackets"] = wirePackets,
             ["wireTotalPps"] = Math.Round(wirePackets / windowSeconds, 2),
             ["wirePps"] = Math.Round(wirePackets / windowSeconds, 2),
-            ["config"] = new Dictionary<string, object?>
-            {
-                ["lossPct"] = lossPct, ["reverseLossPct"] = 0.0, ["rttMs"] = rttMs, ["linkMbps"] = linkMbps, ["rateMbps"] = rateMbps,
-                ["bytesMiB"] = totalMib, ["warmupMiB"] = warmupMib, ["chunkKiB"] = ChunkBytes / 1024, ["queueKiB"] = queueKib,
-                ["flowWindowBytes"] = flowWindowBytes, ["symbolBytes"] = 1408, ["recordLook"] = true, ["seed"] = seed,
-                ["rateControl"] = "Bbr", ["parity"] = "adaptive", ["maxParityRows"] = 20, ["tailFlushMs"] = 1, ["flowWindowRttFactor"] = 1.25,
-                ["rawPacketIo"] = true, ["transport"] = "linux-tun", ["topology"] = "two netns, TUN+t2tun each, veth " + vethClient + "/" + vethServer + ", tc netem on both veth egress", ["namespaces"] = nsClient + "," + nsServer,
-            },
+            ["config"] = rawConfig,
             ["serverExitCode"] = serverExit,
             ["clientExitCode"] = clientExit,
-            ["notes"] = "Real Linux TUN/raw-packet path: FastTcpRawCarrier/Listener over LinuxTunPacketProvider in two root network namespaces connected by veth with tc-netem delay/loss/rate; client TunnelFlow write -> appearance/TLS/TunnelCore -> TcpExit loopback backend read. Root/netns lab measurement, NOT WAN/hard-gate; CPU is approximate two-process whole-run accounting.",
+            ["notes"] = "Real Linux TUN/raw-packet path: FastTcpRawCarrier/Listener over LinuxTunPacketProvider in two root network namespaces connected by veth with tc-netem delay/loss/rate; client TunnelFlow write -> appearance/TLS/TunnelCore -> TcpExit loopback backend read. Root/netns lab measurement, NOT WAN/hard-gate; wireBytes counts forward+reverse sent once per packet; cpuSeconds is whole-run and cpuMeasuredAlignedSeconds is a two-process warmup-aligned approximation.",
             ["server"] = server.Clone(),
             ["client"] = client.Clone(),
         };
