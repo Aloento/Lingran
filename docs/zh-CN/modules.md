@@ -37,8 +37,9 @@
 | **Lingran.StreamCore.Security** | 仅 TLS 1.3 的 `ts1-streamcore/1` 安全层，显式信任根/EKU/主机名校验与 TLS 内 TS1Q bearer 准入；后端 auto/platform/portable。 |
 | **Lingran.StreamCore.Client** | 客户端 StreamCoreV1 组合器与 `StreamCoreTcpFallbackClientHostComposer`：每代理 TCP 流一个已连接 UDP 套接字或同端口 T1；就绪探测、有界恢复/退避、熔断器、不迁移已有流；已接入 Desktop。 |
 | **Lingran.TlsTcp / TlsTcp.Portable / TlsPortable** | 唯一 TCP 回退与直接 `tlsTcpV1` 载体：真实 TCP + TLS 1.3 多路复用、10 字节帧、credit 窗口流（默认 4 MiB）、半关闭、内核 TCP 拥塞控制。`TlsPortable` 是纯 C# 仅 TLS 1.3 流后端。已接入 CLI、ServerHost 与 Desktop Runtime。 |
-| **Lingran.TunnelCore** | T1 与计划中的 T2 共用的载体无关可靠流隧道核心：10 字节帧、credit 窗口流复用、半关闭、注入 TLS/TS1Q 准入的 `TunnelClientSession`/`TunnelSessionServer` 与 TcpExit 粘合。不拥有可靠性、FEC、pacing 或拥塞控制；FastTCP 尚未接入产品。 |
-| **Lingran.FastTcp / Lingran.FastTcp.Experiment** | 仅 C# 的类 TCP 引擎/模拟器与实验工具。Linux TUN 接管/端口过滤证据；Windows 真实抓包在非提权主机受阻；无产品接入、TLS/认证/cover 或损伤公平性资格。最终目标中通过同场淘汰后成为中间级（StreamCoreV1 → FastTCP → T1）；当前不是一级、不是默认。 |
+| **Lingran.TunnelCore** | T1 与计划中的 T2 共用的载体无关可靠流隧道核心：10 字节帧、credit 窗口流复用、半关闭、注入 TLS/TS1Q 准入的 `TunnelClientSession`/`TunnelSessionServer` 与 TcpExit 粘合。不拥有可靠性、FEC、pacing 或拥塞控制；FastTCP 仅通过显式 opt-in 的 raw 载体接入，不是默认。 |
+| **Lingran.FastTcp.Raw / FastTcp.Appearance / StreamCore.Client（raw）** | 显式 opt-in 的 raw 包 FastTCP 载体：外观/bootstrap 前门、真实 Kestrel cover 回退、TLS 1.3+TS1Q+TcpExit、Linux TUN 或操作者提供的 WinDivert 抓包，以及有序三级组合（`fastTcpFallback=true`）。默认关闭且未过门。 |
+| **Lingran.FastTcp / Lingran.FastTcp.Experiment** | 仅 C# 的类 TCP 引擎/模拟器与实验工具。Linux TUN 接管/端口过滤证据；Windows 真实抓包在非提权主机受阻；损伤公平性资格尚未建立。显式 opt-in 的 raw 载体见 `Lingran.FastTcp.Raw`/`Appearance` 行；旧引擎不是产品级或默认。 |
 | **Lingran.MsQuic / Lingran.MsQuic.Hosting / Lingran.QuicStreams** | MsQuic 原生加载、证书校验、宿主辅助、cover/L3 集成与显式 `http3Exit` 处理；不再保留默认 QUIC-STREAM/1/FEC 载体。 |
 | **Lingran.QuicLook / QuicLook.Probe** | 显式 `http3Exit` 的仅客户端托管 `u2Look`；仅 CUBIC、无静默回退，大流量回环比原生 MsQuic 慢约 2 倍；抗检测未通过；开发探针辅助。 |
 | **Lingran.Cover / Lingran.Auth / Lingran.Acme / Acme.Hosting** | HTTPS cover 站点（welcome/static/mirror）、bearer 令牌生命周期与摘要存储、可选宿主自管 ACME 生命周期（公共 CA/真实 DNS 未资格验证）。 |

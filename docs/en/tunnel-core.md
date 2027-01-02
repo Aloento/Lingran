@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/tunnel-core.md) · [Documentation index](index.md)
 
-`Lingran.TunnelCore` is the carrier-neutral session and flow layer extracted from T1. T1 now runs on it; the FastTCP carrier and the three-tier selector are being integrated in separate worktrees. This page describes the shared contracts, the T1 refactor boundary, the new-flow selector design and the fair TCP weak-network validation plan. It records no speed-gate pass and no T2 product claim.
+`Lingran.TunnelCore` is the carrier-neutral session and flow layer extracted from T1. T1 now runs on it; the integration branch wires the FastTCP raw carrier and an ordered three-tier selector as an explicit opt-in (off by default). This page describes the shared contracts, the T1 refactor boundary, the new-flow selector design and the fair TCP weak-network validation plan. It records no speed-gate pass and no T2 product claim.
 
 ## Architecture
 

@@ -7,7 +7,7 @@
 
 ## What Lingran is
 
-Lingran carries TCP flows from a loopback HTTP CONNECT or SOCKS5 CONNECT proxy through a policy/pool layer to an exit server. The server checks a bearer token and a numeric destination allowlist before connecting. The sole default data plane is **StreamCoreV1 over UDP with TLS 1.3**, with a same-port **T1/TLS-TCP** fallback enabled by default when UDP is unavailable or lost (`quicStream.tcpFallback` defaults to `true`). T1 can also be selected directly for TCP-only operation. No current profile provides UDP exits, so SOCKS5 UDP ASSOCIATE fails closed; direct-connector UDP support is code-only. HTTP/3 cover, Windows TUN and raw-IP L3 are explicit opt-ins. The final target is three tiers sharing one tunnel core, StreamCoreV1 → FastTCP → T1, with each carrier keeping the sole capacity authority; current code remains two-tier and FastTCP is not product-wired.
+Lingran carries TCP flows from a loopback HTTP CONNECT or SOCKS5 CONNECT proxy through a policy/pool layer to an exit server. The server checks a bearer token and a numeric destination allowlist before connecting. The sole default data plane is **StreamCoreV1 over UDP with TLS 1.3**, with a same-port **T1/TLS-TCP** fallback enabled by default when UDP is unavailable or lost (`quicStream.tcpFallback` defaults to `true`). T1 can also be selected directly for TCP-only operation. No current profile provides UDP exits, so SOCKS5 UDP ASSOCIATE fails closed; direct-connector UDP support is code-only. HTTP/3 cover, Windows TUN and raw-IP L3 are explicit opt-ins. The final target is three tiers sharing one tunnel core, StreamCoreV1 → FastTCP → T1, with each carrier keeping the sole capacity authority; the default remains two-tier StreamCoreV1 → T1; the `v1/integration-3tier` branch wires the explicit opt-in third tier (`fastTcpFallback=true` with a dedicated raw port), with FastTCP off by default and not qualified.
 
 ## Start here
 
@@ -28,7 +28,7 @@ Lingran carries TCP flows from a loopback HTTP CONNECT or SOCKS5 CONNECT proxy t
 | Review ci-small reduced anti-detection profile preregistration/runbook (unexecuted, not original C1) | [Anti-detection ci-small profile](anti-detect-ci-small.md) |
 | Build, test or package the project | [Development and testing](development.md) |
 | Review Linux shared UDP batch and opt-in GSO/GRO offload evidence (not a performance gate) | [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md) |
-| Review T2 FastTCP research and limits (not product-wired) | [FastTCP experiment](fasttcp-experiment.md) |
+| Review T2 FastTCP research and limits (explicit opt-in, not default or qualified) | [FastTCP experiment](fasttcp-experiment.md) |
 | Audit the FastTcp v2 unreliable carrier over shared StreamCore, fair-rate policy, retirement path and fair weak-network plan (no gate-eligible result) | [FastTcp v2 shared-core carrier](fasttcp-streamcore-v2.md) |
 | Design the shared core, fixed three-tier fallback and 1%/5% loss follow-up for StreamCoreV1 UDP, FastTCP and T1 (desktop design study) | [Transport research: three-tier tunnel, shared core and loss follow-up](transport-research.md) |
 | Build mobile foundations | [Android client](android-client.md) · [iOS client](ios-client.md) |

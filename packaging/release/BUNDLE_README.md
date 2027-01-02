@@ -10,6 +10,7 @@ Android and iOS builds are published as separate CI preview artifacts; they are 
 
 - `cli/{{CLI_FILE}}` - `lingran` client CLI: loopback HTTP/SOCKS5 proxy over StreamCoreV1 (UDP) with T1/TLS-TCP fallback.
 - `server/{{SERVER_FILE}}` - ServerHost: HTTPS cover listener plus optional StreamCoreV1 (UDP) exit with same-port T1/TLS-TCP fallback.
+- Optional third carrier (explicit opt-in only): FastTCP raw packets via `quicStream.fastTcpRaw` (raw-only with `tcpFallback=false`, or the three-tier StreamCoreV1 → FastTCP → T1 chain with `fastTcpFallback=true`, `tcpFallback` enabled, a distinct `fastTcpRaw.serverPort` and server `--fasttcp-raw-port`). It needs Linux TUN/CAP_NET_ADMIN or operator-supplied WinDivert, is not qualified and is off by default; the packaged templates and smoke keep the default StreamCoreV1 + T1 path.
 - `desktop/{{DESKTOP_FILE}}` - Desktop preview GUI (same client runtime as the CLI).
 - `config/server.example.json` and `config/client.example.json` - starting templates. The server
   template uses absolute deployment paths under `{{SERVER_ROOT}}`; replace the example hostname,

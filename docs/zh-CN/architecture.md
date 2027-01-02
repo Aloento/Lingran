@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/architecture.md) · [文档索引](index.md)
 
-Lingran 拆分为多个有明确边界的 C# 小项目，便于各自测试。面向用户的路径是一条薄管线：回环代理入口把 TCP 流交给客户端宿主，策略选择出口，载体把流传输到服务器，出口授权并连接数值目标。当前代码树实现默认两级载体路径 **StreamCoreV1 UDP → T1/TLS-TCP**；已批准的最终架构增加 **FastTCP（fake-TCP）** 作为中间级，但尚未接入或通过资格验证。
+Lingran 拆分为多个有明确边界的 C# 小项目，便于各自测试。面向用户的路径是一条薄管线：回环代理入口把 TCP 流交给客户端宿主，策略选择出口，载体把流传输到服务器，出口授权并连接数值目标。默认载体路径是两级 **StreamCoreV1 UDP → T1/TLS-TCP**；`v1/integration-3tier` 分支另外在 ClientHost/CLI/Desktop/ServerHost 接入显式 opt-in 的三级链 **StreamCoreV1 UDP → FastTCP（fake-TCP）→ T1/TLS-TCP**，但 FastTCP 默认关闭且尚未通过资格验证。
 
 ## 数据路径
 
@@ -31,7 +31,7 @@ StreamCoreV1 (UDP)
     → T1 (kernel TCP + TLS 1.3)
 ```
 
-三个载体共享同一隧道核心与公共优化：会话/流生命周期、TS1Q 准入、TcpExit 策略、出口选择/退避/回切、指标与日志、分帧/缓冲池/可行时的少拷贝，以及调度/批量 I/O。只在传输语义必要时分叉：StreamCoreV1 专用的 FEC/HARQ、Linux `sendmmsg`/`recvmmsg`、GSO/GRO 与 pacing；FastTCP 专用的 TCP 线协议/状态机/重传/校验/窗口缩放/SACK/RACK/TLP/公平拥塞控制；T1 专用的内核 TCP/TLS 记录处理与内核拥塞控制。每个载体保留唯一容量权威；不允许上层绕过其拥塞控制另铺恒定速率泵。**当前代码仍只实现 StreamCoreV1 → T1 两级。** FastTCP 必须通过同场淘汰线后才能成为中间级；它尚未接入、不是产品默认、也未通过资格验证。
+三个载体共享同一隧道核心与公共优化：会话/流生命周期、TS1Q 准入、TcpExit 策略、出口选择/退避/回切、指标与日志、分帧/缓冲池/可行时的少拷贝，以及调度/批量 I/O。只在传输语义必要时分叉：StreamCoreV1 专用的 FEC/HARQ、Linux `sendmmsg`/`recvmmsg`、GSO/GRO 与 pacing；FastTCP 专用的 TCP 线协议/状态机/重传/校验/窗口缩放/SACK/RACK/TLP/公平拥塞控制；T1 专用的内核 TCP/TLS 记录处理与内核拥塞控制。每个载体保留唯一容量权威；不允许上层绕过其拥塞控制另铺恒定速率泵。**默认配置仍是 StreamCoreV1 → T1 两级。** 整合分支已把 FastTCP 作为显式 opt-in 中间级接入（`fastTcpFallback=true` 加 raw 独立端口）；FastTCP 必须通过同场淘汰线后才升级为默认，尚未通过资格验证。
 
 ## 分层与职责
 
@@ -45,7 +45,7 @@ StreamCoreV1 (UDP)
 | **Cover 与 MsQuic** | `QuicStreams`、`MsQuic`、`MsQuic.Hosting`、`QuicLook`、`Cover`、`Auth` | 显式 `http3Exit` cover（TCP 上 HTTP/1.1+HTTP/2，UDP 上 HTTP/3）与仅客户端 `u2Look`；cover/L3 使用 MsQuic 运行时与宿主；bearer 准入与 TLS 校验。不再保留默认 QUIC-STREAM/1、FEC 或 LUC 载体。 |
 | **服务器** | `ServerHost`、`Config` | 严格配置/schema、证书预检、HTTPS cover 监听器、bearer 令牌生命周期、`quicStream`（StreamCoreV1+T1/`tlsTcpV1`/`http3Exit`）或 `l3`、可选宿主自管 ACME（公共 CA/真实 DNS 未资格验证）。 |
 | **出口** | `Exit` | 版本 1 数值 TCP/UDP 线编解码、授权/连接器契约与套接字连接器。默认拒绝；核心出口不做 DNS/NAT/防火墙。当前产品配置只交付 TCP 出口。 |
-| **研究与基准** | `FastTcp`、`NetemBench`、`UdpIoBench`、`TcpStack` | 仅 C# 的 FastTCP 原型/实验（未接入）、引擎/基准辅助与 FairBench 工具。T1 是当前首选路径；T2 经批准可通过 C# P/Invoke 使用已有许可证兼容驱动，不编写新的内核/C 驱动。 |
+| **研究与基准** | `FastTcp`、`NetemBench`、`UdpIoBench`、`TcpStack` | 仅 C# 的 FastTCP 引擎原型/实验，加显式 opt-in 的 raw 包载体（`FastTcp.Raw`，默认关闭）、引擎/基准辅助与 FairBench 工具。T1 仍是最终回退；T2 经批准可通过 C# P/Invoke 使用已有许可证兼容驱动，不编写新的内核/C 驱动。 |
 | **Desktop** | `Desktop`、`Desktop.Runtime`、`Desktop.Core` | Avalonia 开发者预览共享真实进程内运行时：StreamCoreV1 + T1 回退、直接 `tlsTcpV1`、显式 `http3Exit` 与可选 `u2Look`。无 TUN/系统代理/Fake-IP/局域网/UDP 入口/持久化；归档 smoke 不启动 GUI。 |
 | **移动客户端基础** | `Mobile.Core`、`Mobile.Android`、`Mobile.iOS*` | 共享 L3 配置加载器、基于 `L3QuicClientSession` 的 `L3QuicTunClient`、捕获计划与 VPN 生命周期；Android 调试签名预览与未签名 iOS 模拟器应用+扩展。两者都未验证设备运行时。 |
 | **L3 宿主（显式启用）** | `L3`、`L3.Quic`、`L3.Hosts` | 确定性 QUIC-L3/1 核心、带 TS1Q/DATAGRAM/租约/控制的 MsQuic 会话、TUN 客户端路由后端与 Linux/macOS 内核网关及 Windows WinDivert Model R2 网关。只在配置 `l3` 与 `--l3 --l3-state-dir` 时组合。 |
@@ -54,7 +54,7 @@ StreamCoreV1 (UDP)
 
 ## 组合规则
 
-- **一个默认数据平面，当前两级：** `streamCoreV1` 是默认 UDP 配置并默认启用同端口 T1 回退（`tcpFallback` 默认 `true`）；`tlsTcpV1` 直接选择 T1；`http3Exit` 是显式 cover。客户端与服务端配置必须一致。已移除的 `legacyV0`、QUIC-FEC/1、QUIC-UDP-FEC/1、LUC/1 与 thin-QUIC 被拒绝，不存在就地协商或回退到它们。
+- **一个默认数据平面，默认两级：** `streamCoreV1` 是默认 UDP 配置并默认启用同端口 T1 回退（`tcpFallback` 默认 `true`）；`tlsTcpV1` 直接选择 T1；`http3Exit` 是显式 cover。显式 opt-in 的第三级 FastTCP 通过 `fastTcpFallback=true`、启用 `tcpFallback` 以及独立的 `fastTcpRaw.serverPort`/`--fasttcp-raw-port` 提供；默认关闭且未过门。客户端与服务端配置必须一致。已移除的 `legacyV0`、QUIC-FEC/1、QUIC-UDP-FEC/1、LUC/1 与 thin-QUIC 被拒绝，不存在就地协商或回退到它们。
 - **故障切换边界：** 真实 StreamCoreV1 UDP 就绪探测决定回退。UDP 失败/失联时只把新流切换到 T1，使用有界恢复探测与熔断器；已有流不迁移，Open 失败不重放，后台探测只影响后续流。两个载体都不可用时失败关闭，没有 DIRECT 路径。
 - **失败关闭：** 服务器只连接匹配数值允许列表的目的地；客户端只在策略选中允许出口时连接。缺失事实使规则跳过；畸形输入、已移除字段与未知配置被拒绝。没有开放中继或出口侧 DNS 解析。
 - **TLS 与密钥：** 所有载体都要求 TLS 1.3 且禁用 0-RTT。信任根来自 CLI 参数（`--trust-root`、`--dns-trust-root`），不在配置中。凭据是环境/文件引用；证书与私钥必须仅属主可访问。StreamCoreV1/T1 要求显式 PEM 信任根。

@@ -9,7 +9,7 @@
 
 最终数据面是三级回落，载体适配器背后是三个**独立的可靠性域**：StreamCoreV1 over UDP 自有 FEC/HARQ/pacing/CC；FastTCP over 类 TCP 线包自有 TCP 线协议、状态机、重传、校验、窗口缩放、SACK/RACK/TLP 与公平 CC；T1 over 内核 TCP + TLS 1.3 使用内核 TCP 与内核 CC。共享层位于**每一级的可靠有序字节流之上**，包含 TLS 1.3、TS1Q 准入、FlowMux、TcpExit 策略、会话与流生命周期、缓冲池与少拷贝 framing、调度与批量 I/O 框架、指标/日志，以及带退避和回切策略的三档选择器。载体保留自己的传输语义；会违反这些语义的层不强行共享。
 
-- 当前代码树已有两级 StreamCoreV1 → T1 回落；FastTCP 是未接入产品的独立实验引擎。FastTCP 只有通过下文同场淘汰线后才成为中间级；在此之前，FastTCP 不可用或不合格时直接跳到 T1。
+- 默认代码树已有两级 StreamCoreV1 → T1 回落；`v1/integration-3tier` 分支把 opt-in 的 raw FastTCP 载体作为显式中间级接入（默认关闭）。FastTCP 只有通过下文同场淘汰线后才成为默认中间级；在此之前，FastTCP 不可用或不合格时直接跳到 T1。
 - 选择和回切只发生在**新流或新会话边界**。已建流绝不跨档迁移、重放或复制。所有档都不可用时给出显式失败关闭结果；没有静默直连。
 - 每一级独占自己的容量与可靠性权威。共享 mux 和入口层可以施加流控 credit 与有界队列，但不得按配置的恒定速率做 pacing、不得覆盖载体的 CC、不得增加第二层重传。
 

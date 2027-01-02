@@ -7,7 +7,7 @@
 
 ## 它是什么
 
-Lingran 把 TCP 流从回环 HTTP CONNECT 或 SOCKS5 CONNECT 代理经策略/池层承载到出口服务器。服务器在连接前检查 bearer 令牌与数值目标允许列表。唯一默认数据平面是 **经 TLS 1.3 的 StreamCoreV1 over UDP**，并在 UDP 不可用或失联时默认启用同端口 **T1/TLS-TCP** 回退（`quicStream.tcpFallback` 默认 `true`）。T1 也可直接选择用于仅 TCP 运行。当前所有配置都不提供 UDP 出口，因此 SOCKS5 UDP ASSOCIATE 失败关闭；直连连接器的 UDP 支持仅存在于代码路径。HTTP/3 cover、Windows TUN 与原始 IP L3 均需显式启用。最终目标是共享一个隧道核心的三级 StreamCoreV1 → FastTCP → T1，每个载体保留唯一容量权威；当前代码仍为两级，FastTCP 未接入产品。
+Lingran 把 TCP 流从回环 HTTP CONNECT 或 SOCKS5 CONNECT 代理经策略/池层承载到出口服务器。服务器在连接前检查 bearer 令牌与数值目标允许列表。唯一默认数据平面是 **经 TLS 1.3 的 StreamCoreV1 over UDP**，并在 UDP 不可用或失联时默认启用同端口 **T1/TLS-TCP** 回退（`quicStream.tcpFallback` 默认 `true`）。T1 也可直接选择用于仅 TCP 运行。当前所有配置都不提供 UDP 出口，因此 SOCKS5 UDP ASSOCIATE 失败关闭；直连连接器的 UDP 支持仅存在于代码路径。HTTP/3 cover、Windows TUN 与原始 IP L3 均需显式启用。最终目标是共享一个隧道核心的三级 StreamCoreV1 → FastTCP → T1，每个载体保留唯一容量权威；默认仍是 StreamCoreV1 → T1 两级；`v1/integration-3tier` 分支接入显式 opt-in 第三级（`fastTcpFallback=true` 加 raw 独立端口），FastTCP 默认关闭且未过门。
 
 ## 从这里开始
 
@@ -28,7 +28,7 @@ Lingran 把 TCP 流从回环 HTTP CONNECT 或 SOCKS5 CONNECT 代理经策略/池
 | 复核 ci-small 降档抗检测评估的预注册模板与运行手册（尚未执行，非原始 C1） | [抗检测 ci-small 档](anti-detect-ci-small.md) |
 | 构建、测试或打包项目 | [开发与测试](development.md) |
 | 复核 Linux 共享 UDP 批处理与可选 GSO/GRO offload 证据（非性能门禁） | [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md) |
-| 复核 T2 FastTCP 研究与限制（未接入产品） | [FastTCP 实验](fasttcp-experiment.md) |
+| 复核 T2 FastTCP 研究与限制（显式 opt-in，非默认、未过门） | [FastTCP 实验](fasttcp-experiment.md) |
 | 审计共享 StreamCore 上的 FastTcp v2 不可靠载体、公平速率策略、退出路径与公平弱网计划（无 gate-eligible 结论） | [FastTcp v2 共享核心载体](fasttcp-streamcore-v2.md) |
 | 设计 StreamCoreV1 UDP、FastTCP 与 T1 的共享核心、固定三级回落与 1%/5% 丢包跟进（仅文档设计研究） | [传输研究：三级隧道、共享核心与丢包跟进](transport-research.md) |
 | 构建移动基础 | [Android 客户端](android-client.md) · [iOS 客户端](ios-client.md) |

@@ -193,6 +193,10 @@ lingran run --config client.json --trust-root root.pem
 - **持久化/审计**：尚未实现短时 token 的加密持久化、跨进程撤销或审计日志；只在单实例内支持 TTL、一次性防重放、IP/端口绑定。
 - **安全边界未放宽**：TLS 1.3 only、无 0-RTT、Bearer/TS1Q 认证保留；失败、过期、错误 IP/端口、重放、未携带 token 或非 StreamCore 后续载荷全部透传真实 cover 后端，不创建 StreamCore 会话。
 
+## 整合说明（v1/integration-3tier）
+
+整合分支新增显式 opt-in 的第三载体与 raw 服务端独立端口：`fastTcpFallback=true` 且启用 `tcpFallback` 时组合 StreamCoreV1 → FastTCP → T1（`fastTcpRaw.serverPort` 与 `--fasttcp-raw-port` / `fastTcpRaw.Port` 让 raw 避开内核 T1 端口，bootstrap 目标端口跟随 raw 端口）。`fastTcpFallback=false` 是 kill switch：跳过 raw 块并保持普通 StreamCoreV1/T1 组合；省略时保持上文旧 raw-only 语义。默认仍是 StreamCoreV1 → T1，三级模式不是默认。
+
 ## 回归入口
 
 ```powershell

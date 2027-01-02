@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/tunnel-core.md) · [文档索引](index.md)
 
-`Lingran.TunnelCore` 是从 T1 抽取出的载波无关会话与流层。T1 现已在它之上运行；FastTCP 载波与三级 selector 正在其他 worktree 中单独集成。本页说明共享契约、T1 重构边界、新流 selector 设计以及公平的 TCP 弱网验证计划。本页不记录速度门禁通过，也不作 T2 产品化声明。
+`Lingran.TunnelCore` 是从 T1 抽取出的载波无关会话与流层。T1 现已在它之上运行；整合分支已把 FastTCP raw 载体与有序三级 selector 作为显式 opt-in 接线（默认关闭）。本页说明共享契约、T1 重构边界、新流 selector 设计以及公平的 TCP 弱网验证计划。本页不记录速度门禁通过，也不作 T2 产品化声明。
 
 ## 架构
 
