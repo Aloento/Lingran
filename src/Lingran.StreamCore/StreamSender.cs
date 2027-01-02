@@ -386,7 +386,12 @@ internal sealed class StreamSender
         // (stream writer idle, EOF/tail waiting for peer acknowledgement, or sparse HARQ repairs). Receivers'
         // cumulative packet counters then measure the application's trickle, not path capacity; controllers use
         // this hint to freeze bandwidth filtering and avoid turning a sparse tail into a rate collapse.
-        _controller.OnApplicationLimited(nowUs, added < maxPackets && _tokensBytes >= _cfg.PacketWireBytes);
+        bool applicationLimited = added < maxPackets && _tokensBytes >= _cfg.PacketWireBytes;
+        // Positive app-limited evidence freezes bandwidth learning. A non-limited batch with sent packets is
+        // positive evidence that the application is supplying data again, so clear the stale grace window immediately.
+        // A zero-packet pacing wait is neutral and must leave the previous hint untouched.
+        if (applicationLimited) _controller.OnApplicationLimited(nowUs, true);
+        else if (added > 0) _controller.OnApplicationLimited(nowUs, false);
         return added;
     }
 

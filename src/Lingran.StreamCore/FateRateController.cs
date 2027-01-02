@@ -161,7 +161,13 @@ internal sealed class FateRateController : IRateController
 
     public void OnApplicationLimited(long nowUs, bool applicationLimited)
     {
-        if (!applicationLimited) return;
+        if (!applicationLimited)
+        {
+            // A batch that actually drained pacing tokens is positive evidence of bulk flow; do not keep
+            // suppressing delivery samples for a full two-round grace period after an early idle gap.
+            _lastApplicationLimitedUs = -1;
+            return;
+        }
         _lastApplicationLimitedUs = nowUs;
         _historyHead = 0;
         _historyCount = 0;

@@ -628,6 +628,33 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void Fate_NonLimitedBatchClearsStaleApplicationLimitedGraceImmediately()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0;
+        // An empty startup queue marks the flow application-limited and freezes delivery history.
+        for (int i = 0; i < 4; i++)
+        {
+            now += 50_000;
+            c.OnApplicationLimited(now, true);
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.OnRttSample(now, 20_000);
+            c.OnRound(now);
+        }
+        // The first non-limited bulk batch is positive evidence that the application is supplying data again.
+        now += 50_000;
+        c.OnApplicationLimited(now, false);
+        FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+        FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+        // The fresh 50 Mbps sample immediately feeds the one-shot low-RTT cold boost; with the stale grace it
+        // would only be the first history point and pacing would stay at 50 Mbps.
+        Assert.Equal("startup-cold-boost", c.LastTransitionReason);
+        Assert.InRange(c.PacingRateBps, 99e6, 101e6);
+    }
+
+    [Fact]
     public void Fate_HighRttAboveBoostGateNeverUsesColdBoost()
     {
         var cfg = FateConfig(initialMbps: 50.0);
@@ -926,6 +953,30 @@ public sealed class RateControlTests
         Assert.Equal(beforeState, c.State);
         for (int i = 0; i < 80; i++) FeedBbrStep(c, cfg, ref now, ref packets, 100e6, 20_000, 0.05);
         Assert.True(c.PacingRateBps >= 60e6, $"resume pace={c.PacingRateBps / 1e6:F1}");
+    }
+
+    [Fact]
+    public void Sender_FirstNonLimitedBulkBatchClearsApplicationLimitedHint()
+    {
+        ProtocolConfig cfg = TestSupport.LoopbackConfig();
+        cfg.Validate();
+        var (sender, _, sendRing, _, _, _, controller) = TestSupport.CreateDirectPairWithController(cfg);
+        var fate = Assert.IsType<FateRateController>(controller);
+        var batch = new List<OutgoingPacket>();
+        // Empty startup queue: the sender reports application-limited and the controller freezes delivery history.
+        Assert.Equal(0, sender.CollectSendBatch(0, cfg.BurstPackets, batch));
+        sendRing.Write(TestSupport.MakePattern(5, 200_000));
+        sendRing.CompleteWriting();
+        batch.Clear();
+        int added = sender.CollectSendBatch(1_000, cfg.BurstPackets, batch);
+        Assert.True(added > 0);
+        // The bulk batch drained pacing tokens, so it was not application-limited and must clear the old hint now,
+        // rather than keeping the two-round grace period that suppressed the initial delivery samples.
+        fate.OnRttSample(20_000, 20_000);
+        fate.OnDeliveryCounters(20_000, 10);
+        fate.OnDeliveryCounters(70_000, 30);
+        Assert.True(fate.DeliveredRateMaxBps > 0,
+            "stale application-limited hint suppressed delivery samples after a non-limited bulk send batch");
     }
 
     [Fact]
