@@ -1,0 +1,750 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using Lingran.Exit;
+using Lingran.FastTcp.Appearance;
+using Lingran.StreamCore;
+using Lingran.StreamCore.Security;
+using Lingran.TunnelCore;
+
+namespace Lingran.FastTcp.Experiment;
+
+/// <summary>
+/// Local-only FastTCP weak-network directional validation. Both endpoints, the synthetic packet shaper, TLS/TunnelCore,
+/// kernel TCP entry and loopback TcpExit backend share one process. The shaper is an emulated link (serialization,
+/// propagation delay, seeded random loss, queue drops), NOT a WAN or hard-gate measurement. Forward loss applies to the
+/// client-to-server payload direction, matching StreamCore.Bench WeakNetBench.
+/// </summary>
+internal static class FastTcpWeakNetBench
+{
+    private const int ChunkBytes = 64 * 1024;
+
+    public static async Task<int> RunAsync(string[] args)
+    {
+        double lossPct = 1.0;
+        double reverseLossPct = 0.0;
+        double rttMs = 20.0;
+        double linkMbps = 100.0;
+        double rateMbps = 50.0;
+        double tailSkipPercent = 25.0;
+        int totalMib = 16;
+        int warmupMib = 4;
+        int queueKib = 1024;
+        int flowWindowBytes = 4 * 1024 * 1024;
+        int symbolBytes = 1408;
+        bool recordLook = true;
+        ulong seed = 7;
+        string label = "";
+        string? outPath = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            string Value() => i + 1 < args.Length ? args[++i] : throw new ArgumentException("Missing value after " + arg);
+            switch (arg)
+            {
+                case "--loss-pct": lossPct = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--reverse-loss-pct": reverseLossPct = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--rtt-ms": rttMs = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--link-mbps": linkMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--rate-mbps": rateMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--bytes-mib": totalMib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--warmup-mib": warmupMib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--queue-kib": queueKib = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--flow-window-bytes": flowWindowBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--symbol-bytes": symbolBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--record-look": recordLook = ParseBool(Value(), "--record-look"); break;
+                case "--tail-skip-percent": tailSkipPercent = double.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--seed": seed = ulong.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--label": label = Value(); break;
+                case "--out": outPath = Value(); break;
+                default: throw new ArgumentException("Unknown weaknet-fasttcp argument: " + arg);
+            }
+        }
+        if (totalMib < 1 || warmupMib < 1 || warmupMib >= totalMib) throw new ArgumentException("--warmup-mib must be positive and less than --bytes-mib.");
+        if (chunkTotal(totalMib) % ChunkBytes != 0 || warmupMib * 1024 * 1024 % ChunkBytes != 0) throw new ArgumentException("--bytes-mib and --warmup-mib must align to 64 KiB chunks.");
+        if (lossPct is < 0 or > 100 || reverseLossPct is < 0 or > 100) throw new ArgumentException("loss percentages must be 0..100.");
+        if (rttMs <= 0 || linkMbps <= 0 || rateMbps <= 0) throw new ArgumentException("rtt/link/rate must be positive.");
+        if (queueKib < 1 || flowWindowBytes < 512 || symbolBytes is < 64 or > StreamCoreWire.WireMaxSymbolBytes) throw new ArgumentException("queue/window/symbol setting out of range.");
+        if (tailSkipPercent is < 0 or >= 100) throw new ArgumentException("--tail-skip-percent must be in [0,100).");
+
+        string line;
+        int exitCode = 0;
+        try
+        {
+            line = await RunOnceAsync(lossPct, reverseLossPct, rttMs, linkMbps, rateMbps, totalMib, warmupMib,
+                (long)queueKib << 10, flowWindowBytes, symbolBytes, recordLook, seed, label, tailSkipPercent).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            exitCode = 1;
+            line = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["kind"] = "fasttcp-weaknet",
+                ["label"] = label,
+                ["valid"] = false,
+                ["error"] = exception.ToString(),
+                ["lossPct"] = lossPct,
+                ["rttMs"] = rttMs,
+                ["linkMbps"] = linkMbps,
+                ["rateMbps"] = rateMbps,
+                ["flowWindowBytes"] = flowWindowBytes,
+                ["recordLook"] = recordLook,
+                ["symbolBytes"] = symbolBytes,
+                ["seed"] = seed,
+            });
+            Console.Error.WriteLine("WEAKNET_FASTTCP_ERROR " + exception);
+        }
+        Console.WriteLine("WEAKNET_FASTTCP " + line);
+        if (!string.IsNullOrEmpty(outPath))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
+            File.AppendAllText(outPath, line + Environment.NewLine);
+        }
+        return exitCode;
+    }
+
+    private static long chunkTotal(int mib) => (long)mib * 1024 * 1024;
+
+    private static ProtocolConfig CreateProtocol(double rateMbps, int symbolBytes, bool recordLook)
+    {
+        // Mirrors the StreamCore WeakNetBench adaptive-BBR profile, with the TLS-record-look geometry symbol size.
+        var config = new ProtocolConfig
+        {
+            RateControlMode = RateControlMode.Bbr,
+            AdaptiveParity = true,
+            AdaptiveMaxBaseParityRows = 20,
+            BaseParityRows = 12,
+            MaxExtraRepairRows = 8,
+            AdaptiveInitialLossEstimate = 0.05,
+            AdaptiveBlockFailureTarget = 0.02,
+            AdaptiveMidLossMaxBaseRows = 3,
+            AdaptiveLossEwmaAlpha = 0.10,
+            AdaptiveMinDeltaPackets = 64,
+            AdaptiveProbeBaseParityRows = 1,
+            K = 64,
+            SymbolBytes = symbolBytes,
+            MtuBytes = 1500,
+            ReportIntervalMs = 5,
+            LoopDrivenReports = true,
+            TailFlushMs = 1,
+            KeepAliveIntervalMs = 0,
+            WarmupDurationMs = 0,
+            BurstPackets = 128,
+            PrequeuePackets = 192,
+            MaxSendBufferBytes = 8 << 20,
+            MaxReceiveBufferBytes = 8 << 20,
+            FlowWindowBytes = 64L << 20,
+            FlowWindowRttFactor = 1.25,
+            FlowWindowMinBytes = 0,
+            WindowBlocks = 512,
+            CloseTimeoutMs = 400,
+            InitialRateMbps = rateMbps,
+            FloorMbps = 1.0,
+            RepairBytesPerSecond = 8 << 20,
+            RepairBytesPerReport = 8 << 10,
+            RepairMaxPerReport = 4,
+            RepairRedundancyRows = 1,
+            RepairRedundancyMinLoss = 0.03,
+            RepairMinIntervalMs = 25,
+            RepairSettleRttFraction = 0.5,
+            EnableLinuxBatchIo = true,
+            BbrRttAlarmMinMs = 10.0,
+            BbrLossSpikeFraction = 0.08,
+            BbrStartupOvershootCapRatio = 1.18,
+            BbrBandwidthFilterMs = 2000,
+            BbrPacingMargin = 0.04,
+            ProbeGain = 1.10,
+        };
+        StreamCoreFairRatePolicy.EnsureFairCapacity(config);
+        config.Validate();
+        if (recordLook) FakeTcpStreamCoreGeometry.ValidateForRecordLook(config, isIpv6: false, tcpTimestamps: false);
+        return config;
+    }
+
+    private static bool ParseBool(string value, string name) => value.ToLowerInvariant() switch
+    {
+        "on" or "true" or "1" => true,
+        "off" or "false" or "0" => false,
+        _ => throw new ArgumentException(name + " must be on or off."),
+    };
+
+    private static void FillChunk(byte[] buffer, int chunkIndex, ulong seed)
+    {
+        ulong chunkSalt = unchecked((ulong)(uint)chunkIndex << 32);
+        for (int j = 0; j < buffer.Length; j += 8)
+        {
+            ulong value = unchecked(chunkSalt ^ (ulong)(j / 8) * 0x9E3779B97F4A7C15UL ^ seed);
+            BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(j, 8), value);
+        }
+    }
+
+    private static byte[] ExpectedHash(int chunkCount, ulong seed)
+    {
+        byte[] buffer = new byte[ChunkBytes];
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        for (int i = 0; i < chunkCount; i++)
+        {
+            FillChunk(buffer, i, seed);
+            hash.AppendData(buffer);
+        }
+        return hash.GetHashAndReset();
+    }
+
+    private static double Percentile(double[] sorted, double p)
+    {
+        if (sorted.Length == 0) return 0;
+        return sorted[Math.Clamp((int)Math.Ceiling(sorted.Length * p) - 1, 0, sorted.Length - 1)];
+    }
+
+    private static async Task<string> RunOnceAsync(double lossPct, double reverseLossPct, double rttMs, double linkMbps, double rateMbps,
+        int totalMib, int warmupMib, long queueBytes, int flowWindowBytes, int symbolBytes, bool recordLook, ulong seed,
+        string label, double tailSkipPercent)
+    {
+        long totalBytes = chunkTotal(totalMib);
+        long warmupBytes = chunkTotal(warmupMib);
+        int chunkCount = (int)(totalBytes / ChunkBytes);
+        int warmupChunks = (int)(warmupBytes / ChunkBytes);
+        int measuredChunks = chunkCount - warmupChunks;
+        ProtocolConfig config = CreateProtocol(rateMbps, symbolBytes, recordLook);
+        byte[] expectedHash = ExpectedHash(chunkCount, seed);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(180));
+        using V2CarrierLabFixtures fixtures = V2CarrierLabFixtures.Create("localhost");
+        var muxOptions = new TunnelFlowMuxOptions
+        {
+            FlowReceiveWindowBytes = flowWindowBytes,
+            MaxConcurrentFlows = 8,
+            FlowOpenTimeout = TimeSpan.FromSeconds(10),
+            IdleTimeout = TimeSpan.FromSeconds(30),
+        };
+        var clientTlsOptions = new StreamCoreTlsClientOptions
+        {
+            TargetHost = "localhost",
+            TrustRoots = new X509Certificate2Collection { fixtures.Root },
+            BearerToken = fixtures.BearerToken,
+            ProtocolConfig = config,
+            HandshakeTimeout = TimeSpan.FromSeconds(30),
+            AdmissionTimeout = TimeSpan.FromSeconds(30),
+        };
+        var serverTlsOptions = new StreamCoreTlsServerOptions
+        {
+            ServerCertificate = fixtures.Leaf,
+            Authenticator = fixtures.Tokens,
+            ProtocolConfig = config,
+            HandshakeTimeout = TimeSpan.FromSeconds(30),
+            AdmissionTimeout = TimeSpan.FromSeconds(30),
+        };
+        using var backend = new TcpListener(IPAddress.Loopback, 0);
+        backend.Start();
+        int backendPort = ((IPEndPoint)backend.LocalEndpoint).Port;
+        var serverEndPoint = new IPEndPoint(IPAddress.Loopback, 18080);
+        FakeTcpStreamCoreServer? streamServerRef = null;
+        FakeTcpAppearanceClient? appClientRef = null;
+        WeakNetShaper? shaper = null;
+        FakeTcpAppearanceSessionTransport? serverTransport = null;
+        StreamCoreTlsSession? serverTls = null;
+        StreamCoreTlsSession? clientTls = null;
+        TunnelSessionServer? tunnelServer = null;
+        TunnelClientSession? tunnelClient = null;
+        TunnelFlow? flow = null;
+        Task backendTask = Task.CompletedTask;
+        Task writerTask = Task.CompletedTask;
+        try
+        {
+            shaper = new WeakNetShaper(linkMbps, rttMs, lossPct, reverseLossPct, queueBytes, seed,
+                packet => appClientRef!.ProcessIncomingPacket(packet),
+                packet => streamServerRef!.ProcessIncomingPacket(packet));
+            FakeTcpStreamCoreServer streamServer = new(new FakeTcpAppearanceServerOptions
+            {
+                ListenEndPoint = serverEndPoint, AdmissionKey = fixtures.AdmissionKey, RequireAdmission = !recordLook, EnableCover = false,
+                EnableTlsRecordLook = recordLook, EnableTcpTimestamps = false,
+            }, shaper.ServerSink, protocolConfig: config);
+            streamServerRef = streamServer;
+            FakeTcpAppearanceClient appClient = new(new FakeTcpAppearanceClientOptions
+            {
+                LocalAddress = IPAddress.Loopback, ServerEndPoint = serverEndPoint, AdmissionKey = fixtures.AdmissionKey,
+                EnableTlsRecordLook = recordLook, SendSynAdmissionToken = !recordLook,
+                EnableTcpTimestamps = false,
+                SynRetryMs = 200, MaxSynAttempts = 20,
+            }, shaper.ClientSink);
+            appClientRef = appClient;
+            tunnelServer = new TunnelSessionServer(new TunnelEstablishedServerOptions
+            {
+                Authorizer = new AllowAllExitAuthorizer(),
+                Connector = new SocketTcpExitConnector(),
+                MuxOptions = muxOptions,
+                MaxConcurrentSessions = 2,
+                MaxConcurrentFlows = 8,
+                RelayBufferSize = 64 * 1024,
+                ConnectTimeout = TimeSpan.FromSeconds(10),
+            });
+            TunnelSessionServer admittedServer = tunnelServer;
+            var serverReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task serverTask = Task.Run(async () =>
+            {
+                try
+                {
+                    FakeTcpStreamCoreAcceptedSession accepted = await streamServer.AcceptAsync(timeout.Token).ConfigureAwait(false);
+                    serverTransport = accepted.Transport;
+                    serverTls = await StreamCoreTlsSecurity.CreateServerAsync(accepted.Transport, accepted.Context, serverTlsOptions, timeout.Token).ConfigureAwait(false);
+                    if (!admittedServer.TryStartAdmittedSession(serverTls)) throw new IOException("TunnelSessionServer refused admitted TLS session.");
+                    serverReady.TrySetResult();
+                }
+                catch (Exception exception)
+                {
+                    serverReady.TrySetException(exception);
+                }
+            }, timeout.Token);
+            FakeTcpAppearanceSessionTransport clientTransport = await appClient.ConnectAsync(0, timeout.Token).ConfigureAwait(false);
+            clientTls = await StreamCoreTlsSecurity.CreateClientAsync(clientTransport, clientTlsOptions, timeout.Token).ConfigureAwait(false);
+            tunnelClient = TunnelClientSession.CreateAdmitted(clientTls, muxOptions);
+            await serverReady.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+            await serverTask.ConfigureAwait(false);
+            byte[] openPayload = TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, backendPort));
+            flow = await tunnelClient.OpenFlowAsync(openPayload, timeout.Token).ConfigureAwait(false);
+
+            long[] submitTicks = new long[chunkCount];
+            long[] completionTicks = new long[chunkCount];
+            var backendAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Process process = Process.GetCurrentProcess();
+            TimeSpan cpuStart = default, cpuEnd = default;
+            WeakNetSnapshot startSnapshot = default!, endSnapshot = default!;
+            byte[]? actualHash = null;
+            long bytesReceived = 0;
+            long[]? computedCompletionTicks = null;
+
+            backendTask = Task.Run(async () =>
+            {
+                using TcpClient backendClient = await backend.AcceptTcpClientAsync(timeout.Token).ConfigureAwait(false);
+                backendAccepted.TrySetResult();
+                NetworkStream stream = backendClient.GetStream();
+                byte[] readBuffer = new byte[ChunkBytes];
+                using IncrementalHash actual = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                long received = 0;
+                int boundary = 0;
+                while (received < totalBytes)
+                {
+                    int n = await stream.ReadAsync(readBuffer.AsMemory(), timeout.Token).ConfigureAwait(false);
+                    if (n == 0) throw new EndOfStreamException("TcpExit backend ended after " + received + " bytes.");
+                    actual.AppendData(readBuffer, 0, n);
+                    received += n;
+                    long now = Stopwatch.GetTimestamp();
+                    while (boundary < chunkCount && received >= (long)(boundary + 1) * ChunkBytes)
+                    {
+                        completionTicks[boundary] = now;
+                        boundary++;
+                        if (boundary == warmupChunks)
+                        {
+                            process.Refresh();
+                            cpuStart = process.TotalProcessorTime;
+                            startSnapshot = shaper.Snapshot();
+                        }
+                        if (boundary == chunkCount)
+                        {
+                            process.Refresh();
+                            cpuEnd = process.TotalProcessorTime;
+                            endSnapshot = shaper.Snapshot();
+                        }
+                    }
+                }
+                bytesReceived = received;
+                actualHash = actual.GetHashAndReset();
+                computedCompletionTicks = completionTicks;
+            }, timeout.Token);
+
+            await backendAccepted.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+            writerTask = Task.Run(async () =>
+            {
+                byte[] chunk = new byte[ChunkBytes];
+                for (int i = 0; i < chunkCount; i++)
+                {
+                    FillChunk(chunk, i, seed);
+                    submitTicks[i] = Stopwatch.GetTimestamp();
+                    await flow.WriteAsync(chunk, timeout.Token).ConfigureAwait(false);
+                }
+                await flow.CompleteWritesAsync(timeout.Token).ConfigureAwait(false);
+            }, timeout.Token);
+
+            await Task.WhenAll(backendTask, writerTask).WaitAsync(timeout.Token).ConfigureAwait(false);
+            shaper.ThrowIfFaulted();
+            completionTicks = computedCompletionTicks ?? throw new InvalidOperationException("backend did not publish completion ticks.");
+            actualHash ??= [];
+            long endTick = completionTicks[chunkCount - 1];
+            double freq = Stopwatch.Frequency;
+            long windowBytes = totalBytes - warmupBytes;
+            double windowSeconds = (endTick - submitTicks[warmupChunks]) / freq;
+            double postWarmupSeconds = (endTick - completionTicks[warmupChunks - 1]) / freq;
+            int skipChunks = (int)(measuredChunks * tailSkipPercent / 100.0);
+            int tailBoundaryIndex = warmupChunks + skipChunks - 1;
+            int tailChunks = chunkCount - (tailBoundaryIndex + 1);
+            double tailSeconds = (endTick - completionTicks[tailBoundaryIndex]) / freq;
+            double goodputMbps = windowBytes * 8.0 / windowSeconds / 1e6;
+            double postWarmupMbps = windowBytes * 8.0 / postWarmupSeconds / 1e6;
+            double tailMbps = (double)tailChunks * ChunkBytes * 8.0 / tailSeconds / 1e6;
+            double cpuSeconds = (cpuEnd - cpuStart).TotalSeconds;
+            double windowGib = windowBytes / (double)(1L << 30);
+            var latencies = new double[measuredChunks];
+            for (int i = 0; i < measuredChunks; i++) latencies[i] = (completionTicks[warmupChunks + i] - submitTicks[warmupChunks + i]) * 1000.0 / freq;
+            var sortedLatencies = (double[])latencies.Clone();
+            Array.Sort(sortedLatencies);
+            WeakNetCounters forward = Subtract(endSnapshot.Forward, startSnapshot.Forward);
+            WeakNetCounters reverse = Subtract(endSnapshot.Reverse, startSnapshot.Reverse);
+            WeakNetCounters totalForward = endSnapshot.Forward;
+            WeakNetCounters totalReverse = endSnapshot.Reverse;
+            long wireBytes = forward.BytesIn + reverse.BytesIn;
+            long wireDeliveredBytes = forward.BytesOut + reverse.BytesOut;
+            long wirePackets = forward.PacketsIn + reverse.PacketsIn;
+            long wireDeliveredPackets = forward.PacketsOut + reverse.PacketsOut;
+            FakeTcpAppearanceTransportStats appearanceStats = serverTransport!.GetStats();
+            StreamCoreSessionStats? streamStats = serverTls?.GetStreamCoreStats();
+            TunnelServerSessionStats tunnelStats = tunnelServer.GetStats();
+            bool exact = bytesReceived == totalBytes && completionTicks[chunkCount - 1] > 0;
+            bool shaMatch = CryptographicOperations.FixedTimeEquals(expectedHash, actualHash);
+            bool valid = exact && shaMatch;
+            var result = new Dictionary<string, object?>
+            {
+                ["kind"] = "fasttcp-weaknet",
+                ["label"] = label,
+                ["valid"] = valid,
+                ["mode"] = "bbr",
+                ["recordLook"] = recordLook,
+                ["symbolBytes"] = symbolBytes,
+                ["exactBytes"] = exact,
+                ["sha256Match"] = shaMatch,
+                ["sha256Skipped"] = false,
+                ["expectedSha256"] = Convert.ToHexString(expectedHash),
+                ["actualSha256"] = Convert.ToHexString(actualHash),
+                ["totalBytes"] = totalBytes,
+                ["warmupBytes"] = warmupBytes,
+                ["windowBytes"] = windowBytes,
+                ["bytesRead"] = bytesReceived,
+                ["chunkBytes"] = ChunkBytes,
+                ["windowSeconds"] = Math.Round(windowSeconds, 6),
+                ["postWarmupSeconds"] = Math.Round(postWarmupSeconds, 6),
+                ["tailSeconds"] = Math.Round(tailSeconds, 6),
+                ["elapsedSeconds"] = Math.Round((endTick - submitTicks[0]) / freq, 6),
+                ["goodputMbps"] = Math.Round(goodputMbps, 3),
+                ["postWarmupMbps"] = Math.Round(postWarmupMbps, 3),
+                ["tailMbps"] = Math.Round(tailMbps, 3),
+                ["tailSkipPercent"] = tailSkipPercent,
+                ["tailChunks"] = tailChunks,
+                ["cpuSeconds"] = Math.Round(cpuSeconds, 6),
+                ["cpuSecondsPerGiB"] = Math.Round(cpuSeconds / windowGib, 3),
+                ["latencyP50Ms"] = Math.Round(Percentile(sortedLatencies, 0.50), 4),
+                ["latencyP95Ms"] = Math.Round(Percentile(sortedLatencies, 0.95), 4),
+                ["latencyMaxMs"] = Math.Round(sortedLatencies[^1], 4),
+                ["wireBytes"] = wireBytes,
+                ["wireTotalBytes"] = totalForward.BytesIn + totalReverse.BytesIn,
+                ["wireTotalPackets"] = totalForward.PacketsIn + totalReverse.PacketsIn,
+                ["wireTotalPps"] = Math.Round((totalForward.PacketsIn + totalReverse.PacketsIn) / windowSeconds, 2),
+                ["wireDeliveredBytes"] = wireDeliveredBytes,
+                ["wirePackets"] = wirePackets,
+                ["wireDeliveredPackets"] = wireDeliveredPackets,
+                ["wirePps"] = Math.Round(wireDeliveredPackets / windowSeconds, 2),
+                ["wireMbps"] = Math.Round(wireBytes * 8.0 / windowSeconds / 1e6, 3),
+                ["wireBytesPerGiB"] = Math.Round(wireBytes / windowGib, 2),
+                ["networkMeasured"] = new Dictionary<string, object?>
+                {
+                    ["forward"] = ToNetworkObject(forward),
+                    ["reverse"] = ToNetworkObject(reverse),
+                },
+                ["networkTotal"] = new Dictionary<string, object?>
+                {
+                    ["forward"] = ToNetworkObject(totalForward),
+                    ["reverse"] = ToNetworkObject(totalReverse),
+                },
+                ["config"] = new Dictionary<string, object?>
+                {
+                    ["lossPct"] = lossPct,
+                    ["reverseLossPct"] = reverseLossPct,
+                    ["rttMs"] = rttMs,
+                    ["linkMbps"] = linkMbps,
+                    ["rateMbps"] = rateMbps,
+                    ["bytesMiB"] = totalMib,
+                    ["warmupMiB"] = warmupMib,
+                    ["chunkKiB"] = ChunkBytes / 1024,
+                    ["queueKiB"] = (int)(queueBytes / 1024),
+                    ["seed"] = seed,
+                    ["flowWindowBytes"] = flowWindowBytes,
+                    ["symbolBytes"] = symbolBytes,
+                    ["recordLook"] = recordLook,
+                    ["rateControl"] = "Bbr",
+                    ["parity"] = "adaptive",
+                    ["maxParityRows"] = 20,
+                    ["tailFlushMs"] = 1,
+                    ["flowWindowRttFactor"] = 1.25,
+                    ["protocolPacketWireBytes"] = config.PacketWireBytes,
+                },
+                ["notes"] = "In-process synthetic link shim (not WAN/gate): TunnelFlow client write -> shared StreamCore/TLS1.3/TS1Q session -> appearance (record-look geometry) -> synthetic shaper -> server -> TcpExit loopback backend read; forward loss is client->server payload; wire counters are shaper offered/delivered IP packets including handshake.",
+                ["stats"] = new Dictionary<string, object?>
+                {
+                    ["appearance"] = appearanceStats,
+                    ["appearanceClient"] = clientTransport.GetStats(),
+                    ["streamCoreServer"] = streamStats,
+                    ["streamCoreClient"] = clientTls?.GetStreamCoreStats(),
+                    ["tunnel"] = tunnelStats,
+                },
+            };
+            return JsonSerializer.Serialize(result);
+        }
+        finally
+        {
+            timeout.Cancel();
+            try { if (flow is not null) await flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { shaper?.Dispose(); } catch (Exception) { }
+            try { if (tunnelClient is not null) await tunnelClient.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { if (tunnelServer is not null) await tunnelServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { if (appClientRef is not null) await appClientRef.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { if (streamServerRef is not null) await streamServerRef.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { await Task.WhenAll(backendTask, writerTask).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { }
+        }
+    }
+
+    private static WeakNetCounters Subtract(WeakNetCounters end, WeakNetCounters start) => new(
+        end.PacketsIn - start.PacketsIn, end.PacketsOut - start.PacketsOut,
+        end.BytesIn - start.BytesIn, end.BytesOut - start.BytesOut,
+        end.RandomLoss - start.RandomLoss, end.QueueDrops - start.QueueDrops,
+        end.InboundDrops - start.InboundDrops);
+
+    private static Dictionary<string, object?> ToNetworkObject(WeakNetCounters c) => new()
+    {
+        ["packetsIn"] = c.PacketsIn, ["packetsOut"] = c.PacketsOut,
+        ["bytesIn"] = c.BytesIn, ["bytesOut"] = c.BytesOut,
+        ["randomLoss"] = c.RandomLoss, ["queueDrops"] = c.QueueDrops, ["inboundDrops"] = c.InboundDrops,
+    };
+
+    private sealed class AllowAllExitAuthorizer : ITcpExitAuthorizer
+    {
+        public ValueTask<bool> AuthorizeAsync(TcpExitAuthorizationContext context, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(true);
+    }
+
+    private sealed class WeakNetCounters
+    {
+        public long PacketsIn { get; init; }
+        public long PacketsOut { get; init; }
+        public long BytesIn { get; init; }
+        public long BytesOut { get; init; }
+        public long RandomLoss { get; init; }
+        public long QueueDrops { get; init; }
+        public long InboundDrops { get; init; }
+        public WeakNetCounters() { }
+        public WeakNetCounters(long packetsIn, long packetsOut, long bytesIn, long bytesOut, long randomLoss, long queueDrops, long inboundDrops)
+        {
+            PacketsIn = packetsIn; PacketsOut = packetsOut; BytesIn = bytesIn; BytesOut = bytesOut;
+            RandomLoss = randomLoss; QueueDrops = queueDrops; InboundDrops = inboundDrops;
+        }
+    }
+
+    private sealed class WeakNetSnapshot
+    {
+        public required WeakNetCounters Forward { get; init; }
+        public required WeakNetCounters Reverse { get; init; }
+    }
+
+    private sealed class Packet
+    {
+        public byte[] Data = Array.Empty<byte>();
+        public int Length;
+        public long DueTicks;
+    }
+
+    private struct SplitMix64
+    {
+        private ulong _state;
+        public SplitMix64(ulong seed) { _state = seed; }
+        public ulong Next()
+        {
+            ulong z = _state += 0x9E3779B97F4A7C15UL;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+            return z ^ (z >> 31);
+        }
+        public double NextDouble() => (Next() >> 11) * (1.0 / 9007199254740992.0);
+    }
+
+    private sealed class Direction
+    {
+        public string Name = "";
+        public double LossPct;
+        public double RateBytesPerSecond;
+        public long QueueLimitBytes;
+        public SplitMix64 Rng;
+        public long NextFreeTicks;
+        public long PacketsIn, PacketsOut, BytesIn, BytesOut, RandomLoss, QueueDrops;
+    }
+
+    /// <summary>Seeded IP-packet shaper patterned after StreamCore.Bench WeakNetBench: one lock, one pump thread, per-direction FIFO serialization, half-RTT propagation delay and buffer-limited queue drops.</summary>
+    private sealed class WeakNetShaper : IDisposable
+    {
+        private readonly object _sync = new();
+        private readonly Queue<Packet> _clientToServer = new();
+        private readonly Queue<Packet> _serverToClient = new();
+        private readonly Direction _forward;
+        private readonly Direction _reverse;
+        private readonly Action<ReadOnlyMemory<byte>> _deliverToClient;
+        private readonly Action<ReadOnlyMemory<byte>> _deliverToServer;
+        private readonly Thread _thread;
+        private readonly long _freq = Stopwatch.Frequency;
+        private readonly double _delayTicks;
+        private bool _stop;
+        private Exception? _failure;
+
+        public IFakeTcpPacketSink ClientSink { get; }
+        public IFakeTcpPacketSink ServerSink { get; }
+
+        public WeakNetShaper(double linkMbps, double rttMs, double lossPct, double reverseLossPct, long queueBytes, ulong seed,
+            Action<ReadOnlyMemory<byte>> deliverToClient, Action<ReadOnlyMemory<byte>> deliverToServer)
+        {
+            double rate = linkMbps * 1_000_000.0 / 8.0;
+            _delayTicks = rttMs / 2.0 / 1000.0 * _freq;
+            _forward = new Direction { Name = "clientToServer", LossPct = lossPct, RateBytesPerSecond = rate, QueueLimitBytes = queueBytes, Rng = new SplitMix64(seed * 2UL + 1UL) };
+            _reverse = new Direction { Name = "serverToClient", LossPct = reverseLossPct, RateBytesPerSecond = rate, QueueLimitBytes = queueBytes, Rng = new SplitMix64(seed * 2UL + 2UL) };
+            _deliverToClient = deliverToClient;
+            _deliverToServer = deliverToServer;
+            ClientSink = new Sink(this, fromClient: true);
+            ServerSink = new Sink(this, fromClient: false);
+            _thread = new Thread(Pump) { IsBackground = true, Name = "fasttcp-weaknet-shaper" };
+            _thread.Start();
+        }
+
+        public void Send(bool fromClient, ReadOnlySpan<byte> payload)
+        {
+            Direction dir = fromClient ? _forward : _reverse;
+            Queue<Packet> queue = fromClient ? _clientToServer : _serverToClient;
+            lock (_sync)
+            {
+                dir.PacketsIn++;
+                dir.BytesIn += payload.Length;
+                if (_stop) return;
+                if (dir.LossPct > 0 && dir.Rng.NextDouble() * 100.0 < dir.LossPct)
+                {
+                    dir.RandomLoss++;
+                    return;
+                }
+                long now = Stopwatch.GetTimestamp();
+                long serializationTicks = Math.Max(1L, (long)Math.Ceiling(payload.Length * _freq / dir.RateBytesPerSecond));
+                long start = Math.Max(now, dir.NextFreeTicks);
+                long finish = start + serializationTicks;
+                double pendingSeconds = Math.Max(0, dir.NextFreeTicks - now) / (double)_freq;
+                double queuedBytes = pendingSeconds * dir.RateBytesPerSecond;
+                if (queuedBytes + payload.Length > dir.QueueLimitBytes)
+                {
+                    dir.QueueDrops++;
+                    return;
+                }
+                dir.NextFreeTicks = finish;
+                byte[] data = ArrayPool<byte>.Shared.Rent(payload.Length);
+                payload.CopyTo(data);
+                queue.Enqueue(new Packet { Data = data, Length = payload.Length, DueTicks = finish + (long)_delayTicks });
+                Monitor.PulseAll(_sync);
+            }
+        }
+
+        private void Pump()
+        {
+            try
+            {
+                while (true)
+                {
+                    lock (_sync)
+                    {
+                        while (true)
+                        {
+                            if (_stop) return;
+                            long now = Stopwatch.GetTimestamp();
+                            while (true)
+                            {
+                                Packet? pa = _clientToServer.Count > 0 ? _clientToServer.Peek() : null;
+                                Packet? pb = _serverToClient.Count > 0 ? _serverToClient.Peek() : null;
+                                if (pa is null && pb is null) break;
+                                bool takeA = pa is not null && (pb is null || pa.DueTicks <= pb.DueTicks);
+                                Packet next = takeA ? pa! : pb!;
+                                if (next.DueTicks > now) break;
+                                if (takeA)
+                                {
+                                    _clientToServer.Dequeue();
+                                    _forward.PacketsOut++;
+                                    _forward.BytesOut += next.Length;
+                                    _deliverToServer(next.Data.AsMemory(0, next.Length));
+                                }
+                                else
+                                {
+                                    _serverToClient.Dequeue();
+                                    _reverse.PacketsOut++;
+                                    _reverse.BytesOut += next.Length;
+                                    _deliverToClient(next.Data.AsMemory(0, next.Length));
+                                }
+                                ArrayPool<byte>.Shared.Return(next.Data);
+                            }
+                            Packet? qa = _clientToServer.Count > 0 ? _clientToServer.Peek() : null;
+                            Packet? qb = _serverToClient.Count > 0 ? _serverToClient.Peek() : null;
+                            long earliest = long.MaxValue;
+                            if (qa is not null) earliest = Math.Min(earliest, qa.DueTicks);
+                            if (qb is not null) earliest = Math.Min(earliest, qb.DueTicks);
+                            if (earliest == long.MaxValue) { Monitor.Wait(_sync); continue; }
+                            long delta = earliest - Stopwatch.GetTimestamp();
+                            if (delta > 0)
+                            {
+                                long ms = (long)Math.Ceiling(delta * 1000.0 / _freq);
+                                Monitor.Wait(_sync, (int)Math.Clamp(ms, 1, 50));
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                lock (_sync)
+                {
+                    _failure = exception;
+                    _stop = true;
+                }
+            }
+        }
+
+        public WeakNetSnapshot Snapshot()
+        {
+            lock (_sync)
+            {
+                return new WeakNetSnapshot
+                {
+                    Forward = new WeakNetCounters(_forward.PacketsIn, _forward.PacketsOut, _forward.BytesIn, _forward.BytesOut, _forward.RandomLoss, _forward.QueueDrops, 0),
+                    Reverse = new WeakNetCounters(_reverse.PacketsIn, _reverse.PacketsOut, _reverse.BytesIn, _reverse.BytesOut, _reverse.RandomLoss, _reverse.QueueDrops, 0),
+                };
+            }
+        }
+
+        public void ThrowIfFaulted()
+        {
+            lock (_sync)
+            {
+                if (_failure is not null) throw new InvalidOperationException("Synthetic wire handler failed.", _failure);
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_sync) { _stop = true; Monitor.PulseAll(_sync); }
+            _thread.Join(1000);
+            lock (_sync)
+            {
+                while (_clientToServer.Count > 0) ArrayPool<byte>.Shared.Return(_clientToServer.Dequeue().Data);
+                while (_serverToClient.Count > 0) ArrayPool<byte>.Shared.Return(_serverToClient.Dequeue().Data);
+            }
+        }
+
+        private sealed class Sink : IFakeTcpPacketSink
+        {
+            private readonly WeakNetShaper _shaper;
+            private readonly bool _fromClient;
+            public Sink(WeakNetShaper shaper, bool fromClient) { _shaper = shaper; _fromClient = fromClient; }
+            public void Send(ReadOnlySpan<byte> packet) => _shaper.Send(_fromClient, packet);
+        }
+    }
+}

@@ -26,6 +26,7 @@ public static class Program
                 "appearance-transparent-client" => await V2AppearanceExperiment.RunTransparentClientAsync(rest).ConfigureAwait(false),
                 "layer-bench" => await LayerBenchmarkExperiment.RunAsync(rest).ConfigureAwait(false),
                 "endpoint-bench" => await EndpointBenchmarkExperiment.RunAsync(rest).ConfigureAwait(false),
+                "weaknet-fasttcp" => await FastTcpWeakNetBench.RunAsync(rest).ConfigureAwait(false),
                 "help" or "--help" or "-h" => Help(),
                 _ => Unknown(command),
             };
@@ -74,6 +75,10 @@ public static class Program
         Console.WriteLine("      [--flow-window-bytes n] [--relay-buffer-bytes n] [--copy-buffer-bytes n] [--udp-port n] [--control-port n]");
         Console.WriteLine("      Two-process same-host attribution: separate client/server processes exchange appearance IP packets as UDP/loopback");
         Console.WriteLine("      datagrams and report per-endpoint CPU plus cross-process per-chunk p95. Not a WAN benchmark.");
+        Console.WriteLine("  weaknet-fasttcp [--loss-pct n] [--reverse-loss-pct n] [--rtt-ms n] [--link-mbps n] [--rate-mbps n]");
+        Console.WriteLine("      [--bytes-mib n] [--warmup-mib n] [--queue-kib n] [--flow-window-bytes n] [--symbol-bytes n] [--record-look on|off]");
+        Console.WriteLine("      [--tail-skip-percent n] [--seed n] [--label text] [--out path] — local-only synthetic shim for FastTCP full-stack");
+        Console.WriteLine("      weak-network directional validation (not WAN/hard gate); forward loss applies client->server payload.");
         return 0;
     }
 

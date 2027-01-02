@@ -709,6 +709,12 @@ public static class WeakNetBench
         try { await Task.WhenAny(transfer, Task.Delay(1000)).ConfigureAwait(false); } catch { }
         bool hasAllCompletions = completionTicks[chunkCount - 1] > 0 && submitTicks[warmupChunks] > 0;
         double windowSeconds = hasAllCompletions ? (completionTicks[chunkCount - 1] - submitTicks[warmupChunks]) / (double)freq : 0;
+        int measuredChunks = chunkCount - warmupChunks;
+        int skipChunks = (int)(measuredChunks * 0.25);
+        int tailBoundaryIndex = Math.Max(0, warmupChunks + skipChunks - 1);
+        int tailChunks = Math.Max(0, chunkCount - tailBoundaryIndex - 1);
+        double postWarmupSeconds = hasAllCompletions && warmupChunks > 0 ? (completionTicks[chunkCount - 1] - completionTicks[warmupChunks - 1]) / (double)freq : 0;
+        double tailSeconds = hasAllCompletions && tailBoundaryIndex < chunkCount ? (completionTicks[chunkCount - 1] - completionTicks[tailBoundaryIndex]) / (double)freq : 0;
         double steadySeconds = (endTick - startTick) / (double)freq;
         long windowBytes = read - warmupBytes;
         if (windowBytes < 1) windowBytes = Math.Max(0, read - 0);
@@ -750,6 +756,12 @@ public static class WeakNetBench
             windowBytes,
             windowSeconds,
             goodputMbps = windowSeconds > 0 ? windowBytes * 8.0 / windowSeconds / 1e6 : 0.0,
+            postWarmupSeconds,
+            postWarmupMbps = postWarmupSeconds > 0 ? windowBytes * 8.0 / postWarmupSeconds / 1e6 : 0.0,
+            tailSeconds,
+            tailMbps = tailSeconds > 0 ? (double)tailChunks * chunkBytes * 8.0 / tailSeconds / 1e6 : 0.0,
+            tailSkipPercent = 25.0,
+            tailChunks,
             steadySeconds,
             steadyGoodputMbps = steadySeconds > 0 ? windowBytes * 8.0 / steadySeconds / 1e6 : 0.0,
             cpuSeconds,
