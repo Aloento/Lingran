@@ -1586,3 +1586,70 @@ dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --a
   is made here. Existing r4fec2 A1 data is Fate-default, 0%/1% only; old 72.26-style numbers are Brutal100.
 - All raw A1 evidence and the new recipe manifest stay in ignored tmp or documentation/templates only; no upstream
   binaries or generated run JSON are committed. This branch changes only README/manifest/test, no product logic.
+
+## 23. High-loss GE burst shaping, transport counters and fallback smoke (2027-01-02)
+
+The bilingual measurement report is [fair-highloss-smoke.md](../../docs/en/fair-highloss-smoke.md) (English) and
+[fair-highloss-smoke.zh-CN.md](../../docs/zh-CN/fair-highloss-smoke.md) (Chinese). It contains all 24 shaped smoke
+rows, both UDP and fake-TCP Tsubasa full-stack runs, raw command templates, limitations and next steps. This section
+records the FairBench/runner contract and the non-gate status.
+
+### 23.1 Gilbert-Elliott loss and observability
+
+- `run --loss-ge-burst-mean <packets>` enables a deterministic two-state GE channel on an active FairBench UDP
+  shaper (`--arm streamcore`, or `--arm proxy --transport-shape udp`). It requires positive loss below 100% and
+  rejects direct, tcp-netem and runner-owned shaping. Good never loses, Bad always loses; the stationary loss is
+  the configured loss percentage and the mean consecutive Bad burst is the configured packet count. Bad->Good
+  transition probability is `1/meanBurst`; Good->Bad is `lossFraction/(meanBurst*(1-lossFraction))`. Seeded
+  SplitMix64 decisions are reproducible with the same seed/profile. Shaper stats include `lossModel`,
+  `geMeanBurstPackets`, `geGoodToBadProbability`, `geBadToGoodProbability`, `lossBursts`, `maxLossBurstPackets`,
+  `geBadAtStop`, lifetime forward/reverse wire/delivery/packet counters and elapsed time.
+- Top-level `transportMetrics` covers the whole UDP-shaper lifetime (including handshake, warmup and reverse
+  traffic), not the official measured window. It reports forward/reverse wire bytes and packets in/out,
+  application total/measured bytes, `wireToAppTotal`, `forwardWireToAppMeasured`, packet rates, random-loss
+  packets, queue drops and send errors. UDP payload bytes exclude IP/UDP headers. Use it for wire/app and pps,
+  never pair its totals with official-window CPU-s/GiB.
+- Top-level `streamCoreRecovery` exists only for raw `--arm streamcore` diagnostics and exposes peer FEC/HARQ
+  counters (`BlocksRecoveredWithFec`, `HarqRedundantRepairs`, `ExtraRepairRowsSent`, duplicates, repair queue
+  drops, etc.). Complete product proxy runners do not expose HARQ/parity/retransmission fields unless a runner
+  maps stats explicitly; product-stack HARQ parity remains unmeasured.
+
+### 23.2 Automatic fallback boundary smoke
+
+- `Lingran.TlsTcp.Tests` now has `HighLossFallbackSmokeTests`, a synthetic boundary test (not a real lossy-network
+  run). It injects `Unavailable` into UDP primary, then raw FastTcp, then T1 states and checks the composite exit
+  walks tiers 0 -> 1 -> 2 -> unavailable (`ActiveTier=-1`), fails closed for new TCP/UDP opens, opens each flow
+  once on its original carrier, and never disposes flows during a switch. Run:
+  `dotnet test tests/Lingran.TlsTcp.Tests/Lingran.TlsTcp.Tests.csproj -c Release --filter FullyQualifiedName~HighLossFallbackSmokeTests`.
+- Product audit finding: `ClientHostCompositeExit` switches on carrier `State != Connected` only; there is no
+  packet-loss/quality threshold monitor or config. StreamCoreV1 can stay `Connected` under high loss until the
+  carrier fails. Adding an automatic quality trigger is future product work, not part of this benchmark change.
+
+### 23.3 A1 high-loss smoke summary (single rep, non-gate)
+
+- Commit `1110c3b9cdd9ba4d51b935661c93018f35853817`, A1 Ubuntu 26.04 arm64/.NET 11.0.101, full product or upstream
+  stacks only, 24 MiB measured + 8 MiB warmup (`--bytes-mib 32 --warmup-mib 8`), 64 KiB chunks, seed 1, 100 Mbps
+  UDP shaper/1024 KiB queue or tc-netem, RTT 20/120 ms, forward iid 10/20% or GE 5% mean burst 4, 90 s timeout,
+  `--steady-state --steady-state-skip-percent 10`. StreamCoreV1 used explicit Fate (`--streamcore-rate-control fate`);
+  Hysteria2 declared 100 Mbps. All raw JSON/logs stay in ignored tmp; 23/24 shaped cells valid with exact bytes/SHA.
+- Clear cliff: T1/TLS-TCP fell from 61.17 to 5.63 Mbps official at 20 ms when iid loss went 10% -> 20%, and from
+  20.93 to 7.94 Mbps at 120 ms. StreamCoreV1 Fate and Hysteria2 retained 60+ Mbps official at 20% iid; Tsubasa
+  UDP/fakeTCP full stacks completed at 51-66 Mbps official. GE 5% burst-4 did not cliff at 20/120 ms.
+- StreamCoreV1 official 78.95/67.86/69.82/66.69 Mbps (tail 92.69/89.29/88.60/87.36) vs Hysteria2 86.08/83.42/70.05/56.02
+  (tail 100.86/96.31/95.88/72.96) for 20ms-10%, 20ms-20%, 120ms-10%, 120ms-20%. Tail shows a smaller gap and a
+  crossover at 120ms/20%, but this is a single-run smoke, not a statistically established ranking. Tsubasa 120ms/10%
+  auxiliary post-warmup/tail values exceeded 100 Mbps (129-131 Mbps) due to TUN/stream/TCP buffering draining warmup
+  backlog; treat as artifact, no >link-speed claim.
+- Blocked/non-claims: Xray VLESS/REALITY was valid unshaped (2330.16 Mbps) but its shaped 20ms/10% cell failed waiting
+  for the target because the isolated netns lacks external route/DNS to the REALITY destination (use the routed
+  veth+NAT recipe in section 16.3). FastTCP raw product was not measured because raw TUN packets bypass loopback
+  port-based tc-netem; use veth/isolation topology and the T2 lab runner supplied by t2-fasttcp. Kernel netem softirq
+  CPU is excluded and its loss PRNG is not seeded; wire/app/pps are unavailable for netem rows. No 15% profile,
+  bidirectional loss or repetitions were run. Raw evidence archive SHA-256:
+  `eb562a26d59c29b6f934a240b417afcb169e34cc0ebf9150b6cac019b21c1f8d`.
+
+### 23.4 Cleanup and next window
+
+A1 smoke artifacts were collected to ignored local report storage and the A1 directory removed; no benchmark
+processes or namespaces remained and loopback returned to `noqueue` (`CLEANUP_OK` reported to lead). No further
+round was started: the next A1/loss matrix or Xray/FastTCP topology work waits for an explicit lead window.
