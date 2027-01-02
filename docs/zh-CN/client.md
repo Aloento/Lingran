@@ -44,7 +44,7 @@
 | `nodes` | 是 | 1–256 个远端出口节点。 |
 | `pools` | 是 | 1–64 个由已有节点 ID 组成的池。 |
 | `policy` | 是 | 默认池与有序路由规则。 |
-| `dns` | 否 | 显式进程内 DNS 设置。默认模式为 `system`。 |
+| `dns` | 否 | 显式 DNS 设置。默认模式为 `system`；系统级接管需要显式参数或桌面开关。 |
 | `tun` | 否 | Windows TUN 捕获设置。需要显式 `run` 参数；见 [Windows TUN](windows-tun.md)。 |
 | `systemProxy` | 否 | 显式操作系统代理集成开关。见 [CLI 参考](cli.md)。 |
 | `lanShare` | 否 | 仅存在于 schema。启用会被拒绝且不受支持。 |
@@ -145,7 +145,7 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 
 ## DNS
 
-`dns.mode` 为 `system`（默认）或 `custom`。CLI 中域名目标需要自定义 DNS；`system` 模式下请使用 IP 字面量。显式自定义 DNS 配置不会回退到操作系统解析器，每个解析出的 A/AAAA 地址都会被策略重新评估。解析在进程内完成，不启动 DNS 监听器。
+`dns.mode` 为 `system`（默认）或 `custom`。CLI 中域名目标需要自定义 DNS；`system` 模式下请使用 IP 字面量。显式自定义 DNS 配置不会回退到操作系统解析器，每个解析出的 A/AAAA 地址都会被策略重新评估。代理策略的域名解析在进程内完成；普通 `run` 不启动 DNS 监听器。只有启用 `--system-dns` 或桌面「系统 DNS」开关时，才按[系统 DNS 接管](#系统-dns-接管)在回环地址启动转发监听器。
 
 `custom` 模式需要 1–16 个 `pools`、一个 `defaultPool`，以及每个池 1–8 个 `upstreams`：
 
@@ -222,6 +222,20 @@ schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝（`client
 
 设置 `systemProxy.enabled: true` 需要逐次同意参数：`--system-proxy-consent <windows|linux-gnome|macos>` 与 `--system-proxy-app-data <已存在的绝对目录>`，macOS 上再加 `--system-proxy-service <name>`。当 `systemProxy.enabled` 为 false 时传入这些参数会被拒绝。正常退出会恢复之前设置；`system-proxy-restore` 与 `system-proxy-recover` 是显式维护命令。见 [CLI 参考](cli.md)。
 
+## 系统 DNS 接管
+
+系统 DNS 接管默认关闭。CLI 通过 `run --system-dns --system-dns-state-dir <已存在的绝对目录>` 启用，桌面端在设置中打开「系统 DNS」；`check-config` 只校验并报告目标。它要求 `dns.mode: custom`，且只接受使用 IP 字面量端点并由 `--dns-trust-root` 保护的加密 `doh`/`dot` 上游，或位于回环地址的 `udp`/`tcp` 上游。`system` 与 Fake-IP 模式、主机名端点以及远程明文解析器都会被拒绝。`--l3`、`--tun-*` 不能与 `--system-dns` 同时使用。
+
+客户端同时绑定 `127.0.0.1:53` 与 `[::1]:53` 的 UDP 与 TCP，然后把系统解析器指向这些回环地址。两个监听器都绑定成功后才会修改操作系统解析设置。查询通过直连发往配置的上游；**DNS 查询不经过代理隧道**，DNS 上游能看到查询。监听器只绑定回环地址，不是局域网 DNS 服务器。
+
+平台目标与恢复：
+
+- **Windows：** 选择活动的 IPv4 默认路由网卡，或 `--system-dns-interface <名称>` 指定的网卡。通过注册表捕获 IPv4 与 IPv6 的静态或 DHCP 解析器列表，并用 `netsh` 应用/恢复；需要管理员权限。
+- **Linux：** 原子替换 `/etc/resolv.conf`，在日志中保存原普通文件、符号链接或文件不存在三种状态，并精确恢复原形式。需要有效 root 权限。
+- **macOS：** 必须指定 `--system-dns-service <networksetup 服务名>`（桌面端填写服务字段）。通过 `networksetup` 读取、设置并恢复该单个网络服务的 IPv4/IPv6 DNS 服务器；可能需要确认对话框或提升权限。
+
+修改系统前，客户端在状态目录写入带完整性校验的日志；存在未解决的日志时会拒绝覆盖（`cli.system_dns_recovery_required`）。应用步骤失败或被取消时会回滚已完成的改动；若无法验证回滚结果，则保留日志并报告失败。正常退出、连接失败、取消与桌面断开都会恢复原解析设置；即使恢复失败也会停止监听器，此时进程或清理会报错并保留日志。异常退出后，重启会拒绝继续，需用相同状态目录与目标参数（`--system-dns-interface` 或 `--system-dns-service`）显式运行 `lingran system-dns-recover`（或 `system-dns-restore`）；没有崩溃自动恢复或看门狗。桌面端遇到策略、权限或日志问题时以警告提示，代理连接继续，系统 DNS 保持不变或已回滚；断开时若恢复失败，清理报错并保留日志等待显式恢复。只有启用系统 DNS 时才需要管理员权限。
+
 ## 离线模拟策略
 
 `simulate-policy` 使用严格流事实，version 1，1–256 条流，至多 262,144 字节。每条流可包含 `domain`、`destinationAddress`、`sourceAddress`、`destinationPort`、`sourcePort` 与 `transport`（`tcp` 或 `udp`）；不接受其他字段。
@@ -242,7 +256,7 @@ schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝（`client
 
 - 局域网共享：拒绝 `lanShare.enabled`。
 - CLI 上的 Fake-IP：schema 字段存在但会被拒绝。
-- 全系统默认 VPN 或透明代理：默认只运行回环代理；TUN、L3 与系统代理模式是显式 opt-in。
+- 全系统默认 VPN 或透明代理：默认只运行回环代理；系统 DNS 接管、TUN、L3 与系统代理模式都是显式 opt-in。系统 DNS 接管只修改解析器设置，不给 DNS 查询建隧道。
 - 未实现中继跳。移动客户端从应用私有文件加载配置；见 [Android 客户端](android-client.md)与 [iOS 客户端](ios-client.md)。
 - Windows/macOS 全隧道 L3 与 Windows 客户端到 Windows L3 存在平台限制；见 [QUIC-L3/1 宿主](l3-host.md)。
 

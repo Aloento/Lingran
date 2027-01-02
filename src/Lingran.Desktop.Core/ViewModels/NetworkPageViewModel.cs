@@ -155,6 +155,21 @@ public sealed class NetworkPageViewModel : PageViewModel
     /// <summary>The real bound loopback entry endpoint, or a neutral dash.</summary>
     public string LocalProxyText => _runtime?.LocalProxyText ?? "—";
 
+    /// <summary>System DNS label for the live detail grid.</summary>
+    public string SystemDnsLabel => Text["network.systemDns.title"];
+
+    /// <summary>Whether the current connection has a system DNS takeover status.</summary>
+    public bool HasSystemDnsStatus => _runtime?.HasSystemDnsStatus ?? false;
+
+    /// <summary>System DNS takeover status reported by the runtime.</summary>
+    public string SystemDnsStatusText => _runtime?.SystemDnsStatusText ?? string.Empty;
+
+    /// <summary>System DNS takeover warning or explanation reported by the runtime.</summary>
+    public string SystemDnsDetailText => _runtime?.SystemDnsDetailText ?? string.Empty;
+
+    /// <summary>Whether a system DNS warning or explanation is available to display.</summary>
+    public bool HasSystemDnsDetail => _runtime?.HasSystemDnsDetail ?? false;
+
     /// <summary>Local entry connection label for the live detail grid.</summary>
     public string ConnectionsLabel => Text["dashboard.metrics.connections"];
 

@@ -234,6 +234,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxyActiveConnections = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
+                    SystemDns = null,
                 };
                 connecting = WithLog(connecting, DesktopRuntimeLogLevel.Information,
                     "desktop_runtime.connecting", "Starting the configured TLS 1.3 carrier (default StreamCoreV1 with T1/TLS-TCP fallback) and loopback entry.");
@@ -322,11 +323,31 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 }
 
                 _composition = composition;
+                DesktopSystemDnsStart systemDnsStart;
+                try
+                {
+                    systemDnsStart = await composition.StartSystemDnsTakeoverAsync(loaded, linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (linked.IsCancellationRequested)
+                {
+                    return await CompleteConnectCancelledAsync(composition).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    string message = "System DNS takeover failed unexpectedly. The proxy connection continues without changing system DNS; if a recovery journal remains, use system-dns-recover before reconnecting.";
+                    systemDnsStart = new DesktopSystemDnsStart(false,
+                        new DesktopRuntimeSystemDns { Enabled = true, Active = false, Message = message },
+                        new DesktopRuntimeDiagnostic(DesktopSystemDns.UnavailableCode, "$.systemDns", message, DesktopRuntimeDiagnosticSeverity.Warning));
+                }
                 DateTimeOffset now = _timeProvider.GetUtcNow();
                 DesktopRuntimeCarrier? activeCarrier = exits
                     .Where(static exit => exit.State == DesktopRuntimeExitState.Connected)
                     .Select(static exit => exit.Carrier)
                     .FirstOrDefault(static carrier => carrier is not null);
+                var connectedDiagnostics = new List<DesktopRuntimeDiagnostic>(_loadWarnings.Count + 1);
+                connectedDiagnostics.AddRange(_loadWarnings);
+                if (systemDnsStart.Warning is not null)
+                    connectedDiagnostics.Add(systemDnsStart.Warning);
                 DesktopRuntimeSnapshot connected = _snapshot with
                 {
                     State = DesktopRuntimeState.Connected,
@@ -334,16 +355,24 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     ConnectedAtUtc = now,
                     Uptime = TimeSpan.Zero,
                     Error = null,
-                    Diagnostics = _loadWarnings.ToArray(),
+                    Diagnostics = connectedDiagnostics,
                     Carrier = activeCarrier,
                     LocalProxy = local,
                     Exits = exits,
                     LocalProxyActiveConnections = status.ActiveConnections,
+                    SystemDns = systemDnsStart.Status,
                 };
                 connected = WithLog(connected, DesktopRuntimeLogLevel.Information,
                     "desktop_runtime.connected", "Connected via " + (activeCarrier?.Name ?? "the active carrier") + " over TLS 1.3.");
+                if (systemDnsStart.Warning is not null)
+                    connected = WithLog(connected, DesktopRuntimeLogLevel.Warning,
+                        "desktop_runtime.system_dns_unavailable", systemDnsStart.Warning.Message);
+                else if (systemDnsStart.Active)
+                    connected = WithLog(connected, DesktopRuntimeLogLevel.Information,
+                        "desktop_runtime.system_dns_active",
+                        "System DNS takeover is active on " + (systemDnsStart.Status.Target ?? "the configured target") + ". DNS queries use the configured upstream directly, not through the proxy tunnel; stopping the connection restores the original system DNS settings.");
                 Publish(connected);
-                return new DesktopRuntimeOperationResult { Succeeded = true, Diagnostics = _loadWarnings };
+                return new DesktopRuntimeOperationResult { Succeeded = true, Diagnostics = connectedDiagnostics };
             }
             finally
             {
@@ -397,6 +426,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxyActiveConnections = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
+                    SystemDns = null,
                 };
                 stopped = WithLog(stopped, DesktopRuntimeLogLevel.Information,
                     "desktop_runtime.stopped", "Cleared the failed state.");
@@ -433,6 +463,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxyActiveConnections = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
+                    SystemDns = null,
                 };
                 failed = WithLog(failed, DesktopRuntimeLogLevel.Error, "desktop_runtime.cleanup_failed",
                     "Disconnect cleanup failed; the resources may not be fully released.");
@@ -603,6 +634,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxyActiveConnections = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
+                    SystemDns = null,
                 };
                 loading = WithLog(loading, DesktopRuntimeLogLevel.Information, "desktop_runtime.loading", "Loading configuration.");
                 Publish(loading);
@@ -647,6 +679,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxyActiveConnections = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
+                    SystemDns = null,
                 };
                 loaded = WithLog(loaded, DesktopRuntimeLogLevel.Information, "desktop_runtime.config_loaded", "Configuration validated and loaded.");
                 Publish(loaded);
@@ -685,6 +718,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             LocalProxyActiveConnections = null,
             ConnectedAtUtc = null,
             Uptime = null,
+            SystemDns = null,
         };
         failed = WithLog(failed, DesktopRuntimeLogLevel.Error, "desktop_runtime.load_failed",
             "Configuration loading failed (" + primary.Code + ").");
@@ -712,6 +746,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             LocalProxyActiveConnections = null,
             ConnectedAtUtc = null,
             Uptime = null,
+            SystemDns = null,
         };
         stopped = WithLog(stopped, DesktopRuntimeLogLevel.Warning, DesktopRuntimeErrors.CancelledCode, "Configuration loading was cancelled.");
         Publish(stopped);
@@ -743,6 +778,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             LocalProxyActiveConnections = null,
             ConnectedAtUtc = null,
             Uptime = null,
+            SystemDns = null,
         };
         failed = WithLog(failed, DesktopRuntimeLogLevel.Error, "desktop_runtime.connect_failed",
             "Connection failed (" + primary.Code + ").");
@@ -770,6 +806,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             LocalProxyActiveConnections = null,
             ConnectedAtUtc = null,
             Uptime = null,
+            SystemDns = null,
         };
         stopped = WithLog(stopped, DesktopRuntimeLogLevel.Warning, DesktopRuntimeErrors.CancelledCode, "Connection was cancelled.");
         Publish(stopped);
@@ -803,6 +840,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxyActiveConnections = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
+                    SystemDns = null,
                 };
                 stopped = WithLog(stopped,
                     cleanup is null ? DesktopRuntimeLogLevel.Information : DesktopRuntimeLogLevel.Error,
@@ -834,6 +872,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     LocalProxyActiveConnections = null,
                     ConnectedAtUtc = null,
                     Uptime = null,
+                    SystemDns = null,
                 });
             }
             catch (Exception)

@@ -22,6 +22,7 @@ using Lingran.Policy.RuleSets;
 using Lingran.RuleSets.Feed;
 using Lingran.RuleSets.Update;
 using Lingran.SystemProxy.Host;
+using Lingran.SystemDns.Host;
 using Lingran.SystemTuning;
 using ClientHostType = Lingran.ClientHost.ClientHost;
 
@@ -34,6 +35,8 @@ internal enum CliCommandKind
     Run,
     SystemProxyRestore,
     SystemProxyRecover,
+    SystemDnsRestore,
+    SystemDnsRecover,
     RuleSetsBootstrap,
     NetworkTuningStatus,
     NetworkTuningApply,
@@ -63,7 +66,11 @@ internal sealed record CliOptions(
     string? L3StateDirectory = null,
     RateControlMode? StreamCoreRateControl = null,
     double? StreamCoreRateMbps = null,
-    bool StreamCoreUdpOffload = false);
+    bool StreamCoreUdpOffload = false,
+    bool SystemDns = false,
+    string? SystemDnsStateDirectory = null,
+    string? SystemDnsInterface = null,
+    string? SystemDnsService = null);
 
 internal static class CliCommandLine
 {
@@ -73,12 +80,14 @@ Lingran v1 client CLI
 Usage:
   lingran check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
       [--dns-trust-root <file>]
+      [--system-dns --system-dns-state-dir <directory> [--system-dns-interface <name>] [--system-dns-service <name>]]
       [--l3 --l3-state-dir <directory>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
   lingran simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
   lingran run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
       [--dns-trust-root <file>]
+      [--system-dns --system-dns-state-dir <directory> [--system-dns-interface <name>] [--system-dns-service <name>]]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
       [--tun-adapter <name> --tun-state-dir <directory> [--tun-create] [--tun-wintun-dll <file>]]
@@ -87,6 +96,8 @@ Usage:
       [--system-proxy-service <name>]
   lingran system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
       [--system-proxy-service <name>]
+  lingran system-dns-restore --system-dns-state-dir <directory> [--system-dns-interface <name>] [--system-dns-service <name>]
+  lingran system-dns-recover --system-dns-state-dir <directory> [--system-dns-interface <name>] [--system-dns-service <name>]
   lingran rule-sets-bootstrap --store <directory>
   lingran network-tuning status
   lingran network-tuning apply --consent [--persist]
@@ -105,6 +116,8 @@ Commands:
                 listener and wait for Ctrl+C.
   system-proxy-restore  Explicitly restore the captured values from the journal, then return.
   system-proxy-recover  Explicitly recover the journal from a crashed managed run, then return.
+  system-dns-restore    Explicitly restore the captured system DNS settings from the journal, then return.
+  system-dns-recover    Explicitly recover the system DNS journal left by an abnormal exit, then return.
   rule-sets-bootstrap  Offline: validate the embedded v20261227 canonical sets, write an app-owned
                        update manifest to a new local store, and make it the initial active bundle.
   network-tuning status  Read-only Linux preview: show current tcp_wmem/tcp_rmem, the bounded
@@ -141,6 +154,25 @@ Options:
   --system-proxy-app-data <directory>
                                Existing absolute non-reparse directory for the system-proxy journal.
   --system-proxy-service <name> macOS networksetup service name; valid only with macos consent.
+  --system-dns                 (run, check-config) Explicit opt-in to system DNS takeover for this run. Requires
+                               --system-dns-state-dir and a custom DNS configuration with explicit pools. The
+                               local listener binds 127.0.0.1 and ::1 on UDP and TCP port 53 before the
+                               operating-system DNS servers are changed. The listener resolves domains directly
+                               through the configured upstreams: encrypted DoH/DoT over direct TLS connections
+                               (IP-literal endpoints and --dns-trust-root required), or loopback-only plain DNS.
+                               These queries do not go through the proxy tunnel. Fake-IP is rejected. Mutually
+                               exclusive with --l3 and --tun-* options. The previous DNS configuration is saved in
+                               a checksummed journal and restored before the listeners stop on normal exit,
+                               cancellation or failure; if restore cannot be verified the journal is retained and
+                               system-dns-restore or system-dns-recover can restore it with administrator privileges.
+  --system-dns-state-dir <directory>
+                               Existing absolute non-reparse directory for the system DNS single-writer lock and
+                               recovery journal. Required with --system-dns and for system-dns-restore/recover.
+  --system-dns-interface <name>
+                               (Windows) Optional explicit interface name; omitted selects the active IPv4
+                               default-route interface. Valid only with --system-dns or system-dns maintenance.
+  --system-dns-service <name>  (macOS) Required explicit enabled networksetup network service name, for
+                               example "Wi-Fi". Valid only with --system-dns or system-dns maintenance.
   --rule-set-store <directory> Compile the active bundle of an initialized local update store instead of
                                the embedded rule sets. check-config validates it without network access.
                                simulate-policy loads it read-only without any feed access.
@@ -207,6 +239,21 @@ before releasing the listener; failure retains the journal and exits nonzero, an
 crash auto-restore, watchdog, service or WinINet broadcast. Use system-proxy-restore and
 system-proxy-recover explicitly. The CLI is a foreground host: no installer, GUI, service or
 supervisor.
+System DNS takeover is a separate explicit per-run opt-in (--system-dns). It is supported on Windows,
+Linux and macOS with a custom DNS configuration, and binds local UDP/TCP DNS listeners on 127.0.0.1 and
+::1 port 53 before changing the operating-system DNS servers. Windows uses netsh on the active default-
+route interface or --system-dns-interface and captures IPv4/IPv6 static or DHCP state; Linux atomically
+replaces /etc/resolv.conf and restores its original content or symbolic link; macOS uses networksetup
+with the required --system-dns-service. Changing system DNS requires administrator/root privileges and
+fails without changing settings when they are missing. The local listener forwards only to the explicitly
+configured custom upstreams and is never an open recursive resolver: encrypted DoH/DoT must use an IP-
+literal endpoint with --dns-trust-root, plain UDP/TCP upstreams must be loopback-only, and Fake-IP is
+rejected. Upstream connections are made directly by the DNS host and are not carried through the proxy
+tunnel. On normal exit, cancellation or apply failure the captured DNS configuration is restored and
+verified before the listeners stop. An active or unfinished journal is never overwritten; recovery does
+not run automatically after a crash. Use system-dns-restore or system-dns-recover with the same state
+directory and target options (--system-dns-interface/--system-dns-service) to restore explicitly. The
+CLI never runs a GUI, service or watchdog for this.
 TCP autotuning is separate, explicit-administrator, Linux-only, and never invoked by check-config
 or run. It reads only /proc/sys/net/ipv4/tcp_wmem and tcp_rmem. Apply keeps the current minimum and
 default, raises only a lower maximum to 32 MiB (never lowering a larger existing maximum), writes
@@ -249,7 +296,8 @@ default or speed candidate.
         ICliNetworkTuningRuntime? networkTuningRuntime = null,
         Action? onEntryEnvironmentPrepared = null,
         CliTunRuntime? tunRuntime = null,
-        CliL3Runtime? l3Runtime = null)
+        CliL3Runtime? l3Runtime = null,
+        CliSystemDnsRuntime? systemDnsRuntime = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
@@ -260,18 +308,21 @@ default or speed candidate.
         onEntryEnvironmentPrepared?.Invoke();
         CliSystemProxyRuntime runtime = systemProxyRuntime ?? CliSystemProxyRuntime.Live;
         CliRuleSetRuntime feedRuntime = ruleSetRuntime ?? CliRuleSetRuntime.Live;
+        CliSystemDnsRuntime dnsRuntime = systemDnsRuntime ?? CliSystemDnsRuntime.Live;
         try
         {
             return options!.Command switch
             {
-                CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
+                CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime, dnsRuntime).ConfigureAwait(false),
                 CliCommandKind.SimulatePolicy => await SimulatePolicyAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
-                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live, l3Runtime ?? CliL3Runtime.Live).ConfigureAwait(false),
+                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live, l3Runtime ?? CliL3Runtime.Live, dnsRuntime).ConfigureAwait(false),
                 CliCommandKind.RuleSetsBootstrap => await RunRuleSetBootstrapAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRestore => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRecover => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
+                CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover =>
+                    await RunSystemDnsMaintenanceAsync(options, output, error, cancellationToken, dnsRuntime).ConfigureAwait(false),
                 CliCommandKind.NetworkTuningStatus or CliCommandKind.NetworkTuningApply or CliCommandKind.NetworkTuningRestore =>
                     await CliNetworkTuning.RunAsync(options, output, error, cancellationToken,
                         networkTuningRuntime ?? CliNetworkTuningRuntime.Live).ConfigureAwait(false),
@@ -306,7 +357,8 @@ default or speed candidate.
         TextWriter error,
         CliSystemProxySession? systemProxy,
         CancellationToken cancellationToken = default,
-        RuleSetFeedScheduler? ruleSetScheduler = null)
+        RuleSetFeedScheduler? ruleSetScheduler = null,
+        SystemDnsSession? systemDns = null)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(output);
@@ -349,107 +401,178 @@ default or speed candidate.
         foreach (var exit in status.Exits)
             output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={FormatCarrier(exit.CurrentCarrier)} health={exit.Health}");
 
-        if (systemProxy is not null)
-        {
-            SystemProxyOperationResult applyResult;
-            try
-            {
-                applyResult = await systemProxy.Manager.ApplyAsync(systemProxy.Plan, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                if (Path.Exists(systemProxy.Manager.JournalFilePath))
-                {
-                    error.WriteLine("error: cli.system_proxy_apply_failed [$]: System-proxy apply was interrupted and an unfinished journal remains (outcome=unknown state=unknown). The previous operating-system proxy values were not verified as restored; the listener is stopping and explicit system-proxy-recover is required.");
-                    await StopHostAfterSystemProxyFailureAsync(host, output).ConfigureAwait(false);
-                    return 1;
-                }
-                output.WriteLine("run: stopping");
-                await host.StopAsync().ConfigureAwait(false);
-                output.WriteLine("run: stopped");
-                return 0;
-            }
-            catch (Exception)
-            {
-                error.WriteLine("error: cli.system_proxy_apply_failed [$]: System-proxy apply did not complete (outcome=unknown state=unknown). An unfinished journal may remain; the listener is stopping and explicit system-proxy-recover may be required.");
-                await StopHostAfterSystemProxyFailureAsync(host, output).ConfigureAwait(false);
-                return 1;
-            }
-            output.WriteLine($"system-proxy: apply {CliSystemProxy.FormatOutcome(applyResult)}");
-            if (!applyResult.Succeeded)
-            {
-                error.WriteLine($"error: cli.system_proxy_apply_failed [$]: The system-proxy apply did not succeed ({CliSystemProxy.FormatOutcome(applyResult)}). The listener is stopping; an unfinished journal may remain and explicit system-proxy-recover may be required.");
-                await StopHostAfterSystemProxyFailureAsync(host, output).ConfigureAwait(false);
-                return 1;
-            }
-        }
-
+        int exitCode = 0;
+        bool systemDnsActive = false;
+        bool systemProxyApplied = false;
         Task? schedulerTask = null;
         bool schedulerObserved = false;
-        if (ruleSetScheduler is not null)
-            schedulerTask = ruleSetScheduler.RunAsync(cancellationToken);
         try
         {
-            if (schedulerTask is null)
+            bool proceed = true;
+            if (systemDns is not null)
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                Task waitTask = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-                Task completed = await Task.WhenAny(waitTask, schedulerTask).ConfigureAwait(false);
-                if (ReferenceEquals(completed, schedulerTask))
+                SystemDnsStartResult dnsStart;
+                try
                 {
-                    schedulerObserved = true;
-                    await ObserveRuleSetSchedulerAsync(schedulerTask, error, cancellationToken).ConfigureAwait(false);
-                    if (!cancellationToken.IsCancellationRequested)
-                        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                    dnsStart = await systemDns.StartAsync(cancellationToken).ConfigureAwait(false);
                 }
-                else
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    await waitTask.ConfigureAwait(false);
+                    if (Path.Exists(systemDns.JournalFilePath))
+                    {
+                        error.WriteLine("error: cli.system_dns_apply_failed [$]: System DNS takeover was interrupted and an unfinished journal remains (outcome=unknown). The previous operating-system DNS values were not verified as restored; explicit system-dns-recover is required.");
+                        exitCode = 1;
+                    }
+                    dnsStart = new SystemDnsStartResult(null, null, null);
+                    proceed = false;
                 }
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        output.WriteLine("run: stopping");
-        if (schedulerTask is not null && !schedulerObserved)
-            await ObserveRuleSetSchedulerAsync(schedulerTask, error, cancellationToken).ConfigureAwait(false);
-        bool restoreSucceeded = true;
-        if (systemProxy is not null)
-        {
-            SystemProxyOperationResult? restoreResult = null;
-            try
-            {
-                restoreResult = await systemProxy.Manager.RestoreAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                restoreSucceeded = false;
-                error.WriteLine("error: cli.system_proxy_restore_failed [$]: System-proxy restore did not complete (outcome=unknown state=unknown). Previous operating-system proxy values were not verified as restored; an unfinished journal may require explicit system-proxy-recover.");
-            }
-            if (restoreResult is not null)
-            {
-                output.WriteLine($"system-proxy: restore {CliSystemProxy.FormatOutcome(restoreResult)}");
-                restoreSucceeded = restoreResult.Succeeded;
-                if (!restoreResult.Succeeded)
+                if (proceed)
                 {
-                    error.WriteLine($"error: cli.system_proxy_restore_failed [$]: The system-proxy restore did not succeed ({CliSystemProxy.FormatOutcome(restoreResult)}). Previous operating-system proxy values were not verified as restored; a retained journal requires explicit system-proxy-recover.");
+                    if (!dnsStart.Succeeded || dnsStart.Session is null)
+                    {
+                        exitCode = 1;
+                        string reason = dnsStart.Error
+                            ?? ("System DNS takeover was not applied (outcome=" + (dnsStart.Apply?.Outcome.ToString() ?? "unknown") + "). " + (dnsStart.Apply?.Message ?? ""));
+                        error.WriteLine($"error: cli.system_dns_apply_failed [$]: {reason} The listener is stopping.");
+                        if (Path.Exists(systemDns.JournalFilePath))
+                            error.WriteLine("error: cli.system_dns_recovery_required [$]: An unfinished system DNS journal remains; run system-dns-recover with the same --system-dns-state-dir and target options. The previous DNS values were not verified as restored.");
+                        proceed = false;
+                    }
+                    else
+                    {
+                        systemDnsActive = true;
+                        output.WriteLine($"system-dns: apply {CliSystemDns.FormatOutcome(dnsStart.Apply!)}");
+                    }
                 }
             }
-        }
-        await host.StopAsync().ConfigureAwait(false);
-        output.WriteLine("run: stopped");
-        return restoreSucceeded ? 0 : 1;
-    }
 
-    private static async Task StopHostAfterSystemProxyFailureAsync(ClientHostType host, TextWriter output)
-    {
-        output.WriteLine("run: stopping");
-        await host.StopAsync().ConfigureAwait(false);
-        output.WriteLine("run: stopped");
+            if (proceed && systemProxy is not null)
+            {
+                SystemProxyOperationResult? applyResult = null;
+                try
+                {
+                    applyResult = await systemProxy.Manager.ApplyAsync(systemProxy.Plan, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    if (Path.Exists(systemProxy.Manager.JournalFilePath))
+                    {
+                        error.WriteLine("error: cli.system_proxy_apply_failed [$]: System-proxy apply was interrupted and an unfinished journal remains (outcome=unknown state=unknown). The previous operating-system proxy values were not verified as restored; the listener is stopping and explicit system-proxy-recover is required.");
+                        exitCode = 1;
+                    }
+                    proceed = false;
+                }
+                catch (Exception)
+                {
+                    error.WriteLine("error: cli.system_proxy_apply_failed [$]: System-proxy apply did not complete (outcome=unknown state=unknown). An unfinished journal may remain; the listener is stopping and explicit system-proxy-recover may be required.");
+                    exitCode = 1;
+                    proceed = false;
+                }
+                if (proceed && applyResult is not null)
+                {
+                    output.WriteLine($"system-proxy: apply {CliSystemProxy.FormatOutcome(applyResult)}");
+                    if (!applyResult.Succeeded)
+                    {
+                        error.WriteLine($"error: cli.system_proxy_apply_failed [$]: The system-proxy apply did not succeed ({CliSystemProxy.FormatOutcome(applyResult)}). The listener is stopping; an unfinished journal may remain and explicit system-proxy-recover may be required.");
+                        exitCode = 1;
+                        proceed = false;
+                    }
+                    else
+                    {
+                        systemProxyApplied = true;
+                    }
+                }
+            }
+
+            if (proceed)
+            {
+                if (ruleSetScheduler is not null)
+                    schedulerTask = ruleSetScheduler.RunAsync(cancellationToken);
+                try
+                {
+                    if (schedulerTask is null)
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        Task waitTask = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                        Task completed = await Task.WhenAny(waitTask, schedulerTask).ConfigureAwait(false);
+                        if (ReferenceEquals(completed, schedulerTask))
+                        {
+                            schedulerObserved = true;
+                            await ObserveRuleSetSchedulerAsync(schedulerTask, error, cancellationToken).ConfigureAwait(false);
+                            if (!cancellationToken.IsCancellationRequested)
+                                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await waitTask.ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                }
+            }
+        }
+        finally
+        {
+            output.WriteLine("run: stopping");
+            if (schedulerTask is not null && !schedulerObserved)
+                await ObserveRuleSetSchedulerAsync(schedulerTask, error, cancellationToken).ConfigureAwait(false);
+            bool restoreSucceeded = true;
+            if (systemProxyApplied && systemProxy is not null)
+            {
+                SystemProxyOperationResult? restoreResult = null;
+                try
+                {
+                    restoreResult = await systemProxy.Manager.RestoreAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    restoreSucceeded = false;
+                    error.WriteLine("error: cli.system_proxy_restore_failed [$]: System-proxy restore did not complete (outcome=unknown state=unknown). Previous operating-system proxy values were not verified as restored; an unfinished journal may require explicit system-proxy-recover.");
+                }
+                if (restoreResult is not null)
+                {
+                    output.WriteLine($"system-proxy: restore {CliSystemProxy.FormatOutcome(restoreResult)}");
+                    restoreSucceeded = restoreResult.Succeeded;
+                    if (!restoreResult.Succeeded)
+                    {
+                        error.WriteLine($"error: cli.system_proxy_restore_failed [$]: The system-proxy restore did not succeed ({CliSystemProxy.FormatOutcome(restoreResult)}). Previous operating-system proxy values were not verified as restored; a retained journal requires explicit system-proxy-recover.");
+                    }
+                }
+            }
+            if (systemDns is not null && (systemDnsActive || Path.Exists(systemDns.JournalFilePath)))
+            {
+                SystemDnsOperationResult? dnsRestore = null;
+                try
+                {
+                    dnsRestore = await systemDns.StopAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    restoreSucceeded = false;
+                    error.WriteLine("error: cli.system_dns_restore_failed [$]: System-dns restore did not complete (outcome=unknown). The previous operating-system DNS values were not verified as restored; an unfinished journal may require explicit system-dns-recover.");
+                }
+                if (dnsRestore is not null)
+                {
+                    if (systemDnsActive || dnsRestore.Outcome != SystemDnsOutcome.AlreadyRestored)
+                        output.WriteLine($"system-dns: restore {CliSystemDns.FormatOutcome(dnsRestore)} {dnsRestore.Message}");
+                    if (!dnsRestore.Succeeded)
+                    {
+                        restoreSucceeded = false;
+                        error.WriteLine($"error: cli.system_dns_restore_failed [$]: The system-dns restore did not succeed ({CliSystemDns.FormatOutcome(dnsRestore)}). The previous operating-system DNS values were not verified as restored; a retained journal requires explicit system-dns-recover with the same state directory and target options.");
+                    }
+                }
+            }
+            await host.StopAsync().ConfigureAwait(false);
+            output.WriteLine("run: stopped");
+            if (!restoreSucceeded)
+                exitCode = 1;
+        }
+        return exitCode;
     }
 
     private static async Task ObserveRuleSetSchedulerAsync(
@@ -804,7 +927,8 @@ default or speed candidate.
         TextWriter output,
         TextWriter error,
         CancellationToken cancellationToken,
-        CliSystemProxyRuntime systemProxyRuntime,        CliRuleSetRuntime ruleSetRuntime)
+        CliSystemProxyRuntime systemProxyRuntime,        CliRuleSetRuntime ruleSetRuntime,
+        CliSystemDnsRuntime systemDnsRuntime)
     {
         CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "check-config");
         if (loaded is null)
@@ -887,6 +1011,22 @@ default or speed candidate.
         }
         using CliTrustRoots? dnsTrustRoots = dnsTrustRootResult.Roots;
 
+        CliSystemDnsPreparation systemDns = CliSystemDns.ValidateAndPrepare(
+            options, loaded, systemDnsRuntime, dnsTrustRoots?.Certificates, createSession: false);
+        if (systemDns.Diagnostics.Count != 0)
+        {
+            WriteDiagnostics(error, systemDns.Diagnostics);
+            error.WriteLine("check-config: rejected");
+            return 1;
+        }
+        if (systemDns.Manager is not null && l3Preparation.Plan is not null)
+        {
+            WriteDiagnostics(error, [new CliDiagnostic(CliSystemDns.ConflictCode, "$",
+                "System DNS takeover is mutually exclusive with the QUIC-L3 host path; no operating-system DNS setting was changed.")]);
+            error.WriteLine("check-config: rejected");
+            return 1;
+        }
+
         if (l3Preparation.Plan is { } l3Plan)
         {
             if (options.CheckSecrets)
@@ -957,6 +1097,8 @@ default or speed candidate.
                     WriteRuleSetActivation(output, ruleSetActivation);
                 if (systemProxy.Session is not null)
                     output.WriteLine($"system-proxy: configured consent={CliSystemProxy.ConsentName(systemProxy.Session.Consent)}");
+                if (systemDns.TargetDescription is not null)
+                    output.WriteLine($"system-dns: configured target={systemDns.TargetDescription} listeners=127.0.0.1:53,[::1]:53 udp,tcp upstream=direct");
                 if (loaded.HasCustomDns)
                     output.WriteLine("dns: custom in-process");
                 output.WriteLine("secrets: resolved");
@@ -971,6 +1113,8 @@ default or speed candidate.
                 WriteRuleSetActivation(output, ruleSetActivation);
             if (systemProxy.Session is not null)
                 output.WriteLine($"system-proxy: configured consent={CliSystemProxy.ConsentName(systemProxy.Session.Consent)}");
+            if (systemDns.TargetDescription is not null)
+                output.WriteLine($"system-dns: configured target={systemDns.TargetDescription} listeners=127.0.0.1:53,[::1]:53 udp,tcp upstream=direct");
             if (loaded.HasCustomDns)
                 output.WriteLine("dns: custom in-process");
             return 0;
@@ -1078,7 +1222,8 @@ default or speed candidate.
         CliSystemProxyRuntime systemProxyRuntime,
         CliRuleSetRuntime ruleSetRuntime,
         CliTunRuntime tunRuntime,
-        CliL3Runtime l3Runtime)
+        CliL3Runtime l3Runtime,
+        CliSystemDnsRuntime systemDnsRuntime)
     {
         bool tunOptIn = options.TunAdapter is not null;
         CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "run", allowTun: tunOptIn);
@@ -1173,6 +1318,22 @@ default or speed candidate.
         }
         using CliTrustRoots? dnsTrustRoots = dnsTrustRootResult.Roots;
 
+        CliSystemDnsPreparation systemDns = CliSystemDns.ValidateAndPrepare(
+            options, loaded, systemDnsRuntime, dnsTrustRoots?.Certificates, createSession: true);
+        if (systemDns.Diagnostics.Count != 0)
+        {
+            WriteDiagnostics(error, systemDns.Diagnostics);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+        if (systemDns.Session is not null && (l3Preparation.Plan is not null || tunPreparation.Plan is not null))
+        {
+            WriteDiagnostics(error, [new CliDiagnostic(CliSystemDns.ConflictCode, "$",
+                "System DNS takeover is mutually exclusive with the QUIC-L3 and TUN host paths; no operating-system DNS setting was changed.")]);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+
         if (l3Preparation.Plan is { } l3Plan)
         {
             if (trustRoots is null || trustRoots.Count == 0)
@@ -1230,7 +1391,8 @@ default or speed candidate.
             await using (host)
             {
                 return await ServeComposedHostAsync(
-                    host, ruleSetActivation, ruleSetRuntime, systemProxy.Session, output, error, cancellationToken).ConfigureAwait(false);
+                    host, ruleSetActivation, ruleSetRuntime, systemProxy.Session, output, error, cancellationToken,
+                    systemDns.Session).ConfigureAwait(false);
             }
         }
     }
@@ -1561,7 +1723,8 @@ default or speed candidate.
         CliSystemProxySession? systemProxy,
         TextWriter output,
         TextWriter error,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        SystemDnsSession? systemDns = null)
     {
         RuleSetFeedService? feedService = null;
         RuleSetFeedScheduler? scheduler = null;
@@ -1593,7 +1756,7 @@ default or speed candidate.
         try
         {
             return await ServeHostAsync(
-                host, output, error, systemProxy, cancellationToken, scheduler).ConfigureAwait(false);
+                host, output, error, systemProxy, cancellationToken, scheduler, systemDns).ConfigureAwait(false);
         }
         finally
         {
@@ -1626,6 +1789,52 @@ default or speed candidate.
         {
             string code = recover ? "cli.system_proxy_recover_failed" : "cli.system_proxy_restore_failed";
             error.WriteLine($"error: {code} [$]: The system-proxy {operation} did not succeed ({CliSystemProxy.FormatOutcome(result)}). Previous operating-system proxy values were not verified as restored; resolve the reported outcome before retrying and use system-proxy-recover if a journal remains.");
+            error.WriteLine($"{commandName}: failed");
+            return 1;
+        }
+        output.WriteLine($"{commandName}: completed");
+        return 0;
+    }
+
+    private static async Task<int> RunSystemDnsMaintenanceAsync(
+        CliOptions options,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken,
+        CliSystemDnsRuntime systemDnsRuntime)
+    {
+        bool recover = options.Command == CliCommandKind.SystemDnsRecover;
+        string operation = recover ? "recover" : "restore";
+        string commandName = recover ? "system-dns-recover" : "system-dns-restore";
+        (SystemDnsTransactionManager? manager, IReadOnlyList<CliDiagnostic> diagnostics) =
+            CliSystemDns.PrepareMaintenance(options, systemDnsRuntime);
+        if (manager is null || diagnostics.Count != 0)
+        {
+            WriteDiagnostics(error, diagnostics);
+            error.WriteLine($"{commandName}: rejected");
+            return 1;
+        }
+        SystemDnsOperationResult result;
+        try
+        {
+            result = recover
+                ? await manager.RecoverAsync(cancellationToken).ConfigureAwait(false)
+                : await manager.RestoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            result = new SystemDnsOperationResult(false, SystemDnsOutcome.Failed,
+                "The system DNS operation failed unexpectedly; the journal was retained.");
+        }
+        output.WriteLine($"system-dns: {operation} {CliSystemDns.FormatOutcome(result)} {result.Message}");
+        if (!result.Succeeded)
+        {
+            string code = recover ? "cli.system_dns_recover_failed" : "cli.system_dns_restore_failed";
+            error.WriteLine($"error: {code} [$]: The system DNS {operation} did not succeed (outcome={result.Outcome}). The previous DNS values were not verified as restored; resolve the reported outcome before retrying and use system-dns-recover with the same state directory and target options if a journal remains.");
             error.WriteLine($"{commandName}: failed");
             return 1;
         }
@@ -1856,6 +2065,12 @@ default or speed candidate.
             case "system-proxy-recover":
                 command = CliCommandKind.SystemProxyRecover;
                 break;
+            case "system-dns-restore":
+                command = CliCommandKind.SystemDnsRestore;
+                break;
+            case "system-dns-recover":
+                command = CliCommandKind.SystemDnsRecover;
+                break;
             case "rule-sets-bootstrap":
                 command = CliCommandKind.RuleSetsBootstrap;
                 break;
@@ -1863,6 +2078,7 @@ default or speed candidate.
                 return UsageError(error, "unknown command.");
         }
         bool maintenance = command is CliCommandKind.SystemProxyRestore or CliCommandKind.SystemProxyRecover;
+        bool systemDnsMaintenance = command is CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover;
         bool bootstrap = command == CliCommandKind.RuleSetsBootstrap;
         bool simulate = command == CliCommandKind.SimulatePolicy;
         bool networkTuning = command is CliCommandKind.NetworkTuningStatus or CliCommandKind.NetworkTuningApply or CliCommandKind.NetworkTuningRestore;
@@ -1899,6 +2115,10 @@ default or speed candidate.
         RateControlMode? streamCoreRateControl = null;
         double? streamCoreRateMbps = null;
         bool streamCoreUdpOffload = false;
+        bool systemDns = false;
+        string? systemDnsStateDirectory = null;
+        string? systemDnsInterface = null;
+        string? systemDnsService = null;
         for (int index = firstOptionIndex; index < args.Length; index++)
         {
             string argument = args[index];
@@ -1991,6 +2211,43 @@ default or speed candidate.
                     if (!TryReadOptionValue(args, index, out string? serviceValue))
                         return UsageError(error, "--system-proxy-service requires a non-empty networksetup service name.");
                     systemProxyService = serviceValue;
+                    index++;
+                    break;
+                case "--system-dns":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
+                        return UsageError(error, "unknown option.");
+                    if (systemDns)
+                        return UsageError(error, "--system-dns may be specified only once.");
+                    systemDns = true;
+                    break;
+                case "--system-dns-state-dir":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig or CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover))
+                        return UsageError(error, "unknown option.");
+                    if (systemDnsStateDirectory is not null)
+                        return UsageError(error, "--system-dns-state-dir may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? systemDnsStateValue))
+                        return UsageError(error, "--system-dns-state-dir requires a non-empty directory path.");
+                    systemDnsStateDirectory = systemDnsStateValue;
+                    index++;
+                    break;
+                case "--system-dns-interface":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig or CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover))
+                        return UsageError(error, "unknown option.");
+                    if (systemDnsInterface is not null)
+                        return UsageError(error, "--system-dns-interface may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? systemDnsInterfaceValue))
+                        return UsageError(error, "--system-dns-interface requires a non-empty interface name.");
+                    systemDnsInterface = systemDnsInterfaceValue;
+                    index++;
+                    break;
+                case "--system-dns-service":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig or CliCommandKind.SystemDnsRestore or CliCommandKind.SystemDnsRecover))
+                        return UsageError(error, "unknown option.");
+                    if (systemDnsService is not null)
+                        return UsageError(error, "--system-dns-service may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? systemDnsServiceValue))
+                        return UsageError(error, "--system-dns-service requires a non-empty networksetup service name.");
+                    systemDnsService = systemDnsServiceValue;
                     index++;
                     break;
                 case "--rule-set-store":
@@ -2115,7 +2372,8 @@ default or speed candidate.
         {
             if (configPath is not null || secretFileRoot is not null || checkSecrets || trustRootPath is not null ||
                 dnsTrustRootPath is not null || systemProxyConsent is not null || systemProxyAppData is not null ||
-                systemProxyService is not null || ruleSetStorePath is not null || bootstrapStorePath is not null || factsPath is not null)
+                systemProxyService is not null || ruleSetStorePath is not null || bootstrapStorePath is not null || factsPath is not null ||
+                systemDns || systemDnsStateDirectory is not null || systemDnsInterface is not null || systemDnsService is not null)
                 return UsageError(error, "unknown option for this command.");
             if (networkTuningMutation && !networkTuningConsent)
                 return UsageError(error, "network-tuning apply/restore requires --consent.");
@@ -2129,7 +2387,8 @@ default or speed candidate.
             if (configPath is not null || secretFileRoot is not null || checkSecrets || trustRootPath is not null ||
                 dnsTrustRootPath is not null ||
                 systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null ||
-                ruleSetStorePath is not null)
+                ruleSetStorePath is not null || systemDns || systemDnsStateDirectory is not null ||
+                systemDnsInterface is not null || systemDnsService is not null)
                 return UsageError(error, "unknown option for this command.");
             if (bootstrapStorePath is null)
                 return UsageError(error, "rule-sets-bootstrap requires --store <directory>.");
@@ -2139,12 +2398,20 @@ default or speed candidate.
             return null;
         }
         if (maintenance && (configPath is not null || secretFileRoot is not null || trustRootPath is not null ||
-            dnsTrustRootPath is not null || checkSecrets || ruleSetStorePath is not null))
+            dnsTrustRootPath is not null || checkSecrets || ruleSetStorePath is not null ||
+            systemDns || systemDnsStateDirectory is not null || systemDnsInterface is not null || systemDnsService is not null))
+            return UsageError(error, "unknown option for this command.");
+        if (systemDnsMaintenance && (configPath is not null || secretFileRoot is not null || checkSecrets ||
+            trustRootPath is not null || dnsTrustRootPath is not null || ruleSetStorePath is not null ||
+            systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null ||
+            systemDns || l3 || l3StateDirectory is not null || tunAdapter is not null || tunCreate ||
+            tunStateDirectory is not null || tunWintunDllPath is not null))
             return UsageError(error, "unknown option for this command.");
         if (simulate && (secretFileRoot is not null || trustRootPath is not null || dnsTrustRootPath is not null ||
-            systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null))
+            systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null ||
+            systemDns || systemDnsStateDirectory is not null || systemDnsInterface is not null || systemDnsService is not null))
             return UsageError(error, "unknown option for this command.");
-        if (!maintenance)
+        if (!maintenance && !systemDnsMaintenance)
         {
             if (configPath is null)
                 return UsageError(error, "--config <file> is required.");
@@ -2156,12 +2423,25 @@ default or speed candidate.
             if (systemProxyConsent is null || systemProxyAppData is null)
                 return UsageError(error, "system-proxy restore/recover requires --system-proxy-consent and --system-proxy-app-data.");
         }
-        else if ((systemProxyConsent is null) != (systemProxyAppData is null))
+        else if (!systemDnsMaintenance && ((systemProxyConsent is null) != (systemProxyAppData is null)))
         {
             return UsageError(error, "--system-proxy-consent and --system-proxy-app-data must be specified together.");
         }
         if (systemProxyService is not null && systemProxyConsent is null)
             return UsageError(error, "--system-proxy-service requires --system-proxy-consent macos and --system-proxy-app-data.");
+        if (systemDnsMaintenance && systemDnsStateDirectory is null)
+            return UsageError(error, "system-dns restore/recover requires --system-dns-state-dir <directory>.");
+        if (systemDns && systemDnsStateDirectory is null)
+            return UsageError(error, "--system-dns requires --system-dns-state-dir <directory>.");
+        if (systemDnsStateDirectory is not null && !systemDns && !systemDnsMaintenance)
+            return UsageError(error, "--system-dns-state-dir requires --system-dns.");
+        if (systemDnsInterface is not null && !systemDns && !systemDnsMaintenance)
+            return UsageError(error, "--system-dns-interface requires --system-dns.");
+        if (systemDnsService is not null && !systemDns && !systemDnsMaintenance)
+            return UsageError(error, "--system-dns-service requires --system-dns.");
+        if (systemDns && (l3 || l3StateDirectory is not null || tunAdapter is not null || tunCreate ||
+            tunStateDirectory is not null || tunWintunDllPath is not null))
+            return UsageError(error, "--system-dns cannot be combined with --l3 or --tun-* options.");
         if (tunAdapter is null && (tunCreate || tunStateDirectory is not null || tunWintunDllPath is not null))
             return UsageError(error, "--tun-create, --tun-state-dir and --tun-wintun-dll require --tun-adapter <name>.");
         if (tunAdapter is not null && tunStateDirectory is null)
@@ -2176,7 +2456,8 @@ default or speed candidate.
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
             null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath,
-            l3, l3StateDirectory, streamCoreRateControl, streamCoreRateMbps, streamCoreUdpOffload);
+            l3, l3StateDirectory, streamCoreRateControl, streamCoreRateMbps, streamCoreUdpOffload,
+            systemDns, systemDnsStateDirectory, systemDnsInterface, systemDnsService);
         return null;
     }
 

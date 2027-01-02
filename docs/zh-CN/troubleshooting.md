@@ -14,7 +14,7 @@ Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-
 Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files --secret-file-root /abs/path/secrets
 ```
 
-如果错误与凭据、加密 DNS、TUN 适配器或 L3 有关，请按 [CLI 参考](cli.md) 加上对应参数。`check-config` 不会绑定监听器或测试连通性。
+如果错误与凭据、加密 DNS、TUN 适配器或 L3 有关，请按 [CLI 参考](cli.md) 加上对应参数。`check-config` 不会绑定监听器或测试连通性；带 `--system-dns` 时只校验接管策略与状态目录。
 
 ## 配置与绝对路径
 
@@ -45,15 +45,23 @@ Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-
 - **`dns.mode: system` 下域名失败：** CLI 中域名目标需要 `dns.mode: custom`。使用 `system` 模式时请用 IP 字面量。见[客户端配置](client.md)。
 - **加密 DNS 报 `bootstrap_required`：** 基于主机名的 DoH/DoT 没有 bootstrap 地址字段。请在 `doh` URL 或 `dot.host` 中使用 IP 字面量，并传入确实信任 DNS 端点证书的单独 `--dns-trust-root`。
 - **`cli.dns_fakeip_unsupported`：** Fake-IP 仅存在于 schema，CLI 会拒绝。
+- **系统 DNS 策略被拒绝（`system_dns.custom_dns_required`、`system_dns.fakeip_unsupported`、`system_dns.encrypted_or_loopback_upstream_required`、`system_dns.trust_root_required`）：** 接管要求 `dns.mode: custom`、不使用 Fake-IP，并使用 IP 字面量端点且配合 `--dns-trust-root` 的 DoH/DoT，或仅指向回环 IP 地址的 UDP/TCP。不接受主机名端点与远程明文解析器。macOS 上通过 `--system-dns-service` 传入确切的 `networksetup` 服务名；Linux 拒绝 Windows/macOS 目标参数。`--system-dns` 不能与 `--l3` 或 `--tun-*` 组合（`cli.system_dns_conflict`）。
+- **`cli.system_dns_state_dir_required` / `cli.system_dns_state_dir_invalid` / `cli.system_dns_backend_unavailable`：** 传入已存在的绝对、非重解析 `--system-dns-state-dir`；已存在的 `journal.json` 与 `writer.lock` 必须是普通文件。平台工具或目标参数不可用时，接管会被拒绝且不修改系统 DNS。桌面端的状态目录默认位于应用程序数据目录，并在接管启动时创建。
+- **接管启动时 53 端口绑定失败或访问被拒绝：** `127.0.0.1:53` 与 `[::1]:53` 都必须成功绑定 UDP 与 TCP。停止或重新配置占用 53 端口的其他本地 DNS 服务器，启用 IPv6 回环，并以管理员/root 权限运行。绑定失败时不会修改系统 DNS；应用失败会尝试回滚，若无法验证回滚结果则保留日志并需要显式恢复。
+- **`cli.system_dns_recovery_required` 或桌面端 `desktop_runtime.system_dns_recovery_required`：** 状态目录中存在未解决的接管日志，没有覆盖任何内容。用与启动时相同的目标参数（Windows 为 `--system-dns-interface`，macOS 为 `--system-dns-service`）和足够权限运行 `lingran system-dns-restore --system-dns-state-dir <dir>` 或 `lingran system-dns-recover --system-dns-state-dir <dir>`。退出码 `0` 且 `outcome=Restored` 或 `outcome=Recovered` 表示日志已清除。
+- **恢复失败（`cli.system_dns_restore_failed`、`cli.system_dns_recover_failed` 或桌面清理失败）：** 日志会保留以便重试恢复。查看报告的目标，运行上面的恢复命令；成功前不要重新连接或复用该状态目录。没有崩溃自动恢复或看门狗。
+- **代理可用但 DNS 查询失败：** 系统 DNS 接管把查询直接转发到配置的上游，不经过代理隧道。如果直连这些上游被阻断或其 TLS 信任不正确，解析会失败，而不会回退到其他解析器。检查直连出口、`--dns-trust-root` 信任包与 IP 字面量端点，并在关闭功能前恢复或还原 DNS。
 - **UDP ASSOCIATE 不可用：** 当前没有任何配置承载 UDP 出口。只有直连出口声明 UDP 时才接受 SOCKS5 UDP ASSOCIATE，因此 `streamCoreV1`、T1 与 `http3Exit` 都会失败关闭；请使用 TCP CONNECT。
 - **UDP 主路径失败：** 默认 `streamCoreV1` 要求 UDP 就绪且端口可达。如果 UDP 不可用或失联，在启用回退（默认）时新流会切到同端口 T1；已有流不迁移，失败的 Open 不重放。禁用回退时，请修复 UDP 防火墙/端口。
 - **未知或不支持的 profile 被拒绝：** 使用 `streamCoreV1`、`tlsTcpV1` 或 `http3Exit`，并移除不属于所选配置的字段。见[协议与模式](protocols.md)。
 
-## TUN、系统代理与调优
+## TUN、系统代理、系统 DNS 与调优
 
 - **`tun` 报 `client_host.unsupported_capability`：** Windows TUN 需要 Windows、显式 `run --tun-adapter <name> --tun-state-dir <abs-dir>`、有效的 Wintun 0.14.1 DLL 与提升权限。TUN 拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。见 [Windows TUN](windows-tun.md)。
 - **TUN 状态或适配器错误：** 使用绝对路径、非重解析点的 `--tun-state-dir`，确保命名适配器存在或配合官方 DLL 传入 `--tun-create`，不要让两个客户端共用同一状态目录。见 [Windows TUN](windows-tun.md) 与[客户端配置](client.md)。
 - **系统代理参数被拒绝：** `--system-proxy-consent` 与 `--system-proxy-app-data` 只在 `systemProxy.enabled` 为 true 或 restore/recover 时有效。macOS 还需要 `--system-proxy-service`。中断的事务可能阻止新启动，直到用相同同意参数运行 `lingran system-proxy-recover`。见 [CLI 参考](cli.md)。
+- **Windows 或 macOS 系统 DNS 目标错误：** Windows 上使用确切的网卡名称（不传 `--system-dns-interface` 时选择活动的 IPv4 默认路由网卡；没有 IPv4 默认路由的网卡不会被选中）。macOS 上服务名必须存在、已启用且与 `networksetup -listallnetworkservices` 一致；首尾空白、控制字符与开头的 `-` 会被拒绝。恢复或还原时目标参数必须与创建日志时一致。
+- **Linux 的 `/etc/resolv.conf` 是符号链接或由其他 DNS 守护进程管理：** Lingran 会保存并恢复原普通文件、符号链接或文件不存在状态。其他解析器管理器可能在接管期间改写 `resolv.conf`；不要同时管理同一主机的解析器。若恢复失败，请保留日志并使用 `system-dns-recover`。
 - **`network-tuning` 失败：** 仅支持 Linux；`apply` 与 `restore` 需要有效 root 权限和 `--consent`。它只修改 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 上限（最高 32 MiB），绝不触碰 `net.core.*`。若主机被外部修改，状态可能报 `applied_inactive`；重新 apply 或 restore。见 [CLI 参考](cli.md)。
 - **UDP 高吞吐受限：** 在 Linux 上自行设置 `net.core.rmem_max >= 32 MiB`。Lingran 从不写 `net.core.*`；`network-tuning` 只管理 TCP 内存设置。
 

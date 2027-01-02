@@ -44,7 +44,7 @@ Omitting `quicStream` selects `streamCoreV1` with `tcpFallback` defaulting to `t
 | `nodes` | Yes | 1–256 remote exit nodes. |
 | `pools` | Yes | 1–64 pools of existing node IDs. |
 | `policy` | Yes | Default pool and ordered routing rules. |
-| `dns` | No | Explicit in-process DNS settings. Default mode is `system`. |
+| `dns` | No | Explicit DNS settings. Default mode is `system`; system-wide takeover requires explicit opt-in flags or the desktop toggle. |
 | `tun` | No | Windows TUN capture settings. Requires explicit `run` flags; see [Windows TUN](windows-tun.md). |
 | `systemProxy` | No | Explicit OS proxy integration switch. See the [CLI reference](cli.md). |
 | `lanShare` | No | Present in the schema only. Enabling it is rejected and it is not supported. |
@@ -145,7 +145,7 @@ The embedded catalog is release `v20261227` with 16 sets: `airlane-cn`, `airlane
 
 ## DNS
 
-`dns.mode` is `system` (default) or `custom`. Domain targets require custom DNS in the CLI; with `system` mode, use IP literals. The client never falls back to the OS resolver for an explicit custom DNS setup, and every resolved A/AAAA address is re-evaluated by policy. Resolution is in-process; no DNS listener is started.
+`dns.mode` is `system` (default) or `custom`. Domain targets require custom DNS in the CLI; with `system` mode, use IP literals. The client never falls back to the OS resolver for an explicit custom DNS setup, and every resolved A/AAAA address is re-evaluated by policy. Resolution for proxy policy is in-process; plain `run` starts no DNS listener. A loopback forwarding listener starts only when `--system-dns` or the desktop System DNS toggle is enabled, as described under [System DNS takeover](#system-dns-takeover).
 
 `custom` mode requires 1–16 `pools`, a `defaultPool`, and 1–8 `upstreams` per pool:
 
@@ -222,6 +222,20 @@ The schema accepts a `tun` section, but plain `run` and `check-config` reject it
 
 Setting `systemProxy.enabled: true` requires per-run consent flags: `--system-proxy-consent <windows|linux-gnome|macos>` and `--system-proxy-app-data <existing-absolute-directory>`, plus `--system-proxy-service <name>` on macOS. Supplying the flags while `systemProxy.enabled` is false is rejected. Normal exit restores the previous settings; `system-proxy-restore` and `system-proxy-recover` are explicit maintenance commands. See the [CLI reference](cli.md).
 
+## System DNS takeover
+
+System DNS takeover is off by default. Enable it per run with `--system-dns --system-dns-state-dir <existing-absolute-directory>` on `run`, or switch on **System DNS** in desktop settings; `check-config` only validates and reports the target. It requires `dns.mode: custom` and accepts only encrypted `doh`/`dot` upstreams with IP-literal endpoints protected by `--dns-trust-root`, or `udp`/`tcp` upstreams on loopback addresses. System and Fake-IP modes, hostname endpoints and remote plaintext resolvers are rejected. `--l3` and `--tun-*` cannot be combined with `--system-dns`.
+
+The client binds both `127.0.0.1:53` and `[::1]:53` for UDP and TCP, then points the system resolver at those loopback addresses. Both listeners must bind successfully before any OS resolver setting is changed. Queries are forwarded to the configured upstreams over direct connections; **DNS queries do not travel through the proxy tunnel**, and the DNS upstream sees the query. The listener is loopback-only and is not a LAN DNS server.
+
+Platform targets and restoration:
+
+- **Windows:** selects the active IPv4 default-route adapter, or the adapter named by `--system-dns-interface <name>`. It captures the IPv4 and IPv6 static or DHCP resolver lists through the registry and applies/restores them with `netsh`; elevation is required.
+- **Linux:** atomically replaces `/etc/resolv.conf`, preserving a regular file, symbolic link or missing file in the journal, and restores the exact original form. Effective root permission is required.
+- **macOS:** requires `--system-dns-service <networksetup-service-name>` (desktop: the service field). It reads, sets and restores the IPv4/IPv6 DNS servers of that one network service with `networksetup`; confirmation dialogs or elevation may be required.
+
+Before changing the OS, the client writes an integrity-checked journal under the state directory and refuses to overwrite an unresolved journal (`cli.system_dns_recovery_required`). If applying a step fails or is cancelled, completed changes are rolled back; if rollback cannot be verified, the journal is kept and the failure is reported. Normal exit, connection failure, cancellation and desktop disconnect restore the original resolver settings; the listener stops even if restoration fails, in which case the process or cleanup reports an error and the journal is kept. After a crash, a later start refuses to proceed until you recover explicitly with `lingran system-dns-recover` (or `system-dns-restore`) using the same state directory and target options (`--system-dns-interface` or `--system-dns-service`); there is no automatic crash recovery or watchdog. In the desktop client, a policy, permission or journal failure is reported as a warning while the proxy connection continues and system DNS is left unchanged or restored; if restore fails on disconnect, cleanup fails and the journal remains for explicit recovery. Administrator rights are needed only when system DNS is enabled.
+
 ## Simulating policy offline
 
 `simulate-policy` uses strict flow facts, version 1, 1–256 flows, at most 262,144 bytes. A flow may contain `domain`, `destinationAddress`, `sourceAddress`, `destinationPort`, `sourcePort` and `transport` (`tcp` or `udp`); no other fields are accepted.
@@ -242,7 +256,7 @@ The report lists decisions, selector results and rule explanations. It assumes s
 
 - LAN sharing: `lanShare.enabled` is rejected.
 - Fake-IP on the CLI: the schema field exists but is rejected.
-- A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; TUN, L3 and system-proxy modes are explicit opt-ins.
+- A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; system DNS takeover, TUN, L3 and system-proxy modes are explicit opt-ins. System DNS takeover changes resolver settings but does not tunnel DNS queries.
 - Relay hops are not implemented. Mobile clients are configured from app-private files; see [Android client](android-client.md) and [iOS client](ios-client.md).
 - Windows/macOS full-tunnel L3 and Windows client-to-Windows L3 have platform limitations; see [QUIC-L3/1 host](l3-host.md).
 

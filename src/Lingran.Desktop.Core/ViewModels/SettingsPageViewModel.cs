@@ -46,6 +46,10 @@ public sealed class SettingsPageViewModel : PageViewModel
     private string _dnsTrustRootPath = string.Empty;
     private string _secretFileRoot = string.Empty;
     private string _ruleSetStorePath = string.Empty;
+    private bool _systemDnsEnabled;
+    private string _systemDnsStateDirectory = string.Empty;
+    private string _systemDnsInterface = string.Empty;
+    private string _systemDnsService = string.Empty;
     private string _invalidOptionsKey = string.Empty;
     private CarrierDocumentState? _carrierState;
     private CarrierDocumentError _carrierError = CarrierDocumentError.Empty;
@@ -823,6 +827,69 @@ public sealed class SettingsPageViewModel : PageViewModel
         set => SetOptionPath(ref _ruleSetStorePath, value, nameof(RuleSetStorePath));
     }
 
+    /// <summary>Label for the optional system DNS takeover switch.</summary>
+    public string SystemDnsLabel => Text["settings.options.systemDns.label"];
+
+    /// <summary>Help text explaining that system DNS takeover is off by default and changes OS DNS settings.</summary>
+    public string SystemDnsHelp => Text["settings.options.systemDns.help"];
+
+    /// <summary>On-state text for the system DNS switch.</summary>
+    public string SystemDnsOnText => Text["common.enabled"];
+
+    /// <summary>Off-state text for the system DNS switch.</summary>
+    public string SystemDnsOffText => Text["common.disabled"];
+
+    /// <summary>Whether to request system DNS takeover when the next connection starts. Off by default.</summary>
+    public bool SystemDnsEnabled
+    {
+        get => _systemDnsEnabled;
+        set
+        {
+            if (!SetProperty(ref _systemDnsEnabled, value)) return;
+            OnAllPropertiesChanged();
+            LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    /// <summary>Label for the system DNS state directory.</summary>
+    public string SystemDnsStateDirectoryLabel => Text["settings.options.systemDns.stateDir.label"];
+
+    /// <summary>Help text for the system DNS state directory.</summary>
+    public string SystemDnsStateDirectoryHelp => Text["settings.options.systemDns.stateDir.help"];
+
+    /// <summary>Optional directory for the system DNS lock and recovery journal; blank uses the application-data default.</summary>
+    public string SystemDnsStateDirectory
+    {
+        get => _systemDnsStateDirectory;
+        set => SetOptionPath(ref _systemDnsStateDirectory, value, nameof(SystemDnsStateDirectory));
+    }
+
+    /// <summary>Label for the optional Windows network-interface name.</summary>
+    public string SystemDnsInterfaceLabel => Text["settings.options.systemDns.interface.label"];
+
+    /// <summary>Help text for the Windows network-interface name.</summary>
+    public string SystemDnsInterfaceHelp => Text["settings.options.systemDns.interface.help"];
+
+    /// <summary>Optional Windows interface name; blank selects the active default-route interface.</summary>
+    public string SystemDnsInterface
+    {
+        get => _systemDnsInterface;
+        set => SetOptionText(ref _systemDnsInterface, value, nameof(SystemDnsInterface));
+    }
+
+    /// <summary>Label for the required macOS network-service name.</summary>
+    public string SystemDnsServiceLabel => Text["settings.options.systemDns.service.label"];
+
+    /// <summary>Help text for the macOS network-service name.</summary>
+    public string SystemDnsServiceHelp => Text["settings.options.systemDns.service.help"];
+
+    /// <summary>macOS enabled network-service name; required for system DNS takeover on macOS.</summary>
+    public string SystemDnsService
+    {
+        get => _systemDnsService;
+        set => SetOptionText(ref _systemDnsService, value, nameof(SystemDnsService));
+    }
+
     /// <summary>Whether one or more runtime option paths are not absolute.</summary>
     public bool HasOptionsError => _invalidOptionsKey.Length > 0;
 
@@ -1132,13 +1199,16 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     private void SetOptionPath(ref string field, string? value, string propertyName)
     {
-        if (!SetProperty(ref field, value ?? string.Empty, propertyName))
-        {
-            return;
-        }
-
+        if (!SetProperty(ref field, value ?? string.Empty, propertyName)) return;
         string invalid = FindInvalidOptionsKey();
         _invalidOptionsKey = invalid;
+        OnAllPropertiesChanged();
+        LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
+    }
+
+    private void SetOptionText(ref string field, string? value, string propertyName)
+    {
+        if (!SetProperty(ref field, value ?? string.Empty, propertyName)) return;
         OnAllPropertiesChanged();
         LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
     }
@@ -1149,6 +1219,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         if (invalid.Length == 0) invalid = InvalidOptionKey("dnsTrustRoot", _dnsTrustRootPath);
         if (invalid.Length == 0) invalid = InvalidOptionKey("secretFileRoot", _secretFileRoot);
         if (invalid.Length == 0) invalid = InvalidOptionKey("ruleSetStore", _ruleSetStorePath);
+        if (invalid.Length == 0) invalid = InvalidOptionKey("systemDnsStateDir", _systemDnsStateDirectory);
         return invalid;
     }
 
@@ -1178,6 +1249,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         "dnsTrustRoot" => "settings.options.dnsTrustRoot.label",
         "secretFileRoot" => "settings.options.secretFileRoot.label",
         "ruleSetStore" => "settings.options.ruleSetStore.label",
+        "systemDnsStateDir" => "settings.options.systemDns.stateDir.label",
         _ => "settings.options.title",
     };
 
@@ -1187,6 +1259,10 @@ public sealed class SettingsPageViewModel : PageViewModel
         DnsTrustRootPath = NullIfBlank(_dnsTrustRootPath),
         SecretFileRoot = NullIfBlank(_secretFileRoot),
         RuleSetStorePath = NullIfBlank(_ruleSetStorePath),
+        EnableSystemDns = _systemDnsEnabled,
+        SystemDnsStateDirectory = NullIfBlank(_systemDnsStateDirectory),
+        SystemDnsInterface = NullIfBlank(_systemDnsInterface),
+        SystemDnsService = NullIfBlank(_systemDnsService),
     };
 
     private string CurrentOptionsKey() => string.Join(
@@ -1194,7 +1270,11 @@ public sealed class SettingsPageViewModel : PageViewModel
         _trustRootPath.Trim(),
         _dnsTrustRootPath.Trim(),
         _secretFileRoot.Trim(),
-        _ruleSetStorePath.Trim());
+        _ruleSetStorePath.Trim(),
+        _systemDnsEnabled ? "1" : "0",
+        _systemDnsStateDirectory.Trim(),
+        _systemDnsInterface.Trim(),
+        _systemDnsService.Trim());
 
     private static string? NullIfBlank(string value)
     {
