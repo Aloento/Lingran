@@ -74,6 +74,12 @@ public sealed class FastTcpRawExitOptions
 /// </summary>
 public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostFastTcpCarrier
 {
+    private static readonly bool RawDiag = string.Equals(Environment.GetEnvironmentVariable("LINGRAN_FASTTCP_RAW_DIAG"), "1", StringComparison.Ordinal);
+    private static void Diag(string message)
+    {
+        if (RawDiag) Console.Error.WriteLine("raw-fasttcp-diag[" + Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "]: " + message);
+    }
+
     private readonly string _nodeId;
     private readonly FastTcpRawExitOptions _options;
     private readonly CancellationTokenSource _lifetimeCts = new();
@@ -279,12 +285,14 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
                 }
             }
         }
-        catch (EntryFlowDispatchException)
+        catch (EntryFlowDispatchException dispatch)
         {
+            Diag("open-flow dispatch-failure target=" + request.DestinationAddress + ":" + request.DestinationPort + " failure=" + dispatch.Failure + " message=" + dispatch.Message + " inner=" + (dispatch.InnerException?.GetType().Name + ": " + dispatch.InnerException?.Message));
             throw;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            Diag("open-flow caller-canceled target=" + request.DestinationAddress + ":" + request.DestinationPort + " lastFailure=" + (lastFailure?.GetType().Name + ": " + lastFailure?.Message));
             throw;
         }
         catch (OperationCanceledException) when (_lifetimeToken.IsCancellationRequested)
@@ -316,19 +324,29 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
+            Diag("mux-flow ensure-session attempt=" + attempt);
             TunnelClientSession session = await EnsureSharedSessionAsync(flowToken).ConfigureAwait(false);
             TunnelFlow flow;
             try
             {
+                Diag("mux-flow open-request attempt=" + attempt);
                 flow = await session.OpenFlowAsync(open, flowToken).ConfigureAwait(false);
+                Diag("mux-flow opened attempt=" + attempt);
             }
             catch (TunnelOpenRejectedException rejected)
             {
+                Diag("mux-flow rejected status=" + rejected.Status + " message=" + rejected.Message);
                 // A TcpExit status is scoped to this flow; keep the shared session and its other flows alive.
                 throw StreamCoreExitErrors.Map(rejected.Status);
             }
+            catch (OperationCanceledException exception) when (flowToken.IsCancellationRequested)
+            {
+                Diag("mux-flow open canceled attempt=" + attempt + " error=" + exception.GetType().Name + ": " + exception.Message);
+                throw;
+            }
             catch (Exception exception) when (attempt == 0 && IsRecoverableSharedSessionFailure(exception, cancellationToken))
             {
+                Diag("mux-flow retryable-failure attempt=" + attempt + " error=" + exception.GetType().Name + ": " + exception.Message);
                 // A definitively failed shared session is replaced at most once for this new flow.
                 await InvalidateSharedSessionAsync(session).ConfigureAwait(false);
                 continue;
@@ -382,6 +400,25 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
 
     private async ValueTask<TunnelClientSession> CreateSharedSessionAsync(CancellationToken flowToken)
     {
+        string diagStage = "select-bootstrap";
+        try
+        {
+        return await CreateSharedSessionCoreAsync(flowToken, stage => diagStage = stage).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Diag("shared-session failed at=" + diagStage + " error=" + exception.GetType().Name + ": " + exception.Message + " inner=" + (exception.InnerException?.GetType().Name + ": " + exception.InnerException?.Message));
+            throw;
+        }
+        catch (OperationCanceledException exception)
+        {
+            Diag("shared-session canceled at=" + diagStage + " error=" + exception.GetType().Name + ": " + exception.Message);
+            throw;
+        }
+    }
+
+    private async ValueTask<TunnelClientSession> CreateSharedSessionCoreAsync(CancellationToken flowToken, Action<string> stage)
+    {
         FakeTcpAppearanceClientOptions appearance = _appearance!;
         string? bearer = _options.BearerToken;
         string? bootstrapToken = null;
@@ -429,9 +466,13 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
         StreamCoreTlsSession? session = null;
         try
         {
+            stage("carrier-connect");
+            Diag("shared-session carrier-connect start endpoint=" + appearance.ServerEndPoint + " bootstrapToken=" + overrideBootstrapToken + " tlsTimeout=" + _options.HandshakeTimeout + " admissionTimeout=" + _options.AdmissionTimeout);
             transport = overrideBootstrapToken
                 ? await _carrier!.ConnectWithBootstrapTokenAsync(0, bootstrapToken, flowToken).ConfigureAwait(false)
                 : await _carrier!.ConnectAsync(0, flowToken).ConfigureAwait(false);
+            stage("tls-admission");
+            Diag("shared-session carrier-connected tls-start");
             var tlsOptions = new StreamCoreTlsClientOptions
             {
                 TargetHost = _options.ServerName,
@@ -445,10 +486,13 @@ public sealed class FastTcpRawExitSession : IClientHostDirectTcpExit, IClientHos
             };
             session = await StreamCoreTlsSecurity.CreateClientAsync(transport, tlsOptions, flowToken).ConfigureAwait(false);
             transport = null;
+            stage("mux-create");
+            Diag("shared-session tls-admitted mux-create");
             TunnelClientSession muxSession = TunnelClientSession.CreateAdmitted(
                 session, TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile());
             session = null;
             Volatile.Write(ref _connectedRemoteEndPoint, appearance.ServerEndPoint);
+            Diag("shared-session ready endpoint=" + appearance.ServerEndPoint);
             return muxSession;
         }
         finally

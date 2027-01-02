@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net.Security;
 using Lingran.Auth;
 using Lingran.Config;
+using Lingran.Exit;
 using Lingran.FastTcp.Appearance;
 using Lingran.FastTcp.Raw;
 using Lingran.StreamCore;
@@ -18,6 +19,12 @@ namespace Lingran.ServerHost;
 /// </summary>
 internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
 {
+    private static readonly bool RawDiag = string.Equals(Environment.GetEnvironmentVariable("LINGRAN_FASTTCP_RAW_DIAG"), "1", StringComparison.Ordinal);
+    private static void Diag(string message)
+    {
+        if (RawDiag) Console.Error.WriteLine("raw-fasttcp-diag[" + Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "]: " + message);
+    }
+
     private readonly FastTcpRawListener _listener;
     private readonly StreamCoreServerHost.SessionProcessor _processor;
     private readonly StreamCoreServerSettings _settings;
@@ -55,7 +62,7 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
             _muxServer = new TunnelSessionServer(new TunnelEstablishedServerOptions
             {
                 Authorizer = settings.Authorizer,
-                Connector = settings.Connector,
+                Connector = RawDiag ? new DiagConnector(settings.Connector) : settings.Connector,
                 MuxOptions = TunnelFlowMuxOptions.CreateAdaptiveFlowWindowProfile(settings.MaxConcurrentFlowsPerConnection),
                 MaxConcurrentSessions = maxConcurrentSessions,
                 MaxConcurrentFlows = settings.MaxConcurrentFlows,
@@ -90,6 +97,7 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
                     continue;
                 }
                 Interlocked.Increment(ref _acceptedSessions);
+                Diag("accept-loop session accepted active=" + Volatile.Read(ref _activeSessions) + " accepted=" + Interlocked.Read(ref _acceptedSessions) + " rejected=" + Interlocked.Read(ref _rejectedSessions));
                 Task sessionTask = Task.Run(() => HandleSessionAsync(accepted), CancellationToken.None);
                 _sessions.TryAdd(sessionTask, 0);
                 _ = sessionTask.ContinueWith(completed =>
@@ -105,6 +113,7 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
         catch (Exception exception)
         {
             Volatile.Write(ref _lastAcceptError, exception);
+            Diag("accept-loop failed error=" + exception.GetType().Name + ": " + exception.Message + " inner=" + (exception.InnerException?.GetType().Name + ": " + exception.InnerException?.Message));
         }
     }
 
@@ -112,9 +121,12 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
     {
         CancellationToken token = _stopCts.Token;
         StreamCoreTlsSession? tlsSession = null;
+        string diagStage = "certificate";
         try
         {
+            Diag("session handler start");
             StreamCoreServerCertificate certificate = await _certificateSource.GetCurrentAsync(token).ConfigureAwait(false);
+            diagStage = "tls-admission";
             StreamCoreTlsServerOptions tlsOptions = new()
             {
                 ServerCertificate = certificate.Certificate,
@@ -127,17 +139,21 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
                 AdmissionTimeout = _settings.AdmissionTimeout,
                 ProtocolConfig = _protocolConfig,
             };
+            Diag("session tls-admission start tlsBackend=" + _settings.TlsBackend + " handshakeTimeout=" + _settings.HandshakeTimeout + " admissionTimeout=" + _settings.AdmissionTimeout);
             tlsSession = await StreamCoreTlsSecurity.CreateServerAsync(
                 accepted.Transport, accepted.Context, tlsOptions, token).ConfigureAwait(false);
+            Diag("session tls-admission ok mux=" + (_muxServer is not null));
             if (_muxServer is not null)
             {
                 // The admitted tunnel server owns the TLS session from here on (on both success and refusal).
                 TunnelSessionServer muxServer = _muxServer;
                 StreamCoreTlsSession admitted = tlsSession;
                 tlsSession = null;
-                _ = muxServer.TryStartAdmittedSession(admitted);
+                bool started = muxServer.TryStartAdmittedSession(admitted);
+                Diag("session mux handoff started=" + started);
                 return;
             }
+            diagStage = "processor-serve";
             await _processor.ServeSessionAsync(new StreamCoreTlsHostSession(tlsSession), token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -146,12 +162,32 @@ internal sealed class FastTcpRawServerRuntime : IAsyncDisposable
         catch (Exception exception)
         {
             Volatile.Write(ref _lastSessionError, exception);
+            Diag("session failed at=" + diagStage + " error=" + exception.GetType().Name + ": " + exception.Message + " inner=" + (exception.InnerException?.GetType().Name + ": " + exception.InnerException?.Message));
         }
         finally
         {
             if (tlsSession is not null)
             {
                 try { await tlsSession.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
+    }
+
+    private sealed class DiagConnector(ITcpExitConnector inner) : ITcpExitConnector
+    {
+        public async ValueTask<ITcpExitConnection> ConnectAsync(TcpExitRequest request, CancellationToken cancellationToken = default)
+        {
+            Diag("server target-connect start " + request.DestinationAddress + ":" + request.DestinationPort);
+            try
+            {
+                ITcpExitConnection connection = await inner.ConnectAsync(request, cancellationToken).ConfigureAwait(false);
+                Diag("server target-connect ok " + request.DestinationAddress + ":" + request.DestinationPort);
+                return connection;
+            }
+            catch (Exception exception)
+            {
+                Diag("server target-connect failed " + request.DestinationAddress + ":" + request.DestinationPort + " error=" + exception.GetType().Name + ": " + exception.Message);
+                throw;
             }
         }
     }

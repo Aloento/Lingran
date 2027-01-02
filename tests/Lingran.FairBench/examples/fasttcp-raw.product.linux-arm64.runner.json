@@ -42,7 +42,8 @@
     ],
     "env": {
       "LINGRAN_FB_BOOTSTRAP_KEY": "TGluZ3JhbkJvb3RGYWlyQmVuY2hLZXkyMDI3MDEwMjA=",
-      "LINGRAN_FB_RAW_KEY": "TGluZ3JhblJhd0ZhaXJCZW5jaEtleTIwMjcwMTAyMDE="
+      "LINGRAN_FB_RAW_KEY": "TGluZ3JhblJhd0ZhaXJCZW5jaEtleTIwMjcwMTAyMDE=",
+      "LINGRAN_FASTTCP_RAW_DIAG": "1"
     },
     "readyLogs": [
       "serve: listening",
@@ -69,7 +70,8 @@
     "env": {
       "SSL_CERT_FILE": "{runDir}/fixtures/root.pem",
       "LINGRAN_FAIR_EDGE_TOKEN": "{credential}",
-      "LINGRAN_FB_RAW_KEY": "TGluZ3JhblJhd0ZhaXJCZW5jaEtleTIwMjcwMTAyMDE="
+      "LINGRAN_FB_RAW_KEY": "TGluZ3JhblJhd0ZhaXJCZW5jaEtleTIwMjcwMTAyMDE=",
+      "LINGRAN_FASTTCP_RAW_DIAG": "1"
     },
     "readyLogs": [
       "run: listening on 127.0.0.1:",
