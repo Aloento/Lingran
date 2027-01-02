@@ -125,14 +125,11 @@ public sealed class FastTcpRawServerHostTests
         FakeTcpBootstrapTokenIssueResult ticket = bootstrapAuthority.Issue(IPAddress.Parse("127.0.0.2"), rawPort);
         Assert.Equal(FakeTcpBootstrapTokenIssueStatus.Issued, ticket.Status);
         (InMemoryFastTcpPacketNetwork network, InMemoryFastTcpPacketDevice clientDevice, InMemoryFastTcpPacketDevice serverDevice) = await CreateDevices();
+        // Deliberately omit FastTcpBootstrap: the raw listener must auto-mount its bootstrap authority on the
+        // real Cover front door using the configured quicStream bearer credential store.
         var options = new ServerHostOptions
         {
             AllowExternalCertificateFiles = true,
-            FastTcpBootstrap = new ServerHostFastTcpBootstrapOptions
-            {
-                Authority = bootstrapAuthority,
-                TargetPort = rawPort,
-            },
             FastTcpRaw = new ServerHostFastTcpRawOptions
             {
                 Device = new FastTcpRawDeviceOptions { PacketDeviceFactory = () => serverDevice },
@@ -143,6 +140,11 @@ public sealed class FastTcpRawServerHostTests
         await using StreamCoreServerHost host = await StreamCoreServerHost.StartAsync(config, options);
         Assert.True(host.IsFastTcpRawEnabled);
         Assert.NotNull(host.FastTcpRaw);
+        ServerHostFastTcpBootstrapOptions autoBootstrap = Assert.IsType<ServerHostFastTcpBootstrapOptions>(host.Host.Options.FastTcpBootstrap);
+        Assert.Same(bootstrapAuthority, autoBootstrap.Authority);
+        Assert.Equal(rawPort, autoBootstrap.TargetPort);
+        Assert.Equal("/api/fasttcp/bootstrap", autoBootstrap.Path);
+        Assert.NotNull(autoBootstrap.BearerTokenStore);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
 
         var serverRawEndPoint = new IPEndPoint(IPAddress.Loopback, rawPort);

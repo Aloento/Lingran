@@ -79,12 +79,19 @@ public sealed class FastTcpRawCommandLineTests
         Environment.SetEnvironmentVariable(admissionEnv, Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
         try
         {
-            (int exit, _, string stderr) = await CheckAsync(workspace, document,
+            // Default bootstrap is zero-configuration: raw flags alone auto-mount the bootstrap endpoint
+            // on the real Cover front door with the configured quicStream bearer store and an in-process authority.
+            (int exit, string autoOut, string autoErr) = await CheckAsync(workspace, document,
                 "--fasttcp-raw-windivert-dir", "C:\\windivert", "--fasttcp-raw-windivert-filter", "tcp", "--fasttcp-raw-key-env", admissionEnv);
-            Assert.Equal(2, exit);
-            Assert.Contains("--fasttcp-raw-* requires --fasttcp-bootstrap-port", stderr, StringComparison.Ordinal);
+            Assert.Equal(0, exit);
+            Assert.Equal(string.Empty, autoErr);
+            Assert.Contains("check-config: accepted", autoOut, StringComparison.Ordinal);
+            Assert.Contains("fasttcp-bootstrap: targetPort=4443", autoOut, StringComparison.Ordinal);
+            Assert.Contains("bearerStore=configured auto=true", autoOut, StringComparison.Ordinal);
+            Assert.DoesNotContain(bootstrapEnv, autoOut + autoErr, StringComparison.Ordinal);
+            Assert.DoesNotContain(admissionEnv, autoOut + autoErr, StringComparison.Ordinal);
 
-            (exit, _, stderr) = await CheckAsync(workspace, document,
+            (exit, _, string stderr) = await CheckAsync(workspace, document,
                 "--fasttcp-bootstrap-port", "4443", "--fasttcp-bootstrap-key-env", bootstrapEnv,
                 "--fasttcp-raw-linux-tun", "tun0", "--fasttcp-raw-windivert-dir", "C:\\windivert",
                 "--fasttcp-raw-windivert-filter", "tcp", "--fasttcp-raw-key-env", admissionEnv);

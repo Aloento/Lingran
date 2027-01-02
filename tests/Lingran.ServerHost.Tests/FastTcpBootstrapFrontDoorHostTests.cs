@@ -2,9 +2,11 @@ using System.Net;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Lingran.Auth;
 using Lingran.Config;
 using Lingran.FastTcp.Appearance;
+using Lingran.FastTcp.Raw;
 
 namespace Lingran.ServerHost.Tests;
 
@@ -104,6 +106,76 @@ public sealed class FastTcpBootstrapFrontDoorHostTests
             Assert.True(FakeTcpBootstrapWire.IsValidEncodedToken(token));
             Assert.Equal(FakeTcpBootstrapTokenRedeemStatus.Redeemed, authority.Redeem(token, IPAddress.Loopback, 18443));
             Assert.Equal(FakeTcpBootstrapTokenRedeemStatus.Replayed, authority.Redeem(token, IPAddress.Loopback, 18443));
+        }
+        await host.StopAsync();
+    }
+
+    [Tls13PlatformFact]
+    public async Task FrontDoor_AutoMountedBootstrap_Tls13IssuesTokenForBearer_AndRejectsUnknownProbes()
+    {
+        using var directory = new TestDirectory();
+        string storePath = directory.PathOf("tokens");
+        var store = new JsonFileBearerTokenStore(storePath);
+        using IssuedBearerToken issued = await new BearerTokenService(store).IssueAsync("auto-bootstrap-device", TimeSpan.FromMinutes(5));
+        string bearer = issued.RevealSecret();
+        int coverPort = HostProcess.FindFreeLoopbackPort();
+        int rawPort = HostProcess.FindFreeLoopbackPort();
+        int exitPort = HostProcess.FindFreeLoopbackPort();
+        JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
+            HostConfigJson.SelfSigned(port: coverPort, bind: "127.0.0.1", mode: "welcome", brandName: "Auto Bootstrap Cover Brand"),
+            storePath, "127.0.0.1", rawPort, exitPort);
+        document["quicStream"]!["profile"] = "streamCoreV1";
+        document["quicStream"]!["tcpFallback"] = false;
+        ServerConfig config = HostConfigJson.Parse(document);
+        var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+        // No FastTcpBootstrap option: the plan must mount the bootstrap front door automatically using the
+        // quicStream bearer store and bind the issued token to quicStream.port.
+        var options = new ServerHostOptions
+        {
+            AllowExternalCertificateFiles = true,
+            FastTcpRaw = new ServerHostFastTcpRawOptions
+            {
+                Device = new FastTcpRawDeviceOptions { PacketDeviceFactory = () => throw new InvalidOperationException("raw device must not open during cover front-door test") },
+                AdmissionKey = RandomNumberGenerator.GetBytes(32),
+                Authority = authority,
+            },
+        };
+        ServerHostCreateResult created = await ServerHost.CreateAsync(config, options);
+        Assert.True(created.Succeeded, HostConfigJson.Describe(created.Diagnostics));
+        await using ServerHost host = created.Host!;
+        ServerHostFastTcpBootstrapOptions autoBootstrap = Assert.IsType<ServerHostFastTcpBootstrapOptions>(host.Options.FastTcpBootstrap);
+        Assert.Same(authority, autoBootstrap.Authority);
+        Assert.Equal(rawPort, autoBootstrap.TargetPort);
+        Assert.Equal("/api/fasttcp/bootstrap", autoBootstrap.Path);
+        Assert.NotNull(autoBootstrap.BearerTokenStore);
+        await host.StartAsync();
+        var (coverTls, cover) = await SendAsync(coverPort, SslProtocols.Tls13, "GET", "/");
+        await using (coverTls)
+        {
+            Assert.Equal(200, cover.StatusCode);
+            Assert.Contains("Auto Bootstrap Cover Brand", cover.BodyText, StringComparison.Ordinal);
+        }
+        var (anonymousTls, anonymous) = await SendAsync(coverPort, SslProtocols.Tls13, "POST", "/api/fasttcp/bootstrap", body: "");
+        await using (anonymousTls)
+        {
+            Assert.Equal(401, anonymous.StatusCode);
+            Assert.Empty(anonymous.Body);
+        }
+        var (wrongMethodTls, wrongMethod) = await SendAsync(coverPort, SslProtocols.Tls13, "GET", "/api/fasttcp/bootstrap", bearer);
+        await using (wrongMethodTls)
+        {
+            Assert.Equal(405, wrongMethod.StatusCode);
+            Assert.Empty(wrongMethod.Body);
+        }
+        var (bootstrapTls, bootstrap) = await SendAsync(coverPort, SslProtocols.Tls13, "POST", "/api/fasttcp/bootstrap", bearer, "");
+        await using (bootstrapTls)
+        {
+            Assert.Equal(200, bootstrap.StatusCode);
+            using JsonDocument response = JsonDocument.Parse(bootstrap.Body);
+            string token = response.RootElement.GetProperty("token").GetString()!;
+            Assert.Equal(rawPort, response.RootElement.GetProperty("targetPort").GetInt32());
+            Assert.Equal(FakeTcpBootstrapTokenRedeemStatus.Redeemed, authority.Redeem(token, IPAddress.Loopback, rawPort));
+            Assert.Equal(FakeTcpBootstrapTokenRedeemStatus.Replayed, authority.Redeem(token, IPAddress.Loopback, rawPort));
         }
         await host.StopAsync();
     }

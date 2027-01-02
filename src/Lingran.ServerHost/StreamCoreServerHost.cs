@@ -274,6 +274,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         }
 
         ServerHostType host = result.Host!;
+        ServerHostOptions effectiveOptions = host.Options;
         StreamCoreCoverCertificateSource? certificateSource = null;
         StreamCoreUdpServer? udpServer = null;
         TlsTcpServer? tlsTcpFallback = null;
@@ -288,20 +289,20 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
             // (for example a non-exportable CNG key or an unsupported RSA/ECDSA key on the portable backend).
             // ArgumentException carries the explicit credential error to the caller/CLI.
             StreamCoreTlsSecurity.ValidateServerOptions(SessionProcessor.CreateTlsOptions(settings, startupCertificate));
-            var processor = new SessionProcessor(settings, certificateSource, hostOptions.StreamCoreSessionFactory);
-            if (hostOptions.FastTcpRaw is { } rawOptions)
+            var processor = new SessionProcessor(settings, certificateSource, effectiveOptions.StreamCoreSessionFactory);
+            if (effectiveOptions.FastTcpRaw is { } rawOptions)
             {
                 if (settings.TlsTcpFallbackEnabled)
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                         "Raw FastTCP requires quicStream.tcpFallback=false; the raw TUN/WinDivert listener and the kernel T1/TCP listener cannot share the same TCP port."));
                 }
-                if (hostOptions.FastTcpBootstrap is null || !ReferenceEquals(hostOptions.FastTcpBootstrap.Authority, rawOptions.Authority))
+                if (effectiveOptions.FastTcpBootstrap is null || !ReferenceEquals(effectiveOptions.FastTcpBootstrap.Authority, rawOptions.Authority))
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                         "Raw FastTCP requires the same bootstrap authority mounted on the Cover front door."));
                 }
-                if (hostOptions.FastTcpBootstrap.TargetPort != settings.Port)
+                if (effectiveOptions.FastTcpBootstrap.TargetPort != settings.Port)
                 {
                     throw new ServerHostStartException(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                         "The bootstrap target port must equal the raw FastTCP streamCoreV1 listen port."));

@@ -5,6 +5,7 @@ using Lingran.Auth;
 using Lingran.Config;
 using Lingran.Cover;
 using Lingran.Cover.Certificates;
+using Lingran.FastTcp.Appearance;
 using Lingran.MsQuic.Hosting;
 using Lingran.StreamCore;
 
@@ -60,6 +61,31 @@ internal static class ServerHostPlanBuilder
             {
                 return Failure(new HostDiagnostic(HostErrorCodes.FastTcpRawOptionsInvalid, "$.fastTcpRaw",
                     "Raw FastTCP requires quicStream.profile=streamCoreV1 so it can share the cover certificate, TS1Q admission and TCP exit policy."));
+            }
+            if (options.FastTcpBootstrap is null)
+            {
+                // Zero-configuration default: the raw listener mounts its bootstrap authority on the same real
+                // Cover front door and reuses the quicStream Bearer credential store. No short-lived token or
+                // bootstrap HMAC key needs to be configured by the operator; the existing Bearer plan credential
+                // remains the only authentication boundary.
+                string directory = configuration.QuicStream.TokenStoreDirectory;
+                if (!Path.IsPathFullyQualified(directory) || !Directory.Exists(directory))
+                {
+                    return Failure(new HostDiagnostic(HostErrorCodes.QuicStreamCredentialStoreUnavailable,
+                        "$.quicStream.tokenStoreDirectory",
+                        "Raw FastTCP auto bootstrap requires the configured bearer credential store directory to already exist; no directory was created."));
+                }
+                try
+                {
+                    var store = new JsonFileBearerTokenStore(directory);
+                    options = WithAutoBootstrap(options, rawOptions.Authority, configuration.QuicStream.Port, store);
+                }
+                catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    return Failure(new HostDiagnostic(HostErrorCodes.QuicStreamCredentialStoreUnavailable,
+                        "$.quicStream.tokenStoreDirectory",
+                        "Raw FastTCP auto bootstrap could not open the configured bearer credential store (" + exception.GetType().Name + ")."));
+                }
             }
             if (options.FastTcpBootstrap is null || !ReferenceEquals(options.FastTcpBootstrap.Authority, rawOptions.Authority))
             {
@@ -199,6 +225,36 @@ internal static class ServerHostPlanBuilder
             TestingPortLease = testingPortLease,
         };
     }
+
+    private static ServerHostOptions WithAutoBootstrap(ServerHostOptions options,
+        FakeTcpBootstrapTokenAuthority authority, int targetPort, Lingran.Auth.IBearerTokenStore bearerTokenStore)
+        => new()
+        {
+            AllowExternalCertificateFiles = options.AllowExternalCertificateFiles,
+            AllowTls12Compatibility = options.AllowTls12Compatibility,
+            UseEphemeralPortsForTesting = options.UseEphemeralPortsForTesting,
+            StreamCoreRateControlMode = options.StreamCoreRateControlMode,
+            StreamCoreBrutalRateMbps = options.StreamCoreBrutalRateMbps,
+            StreamCoreUdpOffload = options.StreamCoreUdpOffload,
+            EnvironmentSecretResolver = options.EnvironmentSecretResolver,
+            FileSecretResolver = options.FileSecretResolver,
+            CertificateMaterialProvider = options.CertificateMaterialProvider,
+            LoggerFactory = options.LoggerFactory,
+            Acme = options.Acme,
+            L3GatewayBackendFactory = options.L3GatewayBackendFactory,
+            L3MacOsGatewayBackendFactory = options.L3MacOsGatewayBackendFactory,
+            L3WindowsGatewayBackendFactory = options.L3WindowsGatewayBackendFactory,
+            StreamCoreSessionFactory = options.StreamCoreSessionFactory,
+            TlsTcpStreamFactory = options.TlsTcpStreamFactory,
+            FastTcpBootstrap = new ServerHostFastTcpBootstrapOptions
+            {
+                Authority = authority,
+                TargetPort = targetPort,
+                Path = Lingran.Auth.FastTcpBootstrapEndpoint.DefaultPath,
+                BearerTokenStore = bearerTokenStore,
+            },
+            FastTcpRaw = options.FastTcpRaw,
+        };
 
     private static async Task<ServerHostPlan> BuildAcmePlanAsync(
         ServerConfig configuration, ServerHostOptions options, AcmeCertificateConfig acmeConfig,

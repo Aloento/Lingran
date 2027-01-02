@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security;
+using System.Security.Cryptography;
 using Lingran.Auth;
 using Lingran.Config;
 using Lingran.FastTcp.Appearance;
@@ -36,9 +37,9 @@ public static class ServerHostCommandLine
         "  --streamcore-rate-control <fate|brutal|bbr>  Explicit StreamCoreV1 rate-control strategy (default fate)\n" +
         "  --streamcore-rate-mbps <n>          Fixed StreamCoreV1 send rate in Mbps for brutal mode, 0 < n <= 100000\n" +
         "  --streamcore-udp-offload            Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO on the shared StreamCoreV1 listener\n" +
-        "  --fasttcp-bootstrap-port <port>      Mount the authenticated FastTCP bootstrap endpoint on the Cover TLS 1.3 front door\n" +
-        "  --fasttcp-bootstrap-key-env <name>   Environment variable containing the bootstrap HMAC key (base64/base64url/hex, >=32 bytes)\n" +
-        "  --fasttcp-bootstrap-token-store <dir> Durable Bearer token directory shared with the token command (optional; default in-memory)\n" +
+        "  --fasttcp-bootstrap-port <port>      Optional explicit bootstrap target port; raw FastTCP auto-mounts it when omitted\n" +
+        "  --fasttcp-bootstrap-key-env <name>   Optional bootstrap HMAC key env (base64/base64url/hex, >=32 bytes); raw uses an ephemeral key when omitted\n" +
+        "  --fasttcp-bootstrap-token-store <dir> Durable Bearer token directory shared with the token command (optional; explicit mode defaults to in-memory)\n" +
         "  --fasttcp-raw-linux-tun <if>        Opt in to the raw FastTCP listener on an existing Linux TUN interface (root/CAP_NET_ADMIN)\n" +
         "  --fasttcp-raw-windivert-dir <path>  Opt in to the raw FastTCP listener via operator-supplied WinDivert.dll/directory (Administrator)\n" +
         "  --fasttcp-raw-windivert-filter <e>  Explicit WinDivert network-layer filter (required with --fasttcp-raw-windivert-dir)\n" +
@@ -254,11 +255,14 @@ public static class ServerHostCommandLine
         {
             try
             {
-                if (fastTcpBootstrap is null)
-                    throw new ArgumentException("--fasttcp-raw-* requires --fasttcp-bootstrap-port/--fasttcp-bootstrap-key-env so the raw listener shares the Cover front-door token authority.");
+                // Zero-configuration default: without explicit bootstrap flags, generate an in-process bootstrap
+                // HMAC authority. ServerHostPlanBuilder mounts the endpoint on the real Cover front door using the
+                // configured quicStream Bearer credential store; no short-lived token or HMAC key is configured here.
                 string? keyText = Environment.GetEnvironmentVariable(parsed.FastTcpRawKeyEnv!);
                 if (!TryDecodeKey(keyText, 16, out byte[] admissionKey))
                     throw new ArgumentException("The raw FastTCP admission key environment variable is missing or is not a valid base64/base64url/hex value of at least 16 bytes.");
+                FakeTcpBootstrapTokenAuthority rawAuthority = fastTcpBootstrap?.Authority
+                    ?? new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
                 var device = new FastTcpRawDeviceOptions
                 {
                     LinuxTunInterface = parsed.FastTcpRawLinuxTun,
@@ -270,7 +274,7 @@ public static class ServerHostCommandLine
                 {
                     Device = device,
                     AdmissionKey = admissionKey,
-                    Authority = fastTcpBootstrap.Authority,
+                    Authority = rawAuthority,
                     ProtocolProfile = parsed.FastTcpRawProtocolProfile ?? FastTcpRawProtocolProfile.Default,
                 };
                 fastTcpRaw.Validate();
@@ -387,7 +391,7 @@ public static class ServerHostCommandLine
         output.WriteLine("check-config: accepted");
         output.WriteLine("mode: " + (result.Mode?.ToString().ToLowerInvariant() ?? "unknown"));
         output.WriteLine("tls: " + string.Join(", ", result.TlsProtocols));
-        WriteFastTcpBootstrapLine(output, options);
+        WriteFastTcpBootstrapLine(output, options, configuration);
         WriteFastTcpRawLine(output, options);
         foreach (var listener in result.Listeners)
         {
@@ -528,7 +532,7 @@ public static class ServerHostCommandLine
         }
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
-        WriteFastTcpBootstrapLine(output, options);
+        WriteFastTcpBootstrapLine(output, options, configuration);
         WriteFastTcpRawLine(output, options);
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
         foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
@@ -738,6 +742,7 @@ public static class ServerHostCommandLine
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
+        WriteFastTcpBootstrapLine(output, options, configuration);
         WriteFastTcpRawLine(output, options);
         foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
         Flush(output, error);
@@ -1003,9 +1008,15 @@ public static class ServerHostCommandLine
         error.Flush();
     }
 
-    private static void WriteFastTcpBootstrapLine(TextWriter output, ServerHostOptions options)
+    private static void WriteFastTcpBootstrapLine(TextWriter output, ServerHostOptions options, ServerConfig? configuration = null)
     {
-        if (options.FastTcpBootstrap is not { } bootstrap) return;
+        if (options.FastTcpBootstrap is not { } bootstrap)
+        {
+            if (options.FastTcpRaw is null || configuration?.QuicStream is not { } configured) return;
+            output.WriteLine("fasttcp-bootstrap: targetPort=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
+                " path=" + FastTcpBootstrapEndpoint.DefaultPath + " tls=TLS 1.3 bearerStore=configured auto=true");
+            return;
+        }
         output.WriteLine("fasttcp-bootstrap: targetPort=" + bootstrap.TargetPort.ToString(CultureInfo.InvariantCulture) +
             " path=" + SingleLine(bootstrap.Path) + " tls=TLS 1.3" +
             " bearerStore=" + (bootstrap.BearerTokenStore is null ? "in-memory" : "shared"));
@@ -1287,11 +1298,6 @@ public static class ServerHostCommandLine
         if (hasRawDevice && parsed.FastTcpRawKeyEnv is null)
         {
             error = "--fasttcp-raw-* requires --fasttcp-raw-key-env <name>.";
-            return false;
-        }
-        if (hasRawDevice && parsed.FastTcpBootstrapPort is null)
-        {
-            error = "--fasttcp-raw-* requires --fasttcp-bootstrap-port <port> and --fasttcp-bootstrap-key-env <name>.";
             return false;
         }
         return true;
