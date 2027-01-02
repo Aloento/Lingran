@@ -12,7 +12,7 @@
 | **便携归档** | Windows x64 为 `lingran-1.0.0-<rid>.zip`，Linux/macOS 为 `.tar.gz`。每个归档包含版本 1.0.0 的自包含 CLI、ServerHost 与 Desktop 预览，目标机无需另行安装 .NET 运行时。 |
 | **.NET SDK 11.0.101** | 由 `global.json` 固定；项目目标为 `net11.0`。仅在从源码构建或打包时需要。 |
 | **Python 3.10+** | 每个归档内的 `smoke.py`、`scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本使用。归档 smoke 仅用标准库。 |
-| **PowerShell 7**（`pwsh`） | 可选：仅用于 Windows 归档内的 `smoke.ps1` 脚本（跨平台 `smoke.py` 使用 Python）。 |
+| **PowerShell 7**（`pwsh`） | 可选：仅用于 Windows 归档内的 `smoke.ps1` 脚本；它是转发到 `smoke.py` 的薄包装器，仍需 Python 3.10+（跨平台 `smoke.py` 使用 Python）。 |
 | **MsQuic 2.6.5 OpenSSL 运行时** | 每个桌面归档都在应用本地附带 `msquic.dll`、`libmsquic*.so*` 或 `libmsquic*.dylib`；不提交到 git。Linux 还需要系统包 `libssl3t64` 与 `libnuma1`（Ubuntu 24.04 名称）。固定的 macOS dylib 部署目标为 macOS 13。 |
 | **TLS 材料** | 服务器证书与私钥，以及给客户端使用的 PEM 信任根包。见[服务器配置](server.md#证书)。 |
 | **Wintun 0.14.1**（可选） | Windows 归档在每个应用旁暂存 `wintun.dll`，供显式旧版 Windows TUN 启用；普通代理使用与归档 smoke 不会加载它。L3 Windows 客户端后端通过自己的显式 L3 启用项使用同一驱动。 |
@@ -63,7 +63,7 @@ Windows 归档还包含 `smoke.ps1`；各平台的 `service/` 目录只包含 `R
 python smoke.py
 ```
 
-它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> QUIC-STREAM/1 -> TCP echo 回环流程。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。程序还会校验 `service/README.md` 并运行 `service --help`（只校验 README/help，不执行真实服务安装）。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它。**当前 main 注意（2027-01-01）：** 检出的 `smoke.py`/`release_index.py` 仍期望已退役的 `carrier: QUIC-STREAM/1` 回环与旧模板输出，而收敛后的默认配置是 StreamCoreV1。打包单元测试通过，但不声明当前 main 的归档 smoke 通过，发布前必须更新并实跑；不要把上面的旧描述当成 v1.0.0 门禁已通过。
+它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> StreamCoreV1 -> TCP echo 回环流程。默认回环模板是带同端口 T1/TLS-TCP 回退的 StreamCoreV1（UDP）；smoke 读取 ServerHost 的 `streamcore:` 或 `tcp-fallback:` 端口行，而不是固定的旧载体字符串。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。程序还会校验 `service/README.md` 并运行 `service --help`（只校验 README/help，不执行真实服务安装）。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它。**分支状态（release-audit `5671bd3f`，2027-01-02）：** 检出的 `smoke.py`、`smoke.ps1`、`release_index.py` 与模板已从已退役的 `carrier: QUIC-STREAM/1` 和已移除字段更新为 StreamCoreV1 + T1/TLS-TCP；完整的 `win-x64` 构建与归档 smoke 已在 Windows 本地通过。其他四个桌面 RID、七归档 release index、移动打包与当前 main `92bc6f96` 上的托管 CI 仍未验证，且未创建 tag 或 Release。
 
 > [!WARNING]
 > 随附的 `server.example.json` 会按平台渲染为校验器要求的绝对部署路径（Linux/macOS 为 `/etc/lingran/...`，Windows 为 `C:/ProgramData/Lingran/...`）。请替换 `edge.example.com` 并提供自己的证书/令牌材料；如果选择其他部署根目录，请同步修改三处路径。`check-config` 与 `serve` 要求绝对路径。客户端模板没有路径字段。
