@@ -186,6 +186,9 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
             if (!_replays.TryGetValue(transport, out AcceptReplay? replay)) return false;
             if (!IsHelloDatagram(payload))
             {
+                // A late duplicate of the bootstrap token record is not post-handshake StreamCore data. Consume it
+                // here so it neither enters the TLS stream nor closes the Accept replay window while it is live.
+                if (FakeTcpBootstrapWire.TryParse(payload, out _)) return true;
                 _replays.Remove(transport);
                 Volatile.Write(ref _replayCount, _replays.Count);
                 completed = true;

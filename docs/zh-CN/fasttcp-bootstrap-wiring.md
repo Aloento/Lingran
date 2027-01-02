@@ -173,6 +173,21 @@ lingran run --config client.json --trust-root root.pem
 - **持久化/审计**：尚未实现短时 token 的加密持久化、跨进程撤销或审计日志；只在单实例内支持 TTL、一次性防重放、IP/端口绑定。
 - **安全边界未放宽**：TLS 1.3 only、无 0-RTT、Bearer/TS1Q 认证保留；失败、过期、错误 IP/端口、重放、未携带 token 或非 StreamCore 后续载荷全部透传真实 cover 后端，不创建 StreamCore 会话。
 
+## 主线整合说明
+
+当前 main 新增显式 opt-in 的第三载体与 raw 服务端独立端口：`fastTcpFallback=true` 且启用 `tcpFallback` 时组合 StreamCoreV1 → FastTCP → T1（`fastTcpRaw.serverPort` 与 `--fasttcp-raw-port` / `fastTcpRaw.Port` 让 raw 避开内核 T1 端口，bootstrap 目标端口跟随 raw 端口）。`fastTcpFallback=false` 是 kill switch：跳过 raw 块并保持普通 StreamCoreV1/T1 组合；省略时保持上文旧 raw-only 语义。默认仍是 StreamCoreV1 → T1，三级模式不是默认。
+
+## 高丢包握手加固（2027-01-02）
+
+lossyWan 产品 smoke 观测：双向 10–20% 丢包时多个 cookie 握手在 admitted 之前以 `The StreamCore cookie handshake failed.` / `StreamCore handshake timed out.` 失败，且成败非单调。修复均保持默认端口、配置结构与全部认证校验不变：
+
+- **Bootstrap token 重发（客户端）：** `FakeTcpAppearanceClient` 保留编码后的 47 字节 bootstrap token 记录，按 `SynRetryMs` 间隔重发完全相同的 TCP 序列范围，总发送次数不超过 `MaxSynAttempts`（默认 200 ms / 5 次，即 0–800 ms）；传输关闭、释放或收到任意对端应用数据报即停止。纯 ACK 不会停止重发（cover 代理同样会 ACK），因此丢失的 token 可恢复而不会提前接受或提升任何流。
+- **Token 接受前后的 gap 容忍（服务端）：** `FakeTcpAppearanceServer.HandlePendingPacket` 中，尚未接受 token 的 pending 流对序号超前的分段只回复期望序号的累积 ACK；不兑换、不拒绝、不提升、不送入 cover。首 token 丢失因此成为可重传 gap，而不会落入 cover 死路。一次性 token 已成功兑换后，序号超前且形似 StreamCore 的分段提升为外观会话，使丢失的首个 Hello 可重试；超前的非 StreamCore 分段被忽略（既不提升也不送 cover），落后的重复 token 获得累积 ACK。晚到并进入已接受会话传输的重复 token 记录由 `FakeTcpStreamCoreServer` 直接消费，不进入 TLS 字节流，也不提前关闭 Accept 重放窗口。Token HMAC/一次性/IP/端口校验、StreamCore cookie HMAC、TLS 1.3/ALPN/TS1Q 校验与外观序号/look 掩码仍全部强制执行；伪造 cookie 与畸形 Hello 均被丢弃，永不完成 `AcceptAsync`（见 `FakeTcpBootstrapGapSecurityTests`）。
+- **Cookie 截止时间由既有选项派生：** `StreamCoreTlsSecurity.ResolveHandshakeOptions` 对显式 `StreamCoreTlsClientOptions.HandshakeOptions` 原样使用；为空时由 `HandshakeTimeout` 派生 cookie 握手预算（夹在 10 ms..120 s，比外层 deadline 提前 25 ms；重发间隔 `HandshakeTimeout/4` 夹在 5..50 ms）。默认 10 s 现在得到 9975 ms / 50 ms，而非原先固定 2 s / 50 ms。外层取消令牌仍约束整个操作；静音传输会在配置的截止时间内 fail closed。
+- **预认证阶段 FEC 保护：** report-authentication 门控会话在 `EnableReportAuthentication` 之前，`StreamSender` 对 partial block 保留完整 base parity 行，不再按比例缩小（此阶段尚无 REPORT/HARQ 往返修复丢失的小块）。Partial parity scaling 仍是 opt-in，并在 TLS 后密钥启用后立即恢复；认证前仍不构建也不发送 REPORT 帧。
+
+验证（Windows 本地，未接触 A1）：新增纯 C# 确定性有损测试 `FakeTcpBootstrapHandshakeLossTests`（16 例：首 token 丢失、首个 StreamCore Hello 丢失、9 个 10/15/20% 双向丢失 + 5 ms 延迟种子矩阵、无 token 预认证对照、永久丢 token 有界失败）与 `FakeTcpBootstrapGapSecurityTests`（2 个负控），以及 `HandshakeDeadlineResolutionTests`（8 例）和门控 parity 回归。修复前原始 12 个有损用例全部失败于 cookie 超时（12/12）；修复后该类 16/16 可重复通过（约 42 s），全量 `Lingran.FastTcp.Tests` 187/187、`Lingran.StreamCore.Security.Tests` 98/98、`Lingran.StreamCore.Tests` 178/178、`Lingran.TlsTcp.Tests` 87/87（首次全量出现一个无关的 `ClientHostFallbackTests` 竞态，单测与全量复跑均通过）。建议安排 A1 TUN/netem 高丢包 smoke（10–20% 丢包、20/120 ms 延迟）复测真实产品 raw 路径。
+
 ## 回归入口
 
 ```powershell

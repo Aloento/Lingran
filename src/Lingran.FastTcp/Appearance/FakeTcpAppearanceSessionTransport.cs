@@ -130,6 +130,8 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
     private long _datagramsSent, _bytesSent, _wireBytesSent, _datagramsReceived, _bytesReceived;
     private long _discardedDatagrams, _discardedBytes, _rejectedQueueFull, _droppedInboundFull, _sendFailures;
     private long _rejectedRecordSegments, _rejectedRecordBytes;
+    private byte[]? _retainedPacket;
+    private int _retainedPayloadLength;
 
     public FakeTcpAppearanceSessionTransport(FakeTcpAppearanceSessionOptions options, Action<byte[]> sendPacket)
         : this(options, sendPacket, (IFakeTcpPacketSink?)null)
@@ -176,6 +178,8 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
     public bool RecordLookEnabled => _recordLookKey is not null;
     public uint SendSequence => unchecked((uint)Volatile.Read(ref _sendSequence));
     public uint AcknowledgmentSequence => unchecked((uint)Volatile.Read(ref _acknowledgmentSequence));
+    /// <summary>Number of application datagrams accepted into the inbound FIFO so far.</summary>
+    internal long DatagramsReceived => Interlocked.Read(ref _datagramsReceived);
 
     public FakeTcpAppearanceTransportStats GetStats() => new(
         Interlocked.Read(ref _datagramsSent), Interlocked.Read(ref _bytesSent),
@@ -384,6 +388,49 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
         finally
         {
             if (!enqueued && pooled) ArrayPool<byte>.Shared.Return(packet);
+        }
+    }
+
+    /// <summary>
+    /// Sends one application datagram and retains the exact emitted wire packet so the caller can retransmit the same
+    /// sequence range later (used for the bootstrap token record on lossy links). The retained copy is never mutated.
+    /// </summary>
+    internal void SendRetained(ReadOnlySpan<byte> datagram)
+    {
+        ThrowIfUnavailable();
+        int packetLength = GetPacketLength(datagram);
+        byte[] packet = new byte[packetLength];
+        BuildWirePacket(packet.AsSpan(0, packetLength), datagram, packetLength);
+        Volatile.Write(ref _retainedPayloadLength, datagram.Length);
+        Volatile.Write(ref _retainedPacket, packet);
+        lock (_outboundGate)
+        {
+            if (!_pumpStopping && _outbound.Count < _sendQueueCapacity)
+            {
+                _outbound.Enqueue(new OutboundSlot(packet, packetLength, datagram.Length, pooled: false));
+                Monitor.Pulse(_outboundGate);
+                return;
+            }
+        }
+        Interlocked.Increment(ref _rejectedQueueFull);
+        ThrowIfUnavailable();
+        throw new InvalidOperationException("The fake-TCP appearance send queue is closed or full; the datagram was not accepted.");
+    }
+
+    /// <summary>Re-emits the retained wire packet with its original sequence range, or returns false when closed/full.</summary>
+    internal bool TryRetransmitRetained()
+    {
+        byte[]? packet = Volatile.Read(ref _retainedPacket);
+        if (packet is null) return false;
+        int payloadLength = Volatile.Read(ref _retainedPayloadLength);
+        lock (_outboundGate)
+        {
+            if (_pumpStopping || Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _peerAborted) != 0
+                || Volatile.Read(ref _sendFault) is not null || _outbound.Count >= _sendQueueCapacity)
+                return false;
+            _outbound.Enqueue(new OutboundSlot(packet, packet.Length, payloadLength, pooled: false));
+            Monitor.Pulse(_outboundGate);
+            return true;
         }
     }
 

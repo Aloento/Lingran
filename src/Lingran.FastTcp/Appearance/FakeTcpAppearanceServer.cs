@@ -662,19 +662,25 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
                 {
                     if (pending.TokenAccepted)
                     {
-                        if (packet.SequenceNumber != pending.NextClientSequence)
+                        int sequenceDelta = unchecked((int)(packet.SequenceNumber - pending.NextClientSequence));
+                        if (sequenceDelta < 0)
                         {
-                            if (unchecked((int)(packet.SequenceNumber - pending.NextClientSequence)) < 0)
-                                SendBootstrapAck(pending, key, packet, remote, pending.NextClientSequence);
+                            // A retransmitted token or an older duplicate: repeat the cumulative acknowledgment.
+                            SendBootstrapAck(pending, key, packet, remote, pending.NextClientSequence);
                             return;
                         }
                         if (looksLikeSession)
                         {
+                            // The genuine token was already redeemed for this flow. Any later StreamCore Hello
+                            // segment promotes the flow even if the immediately following Hello was lost on the
+                            // path; remaining gaps are harmless because the cookie/TLS layer reassembles and
+                            // authenticates its own handshake and StreamCore ignores duplicate handshake frames.
                             pending.TokenAccepted = false;
                             pending.AcceptedTokenWire = null;
                             PromotePendingToSession(pending, key, packet, remote);
                             return;
                         }
+                        if (sequenceDelta != 0) return;
                         // The token was genuine but the authenticated follow-up is not StreamCore. Preserve the
                         // complete client byte stream (including the consumed token record) for the cover backend.
                         pending.TokenAccepted = false;
@@ -694,6 +700,15 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
                         {
                             SendCoverReset(pending, key, packet, remote);
                         }
+                        return;
+                    }
+                    if (unchecked((int)(packet.SequenceNumber - pending.NextClientSequence)) > 0)
+                    {
+                        // A bootstrap flow starts with its token record at NextClientSequence. A segment starting
+                        // past that offset means the missing prefix may simply have been lost on the path: report
+                        // the expected sequence and keep the flow pending. This never accepts or promotes anything;
+                        // the one-time token, StreamCore cookie HMAC, TLS 1.3 and TS1Q checks still have to pass.
+                        SendBootstrapAck(pending, key, packet, remote, pending.NextClientSequence);
                         return;
                     }
                     if (FakeTcpBootstrapWire.TryParse(inner, out string bootstrapToken))
