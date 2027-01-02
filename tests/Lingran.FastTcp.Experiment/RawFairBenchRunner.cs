@@ -333,12 +333,12 @@ internal static class RawFairBenchRunner
             "-j", "DNAT", "--to-destination", "127.0.0.1:" + port,
         }).ConfigureAwait(false);
         // The product CLI's loopback-only SOCKS entry accepts only loopback client sources. Host test traffic
-        // reaches the namespace over veth with source 10.99.0.1; after DNAT to 127.0.0.1:port, SNAT the local
-        // ingress flow to 127.0.0.1 so the accepted socket observes a loopback peer and the reply is reversed.
+        // reaches the namespace over veth with source 10.99.0.1; after DNAT it is locally delivered (POSTROUTING
+        // is not traversed), so SNAT in PREROUTING after DNAT so the accepted socket observes a loopback peer.
         await NsRunAsync(NsClient, iptables, new[]
         {
-            "-t", "nat", "-A", "POSTROUTING", "-o", "lo", "-s", "10.99.0.0/30", "-d", "127.0.0.1",
-            "-p", "tcp", "--dport", port, "-j", "SNAT", "--to-source", "127.0.0.1",
+            "-t", "nat", "-A", "PREROUTING", "-i", HostSocksPeer, "-p", "tcp", "-s", "10.99.0.0/30",
+            "-d", "127.0.0.1", "--dport", port, "-j", "SNAT", "--to-source", "127.0.0.1",
         }).ConfigureAwait(false);
     }
 
