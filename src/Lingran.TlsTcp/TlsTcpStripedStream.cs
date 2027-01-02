@@ -192,6 +192,7 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
         public long Sequence;
         public required byte[] Frame;
         public int Length;
+        public int Returned;
         public readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     private readonly record struct InboundChunk(byte[] Buffer, int Length);
@@ -392,6 +393,10 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
                         chunk.Completion.TrySetException(exception);
                         throw;
                     }
+                    finally
+                    {
+                        ReleaseChunkBuffer(chunk);
+                    }
                 }
             }
         }
@@ -524,7 +529,13 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
                 // Single-chunk fast path: every DATA frame written by the mux is already sized to fit here.
                 OutboundChunk chunk = CreateChunk(buffer);
                 lock (_gate) _inflight.Add(chunk);
-                await EnqueueAsync(chunk, cancellationToken).ConfigureAwait(false);
+                try { await EnqueueAsync(chunk, cancellationToken).ConfigureAwait(false); }
+                catch
+                {
+                    lock (_gate) _inflight.Remove(chunk);
+                    ReleaseChunkBuffer(chunk);
+                    throw;
+                }
                 await chunk.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
                 lock (_gate) _inflight.Remove(chunk);
             }
@@ -539,8 +550,14 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
                     OutboundChunk chunk = CreateChunk(buffer.Slice(offset, take));
                     offset += take;
                     lock (_gate) _inflight.Add(chunk);
+                    try { await EnqueueAsync(chunk, cancellationToken).ConfigureAwait(false); }
+                    catch
+                    {
+                        lock (_gate) _inflight.Remove(chunk);
+                        ReleaseChunkBuffer(chunk);
+                        throw;
+                    }
                     chunks.Add(chunk);
-                    await EnqueueAsync(chunk, cancellationToken).ConfigureAwait(false);
                 }
                 var pending = new Task[chunks.Count];
                 for (int i = 0; i < pending.Length; i++) pending[i] = chunks[i].Completion.Task;
@@ -560,11 +577,20 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
     private OutboundChunk CreateChunk(ReadOnlyMemory<byte> payload)
     {
         long sequence = _nextSequence++;
-        byte[] frame = new byte[ChunkHeaderSize + payload.Length];
+        int length = ChunkHeaderSize + payload.Length;
+        // Reuse pooled buffers on the high-bandwidth striped path: every 16 KiB record used to allocate a fresh
+        // 16 KiB array (~125 MB/s at 1 Gbps), putting pure GC pressure on both endpoints of the upload direction.
+        byte[] frame = ArrayPool<byte>.Shared.Rent(length);
         BinaryPrimitives.WriteInt64BigEndian(frame, sequence);
         BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(8, 4), payload.Length);
         payload.CopyTo(frame.AsMemory(ChunkHeaderSize, payload.Length));
-        return new OutboundChunk { Sequence = sequence, Frame = frame, Length = frame.Length };
+        return new OutboundChunk { Sequence = sequence, Frame = frame, Length = length };
+    }
+
+    private static void ReleaseChunkBuffer(OutboundChunk chunk)
+    {
+        if (Interlocked.Exchange(ref chunk.Returned, 1) == 0)
+            ArrayPool<byte>.Shared.Return(chunk.Frame);
     }
 
     private async ValueTask EnqueueAsync(OutboundChunk chunk, CancellationToken token)
@@ -642,6 +668,12 @@ internal sealed class TlsTcpStripedStream : Stream, ITunnelCarrierHealth
         if (Interlocked.Exchange(ref _cleaned, 1) != 0) return;
         foreach (Carrier carrier in _carriers)
         {
+            // Frames still queued when the stream faults or closes are never written; return their pooled buffers
+            // here. A frame dequeued concurrently is owned by its writer, whose finally block returns it exactly once.
+            while (carrier.Queue.Reader.TryRead(out OutboundChunk? pending))
+            {
+                if (pending is not null) ReleaseChunkBuffer(pending);
+            }
             try { carrier.Release?.Invoke(); } catch (Exception) { }
             try { carrier.Stream.Dispose(); } catch (Exception) { }
         }

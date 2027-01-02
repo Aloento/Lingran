@@ -745,3 +745,23 @@ internal sealed class TapStream : Stream
 
     public override ValueTask DisposeAsync() => _inner.DisposeAsync();
 }
+
+public sealed class TunnelFlowMuxDataBatchTests
+{
+    [Theory]
+    [InlineData(null, 1)]
+    [InlineData("", 1)]
+    [InlineData("  ", 1)]
+    [InlineData("1", 1)]
+    [InlineData("4", 4)]
+    [InlineData(" 3 ", 3)]
+    [InlineData("0", 1)]
+    [InlineData("5", 1)]
+    [InlineData("-1", 1)]
+    [InlineData("abc", 1)]
+    [InlineData("2.0", 1)]
+    public void Mux_data_batch_records_accepts_one_through_four_and_falls_back_to_one(string? text, int expected)
+    {
+        Assert.Equal(expected, TunnelFlowMuxConnection.ParseDataBatchRecords(text));
+    }
+}

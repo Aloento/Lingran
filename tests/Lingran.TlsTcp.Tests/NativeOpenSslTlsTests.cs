@@ -149,6 +149,7 @@ public sealed class NativeOpenSslTlsTests
 
     [Theory]
     [InlineData(2)]
+    [InlineData(3)]
     [InlineData(4)]
     public async Task Native_openssl_multicarrier_session_starts_and_echoes_without_blocking_admission(int carriers)
     {
