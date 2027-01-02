@@ -133,7 +133,17 @@ public sealed class FakeTcpAppearanceClient : IAsyncDisposable
     public ValueTask<FakeTcpAppearanceSessionTransport> ConnectAsync(ushort localPort, CancellationToken cancellationToken = default)
         => new(ConnectCoreAsync(localPort, cancellationToken));
 
-    private async Task<FakeTcpAppearanceSessionTransport> ConnectCoreAsync(ushort localPort, CancellationToken cancellationToken)
+    /// <summary>Opens one appearance transport with an explicit per-flow bootstrap token (null sends no bootstrap frame)
+    /// instead of the token stored in options. Used by carriers that refresh one-time bootstrap tokens per TCP flow.</summary>
+    public ValueTask<FakeTcpAppearanceSessionTransport> ConnectWithBootstrapTokenAsync(
+        ushort localPort, string? bootstrapToken, CancellationToken cancellationToken = default)
+    {
+        if (bootstrapToken is not null) ArgumentException.ThrowIfNullOrWhiteSpace(bootstrapToken);
+        return new(ConnectCoreAsync(localPort, cancellationToken, bootstrapToken, overrideBootstrapToken: true));
+    }
+
+    private async Task<FakeTcpAppearanceSessionTransport> ConnectCoreAsync(ushort localPort, CancellationToken cancellationToken,
+        string? bootstrapTokenOverride = null, bool overrideBootstrapToken = false)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
@@ -174,8 +184,9 @@ public sealed class FakeTcpAppearanceClient : IAsyncDisposable
                 try
                 {
                     FakeTcpAppearanceSessionTransport transport = await entry.Completion.Task.WaitAsync(TimeSpan.FromMilliseconds(_options.SynRetryMs), cancellationToken).ConfigureAwait(false);
-                    if (_options.BootstrapToken is { } bootstrapToken)
-                        await transport.SendAsync(FakeTcpBootstrapWire.Encode(bootstrapToken), cancellationToken).ConfigureAwait(false);
+                    string? bootstrapToken = overrideBootstrapToken ? bootstrapTokenOverride : _options.BootstrapToken;
+                    if (bootstrapToken is { } token)
+                        await transport.SendAsync(FakeTcpBootstrapWire.Encode(token), cancellationToken).ConfigureAwait(false);
                     return transport;
                 }
                 catch (TimeoutException) { }

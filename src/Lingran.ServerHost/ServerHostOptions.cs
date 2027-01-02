@@ -4,6 +4,7 @@ using Lingran.Config;
 using Lingran.Cover.Certificates;
 using Lingran.Auth;
 using Lingran.FastTcp.Appearance;
+using Lingran.FastTcp.Raw;
 using Lingran.L3.Hosts;
 using Lingran.QuicStreams;
 using Lingran.StreamCore;
@@ -92,6 +93,50 @@ public sealed class ServerHostOptions
     /// Leave null to keep the cover surface unchanged.
     /// </summary>
     public ServerHostFastTcpBootstrapOptions? FastTcpBootstrap { get; init; }
+
+    /// <summary>
+    /// Explicit opt-in raw-packet FastTCP listener carried by the Linux TUN or Windows WinDivert native provider.
+    /// When null (the default) no raw capture/injection provider is opened and the existing cover/T1/UDP paths are
+    /// unchanged. The listener rides beside the real Cover front door: unauthenticated or replayed flows are relayed
+    /// to the real Kestrel cover backend, never to static content.
+    /// </summary>
+    public ServerHostFastTcpRawOptions? FastTcpRaw { get; init; }
+}
+
+/// <summary>Configuration for the explicitly opted-in raw-packet FastTCP listener (streamCoreV1 + bootstrap front door).</summary>
+public sealed class ServerHostFastTcpRawOptions
+{
+    /// <summary>Native packet device configuration. Opened only at serve/start time, never by check-config.</summary>
+    public FastTcpRawDeviceOptions Device { get; init; } = null!;
+
+    /// <summary>Shared FastTCP admission key used for SYN-token verification and record-look masking (at least 16 bytes).</summary>
+    public byte[] AdmissionKey { get; init; } = null!;
+
+    /// <summary>Bootstrap token authority shared with the Cover front-door bootstrap endpoint.</summary>
+    public FakeTcpBootstrapTokenAuthority Authority { get; init; } = null!;
+
+    /// <summary>OS appearance template; null selects the current platform template.</summary>
+    public FakeTcpAppearanceOsTemplate? OsTemplate { get; init; }
+
+    public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
+    public bool EnableTcpTimestamps { get; init; }
+    public int MaxConcurrentSessions { get; init; } = 64;
+    public int PumpReceiveBatchSize { get; init; } = 32;
+    public int PumpSendBatchSize { get; init; } = 32;
+    public int OutboundCapacity { get; init; } = 4096;
+
+    internal void Validate()
+    {
+        if (Device is null) throw new ArgumentException("FastTcpRaw.Device must not be null.");
+        if (AdmissionKey is null || AdmissionKey.Length < 16)
+            throw new ArgumentException("FastTcpRaw.AdmissionKey must be at least 16 bytes.");
+        if (Authority is null) throw new ArgumentException("FastTcpRaw.Authority must not be null.");
+        if (MtuBytes is < 576 or > 65535) throw new ArgumentException("FastTcpRaw.MtuBytes must be in 576..65535.");
+        if (MaxConcurrentSessions is < 1 or > 1024) throw new ArgumentException("FastTcpRaw.MaxConcurrentSessions must be in 1..1024.");
+        if (PumpReceiveBatchSize is < 1 or > 4096) throw new ArgumentException("FastTcpRaw.PumpReceiveBatchSize must be in 1..4096.");
+        if (PumpSendBatchSize is < 1 or > 4096) throw new ArgumentException("FastTcpRaw.PumpSendBatchSize must be in 1..4096.");
+        if (OutboundCapacity is < 1 or > 1_000_000) throw new ArgumentException("FastTcpRaw.OutboundCapacity must be in 1..1000000.");
+    }
 }
 
 /// <summary>Configuration for mounting the FastTCP bootstrap-token endpoint on the Cover front door.</summary>

@@ -40,6 +40,9 @@ public static class HostErrorCodes
     public const string CoverOptionsRejected = "host.cover_options_rejected";
     public const string QuicStreamTls12Conflict = "host.quic_stream_tls12_conflict";
     public const string QuicStreamOptionsInvalid = "host.quic_stream_options_invalid";
+    public const string FastTcpRawOptionsInvalid = "host.fasttcp_raw_options_invalid";
+    public const string FastTcpRawRuntimeUnavailable = "host.fasttcp_raw_runtime_unavailable";
+    public const string FastTcpRawStartFailed = "host.fasttcp_raw_start_failed";
     // privacy-scan: allow-next-line secret.assignment reason="stable diagnostic code constant, not a credential"
     public const string QuicStreamCredentialStoreUnavailable = "host.quic_stream_credential_store_unavailable";
     public const string QuicStreamRuntimeUnavailable = "host.quic_stream_runtime_unavailable";

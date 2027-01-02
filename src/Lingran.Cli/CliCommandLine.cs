@@ -1366,6 +1366,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         ClientCarrierKind.QuicStream => "HTTP/3 exit (cover)",
         ClientCarrierKind.StreamCore => "StreamCoreV1",
         ClientCarrierKind.TlsTcp => "T1/TLS-TCP",
+        ClientCarrierKind.FastTcpRaw => "FastTCP raw",
         _ => carrier.Value.ToString(),
     };
 

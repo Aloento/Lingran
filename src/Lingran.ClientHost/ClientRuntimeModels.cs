@@ -34,4 +34,8 @@ public enum ClientCarrierKind
     /// serialized values are unchanged; this carrier never carries UDP and never silently maps to QUIC.
     /// </summary>
     TlsTcp = 2,
+
+    /// <summary>Raw-packet FastTCP carrier: TUN/WinDivert raw IP packets carrying the OS-shaped appearance
+    /// transport and StreamCore+TLS 1.3+TS1Q per TCP flow. Appended so existing serialized values are unchanged.</summary>
+    FastTcpRaw = 3,
 }
