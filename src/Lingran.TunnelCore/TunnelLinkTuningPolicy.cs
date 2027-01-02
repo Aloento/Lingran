@@ -14,7 +14,7 @@ internal sealed record TunnelLinkTuningDecision(
 /// <summary>
 /// Opt-in T1 initial link probe policy. Default off. When LINGRAN_T1_AUTO_HB=1 and a positive
 /// LINGRAN_T1_INITIAL_PROBE_MBPS value is supplied, the session is classified once from that initial probe:
-/// high bandwidth (&gt;= LINGRAN_T1_HB_THRESHOLD_MBPS, default 300 Mbps) uses LINGRAN_T1_HB_CARRIERS (2..4, default 4)
+/// high bandwidth (&gt;= LINGRAN_T1_HB_THRESHOLD_MBPS, default 300 Mbps) uses LINGRAN_T1_HB_CARRIERS (2..6, default 4)
 /// carriers with a fixed 16 MiB effective send window; low bandwidth uses one carrier with the adaptive window.
 /// The decision intentionally uses only the initial probe, never per-credit or reorder-time rate estimates, so a
 /// transient rate dip cannot flap carriers or window mode during a session. A1 C3/C4 evidence: at 100 Mbps adaptive
@@ -34,7 +34,7 @@ internal static class TunnelLinkTuningPolicy
     internal const int MinThresholdMbps = 50;
     internal const int MaxThresholdMbps = 100000;
     internal const int MinHbCarriers = 2;
-    internal const int MaxHbCarriers = 4;
+    internal const int MaxHbCarriers = 6;
     internal const int HbFixedWindowBytes = 16 * 1024 * 1024;
 
     /// <summary>Returns null when auto mode is off or the probe is missing/invalid; callers must then use existing tuning/defaults.</summary>

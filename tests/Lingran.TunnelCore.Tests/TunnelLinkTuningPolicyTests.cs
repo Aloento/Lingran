@@ -137,4 +137,25 @@ public sealed class TunnelLinkTuningPolicyTests
         Assert.Equal(4, d2.Carriers);
         Assert.Equal(300, d2.ThresholdMbps);
     }
+
+    [Fact]
+    public void High_bandwidth_probe_accepts_opt_in_six_carriers_and_rejects_values_above_the_cap()
+    {
+        var six = Env(
+            (TunnelLinkTuningPolicy.AutoVariable, "1"),
+            (TunnelLinkTuningPolicy.ProbeVariable, "1000"),
+            (TunnelLinkTuningPolicy.HbCarriersVariable, "6"));
+        TunnelLinkTuningDecision d6 = Assert.IsType<TunnelLinkTuningDecision>(TunnelLinkTuningPolicy.Decide(six));
+        Assert.True(d6.HighBandwidth);
+        Assert.Equal(6, d6.Carriers);
+        Assert.Equal(TunnelEffectiveWindowMode.Fixed, d6.WindowMode);
+        Assert.Equal(16 * 1024 * 1024, d6.FixedWindowBytes);
+
+        var seven = Env(
+            (TunnelLinkTuningPolicy.AutoVariable, "1"),
+            (TunnelLinkTuningPolicy.ProbeVariable, "1000"),
+            (TunnelLinkTuningPolicy.HbCarriersVariable, "7"));
+        TunnelLinkTuningDecision d7 = Assert.IsType<TunnelLinkTuningDecision>(TunnelLinkTuningPolicy.Decide(seven));
+        Assert.Equal(4, d7.Carriers);
+    }
 }
